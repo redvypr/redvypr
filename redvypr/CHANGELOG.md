@@ -11,6 +11,11 @@ redvypr changelog
   (plain reference without slot). `Item.parent`/`Item.slot` are unchanged; a slot without a parent is refused.
 
 ### Added
+- Slots of an item type can declare `calibration: {types: [...]}` (suggestion) and `output: {unit, reference: {field, nominal}}`
+  (what the slot delivers to the calibration: V, or the ratio with R_ref = R1 of the board). The standard NTC calibration
+  (input Ohm) works with it; units that do not fit are reported.
+- norlog gateway, calibration dialog of an ADC channel: "From metadata ..." chooses a calibration of the loaded metadata
+  in a window with search and filters (types of the slot, sensor in the slot, unit); R_ref comes from the slot.
 - Device `norlog_calibrate`: converts the ADC data of a norlog (`adc_brd`, `adc_hfm`) into units with the items 
   (sensor in the slot of the channel, R1 of the board) and the calibrations valid at the time of the packet, and 
   publishes them as `<packetid>_conv` (e.g. `hf0` in W/m2, `ntc0` in degC).

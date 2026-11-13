@@ -1587,6 +1587,10 @@ class Redvypr(QtCore.QObject):
         """The items ({role: item}) of a datastream at a time, see redvypr.items.get_items()."""
         return redvypr_items.get_items(self._copy_metadata(), address, at_time=at_time)
 
+    def get_channel_slot(self, address, at_time=None):
+        """(owner item, slot, slot spec) of a channel in the item tree of its device, see items.channel_slot()."""
+        return redvypr_items.channel_slot(self._copy_metadata(), address, at_time=at_time)
+
     def get_item_history(self, ref: str) -> list:
         """All stored entries of an item."""
         return redvypr_items.get_item_history(self._copy_metadata(), ref)

@@ -242,6 +242,16 @@ def test_adc_tab_items_and_board_r_ref(widget):
     cdlg.board_scale_btn.click()
     assert cdlg.scale.text() == "10002.7"
     cdlg.close()
+    # what the item tree says about a channel: the slot, the sensor in it, the output of the slot, R_ref
+    info, scale = dlg.adc_slot_info("ntc0")
+    assert info['slot'] == 'ntc0' and info['types'] == ['ntc'] and info['sn'] == '0042'
+    assert info['itemtype'] == 'ntc_sensor' and info['output']['unit'] == '1'
+    assert scale == (10002.7, 'R1 of breakout_board_v01/BO-003')
+    info, scale = dlg.adc_slot_info("hf0")                    # slot without a sensor
+    assert info['slot'] == 'hf0' and info['sn'] is None and info['output'] == {'unit': 'V'} and scale is None
+    assert 'heatflow' in info['types']
+    assert dlg.adc_slot_info("temp") == ({}, None)
+    assert dlg.adc_calibration_catalog() is not None
     # calibration with the board value: no warning
     adc_answer(dlg, PROFILE, cals={"ntc0": dict(ntc, scale=10002.7)})
     assert "differs" not in dlg.adc_items_state.text()

@@ -36,11 +36,20 @@ class BreakoutBoardV01(items.Item):
     """
     ITEMTYPE: typing.ClassVar[str] = 'breakout_board_v01'
     REVISION: typing.ClassVar[int] = 1
+    # calibration: the types of calibration the sensor in the slot is expected to have (suggestion);
+    # output: what the slot delivers to the calibration: unit '1' = ratio x = R_ntc / R_ref with
+    # R_ref = the field R1 of the board (nominal if it is not set)
     SLOTS: typing.ClassVar[dict] = {
-        'hf0': {'accepts': ['hf_sensor'], 'label': 'heat flux 0 (J2 1/2)'},
-        'ntc0': {'accepts': ['ntc_sensor'], 'label': 'NTC 0 (J2 3/4)'},
-        'hf1': {'accepts': ['hf_sensor'], 'label': 'heat flux 1 (J2 5/6)'},
-        'ntc1': {'accepts': ['ntc_sensor'], 'label': 'NTC 1 (J2 7/8)'},
+        'hf0': {'accepts': ['hf_sensor'], 'label': 'heat flux 0 (J2 1/2)',
+                'calibration': {'types': ['heatflow', 'linearfactor', 'polynom']}, 'output': {'unit': 'V'}},
+        'ntc0': {'accepts': ['ntc_sensor'], 'label': 'NTC 0 (J2 3/4)',
+                 'calibration': {'types': ['ntc']},
+                 'output': {'unit': '1', 'reference': {'field': 'R1', 'nominal': 10000}}},
+        'hf1': {'accepts': ['hf_sensor'], 'label': 'heat flux 1 (J2 5/6)',
+                'calibration': {'types': ['heatflow', 'linearfactor', 'polynom']}, 'output': {'unit': 'V'}},
+        'ntc1': {'accepts': ['ntc_sensor'], 'label': 'NTC 1 (J2 7/8)',
+                 'calibration': {'types': ['ntc']},
+                 'output': {'unit': '1', 'reference': {'field': 'R1', 'nominal': 10000}}},
     }
     R1: typing.Optional[items.Quantity] = pydantic.Field(
         default=None, description='Reference resistor of the NTCs (nominal 10 kOhm, ERA-6ARB103V), '

@@ -4764,13 +4764,19 @@ class AdcCalibrationDialog(QtWidgets.QDialog):
     SCALES = {'V': 1.0, 'mV': 1e-3, 'µV': 1e-6}
     KIND_LABELS = {'poly': 'Polynomial', 'ntc': 'NTC (Steinhart-Hart / Hoge, as redvypr CalibrationNTC)'}
 
-    def __init__(self, parent, name, x_unit, cal=None, x_value=None, preset=None, board_scale=None):
+    def __init__(self, parent, name, x_unit, cal=None, x_value=None, preset=None, board_scale=None,
+                 catalog=None, slot_info=None):
         """
         preset: adc_setups.ChannelCal of the setup profile, used for a new calibration (cal None).
         board_scale: (R_ref in Ohm, text) of the item of the channel (e.g. R1 of the breakout), offered
         for the NTC scale and used for a new calibration.
+        catalog: function that returns the calibrations of the metadata (item_calibration.CalibrationEntry
+        list) for "From metadata ..."; slot_info: what the slot of the channel says ({types, sn, itemtype,
+        output}, see redvypr.devices.sensors.calibration.calibration_picker), preselects the filters.
         """
         super().__init__(parent)
+        self.catalog = catalog
+        self.slot_info = slot_info or {}
         self.setWindowTitle(f'Calibration {name}')
         preset = preset if cal is None else None
         self.name = name
@@ -4893,6 +4899,12 @@ class AdcCalibrationDialog(QtWidgets.QDialog):
         lay.addWidget(box)
 
         row = QtWidgets.QHBoxLayout()
+        meta_btn = QtWidgets.QPushButton('From metadata ...')
+        meta_btn.setToolTip('Choose one of the calibrations of the loaded metadata (libraries): filtered by '
+                            'the sensor in the slot of the channel and the types the slot suggests')
+        meta_btn.setEnabled(self.catalog is not None)
+        meta_btn.clicked.connect(self.pick_from_metadata)
+        row.addWidget(meta_btn)
         load_btn = QtWidgets.QPushButton('Load redvypr calibration ...')
         load_btn.setToolTip('Calibration file of redvypr (calibration device): ntc, polynom, linearfactor, heatflow')
         load_btn.clicked.connect(self.load_redvypr)
@@ -5039,24 +5051,56 @@ class AdcCalibrationDialog(QtWidgets.QDialog):
             if not ok:
                 return
             cal = cals[labels.index(choice)]
-        scale = None
+        self.take_redvypr_calibration(cal, pathlib.Path(fname).name)
+
+    def take_redvypr_calibration(self, cal, source, ask_scale=True):
+        """
+        Takes a redvypr calibration model into the fields. An NTC calibration takes R in Ohm: the scale R_ref
+        is that of the slot of the channel (board_scale) if ask_scale is False and there is one, else asked.
+        Returns True if it was taken.
+        """
+        scale, scale_note = None, ''
         if cal.calibration_type == 'ntc':
-            try:
-                scale = self._num(self.scale.text())
-            except ValueError:
-                scale = 10000.0
-            scale, ok = QtWidgets.QInputDialog.getDouble(
-                self, 'NTC', 'redvypr NTC calibrations take R in Ohm.\nR_ref of the ratiometric measurement '
-                             '(x = R/R_ref) in Ohm, 1 if x is already R:', scale, 1e-6, 1e12, 3)
-            if not ok:
-                return
+            if not ask_scale and self.board_scale is not None:
+                scale, scale_note = self.board_scale[0], f', R_ref = {self.board_scale[1]}'
+            else:
+                try:
+                    scale = self._num(self.scale.text())
+                except ValueError:
+                    scale = 10000.0
+                scale, ok = QtWidgets.QInputDialog.getDouble(
+                    self, 'NTC', 'redvypr NTC calibrations take R in Ohm.\nR_ref of the ratiometric measurement '
+                                 '(x = R/R_ref) in Ohm, 1 if x is already R:', scale, 1e-6, 1e12, 3)
+                if not ok:
+                    return False
         try:
             self._set_calibration(poly_calibration.from_redvypr(cal, scale=scale))
         except poly_calibration.CalibrationError as exc:
             self._error(str(exc))
-            return
+            return False
         self.preview.setText(self.preview.text() + f'; loaded {cal.calibration_type} of sn {cal.sn} '
-                                                   f'({pathlib.Path(fname).name})')
+                                                   f'({source}){scale_note}')
+        return True
+
+    def pick_from_metadata(self):
+        """Chooses a calibration of the metadata (window with search and filters) and takes it."""
+        from redvypr.devices.sensors.calibration import calibration_picker
+        entries = self.catalog() if self.catalog is not None else []
+        if not entries:
+            self._error('no calibrations in the metadata (load a metadata library first)')
+            return
+        info = self.slot_info
+        dlg = calibration_picker.CalibrationPickerDialog(
+            self, entries, types=info.get('types'), sn=info.get('sn'), itemtype=info.get('itemtype'),
+            output=info.get('output'), allowed_types=('ntc', 'polynom', 'linearfactor', 'heatflow'),
+            title=f'Calibration for {self.name}',
+            hint=(f"Slot {info['slot']}" + (f", sensor {info['sn']}" if info.get('sn') else '') if info.get('slot')
+                  else 'No slot found for this channel in the items: no preselection.'))
+        if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+            return
+        ce = dlg.selected()
+        if ce is not None:
+            self.take_redvypr_calibration(ce.calibration, ce.source or 'metadata', ask_scale=False)
 
     def save_redvypr(self):
         from redvypr.devices.sensors.calibration.calibration_models import CalibrationList
@@ -6199,6 +6243,47 @@ class DeviceSettingsDialog(QtWidgets.QDialog):
                 return (vals[i] if ok else None), step.unit()
         return None, ''
 
+    def adc_calibration_catalog(self):
+        """Function returning the calibrations of the metadata of redvypr, None without redvypr."""
+        rv = self._redvypr()
+        if rv is None or not hasattr(rv, '_copy_metadata'):
+            return None
+        from redvypr.devices.sensors.calibration import item_calibration
+        return lambda: item_calibration.calibration_entries(rv._copy_metadata())
+
+    def adc_slot_info(self, channel, sensor=None):
+        """
+        What the item tree says about a channel: ({slot, types, sn, itemtype, output}, (R_ref, text) or None).
+        The slot is the slot of the channel in the tree of this norlog (even without a sensor in it); sn and
+        itemtype are those of the sensor in it. R_ref is the reference of the slot output (R1 of the board).
+        """
+        rv = self._redvypr()
+        if rv is None or not hasattr(rv, 'get_channel_slot'):
+            return {}, None
+        from redvypr.devices.sensors.calibration import item_calibration as ic
+        try:
+            address = self.adc_channel_address(channel, sensor)
+            owner, slot, spec = rv.get_channel_slot(address)
+            found = self.adc_items(channel, sensor)
+        except Exception:
+            logger.debug('could not get the slot of a channel', exc_info=True)
+            return {}, None
+        if slot is None:
+            return {}, None
+        item = found.get('sensor')
+        out = ic.slot_output(spec)
+        info = {'slot': slot, 'types': (spec.get('calibration') or {}).get('types'), 'output': out,
+                'sn': ic.item_sn(item) if item is not None else None,
+                'itemtype': item.itemtype if item is not None else None}
+        scale = None
+        if out is not None and isinstance(out.get('reference'), dict):
+            value, unit, source, _problems = ic.slot_reference(found, owner, out['reference'])
+            factor = ic.unit_factor(unit, 'Ohm')
+            if value is not None and factor is not None:
+                scale = (value * factor, source)
+                info['output'] = dict(out, reference=dict(out['reference'], unit=unit))
+        return info, scale
+
     def adc_calibrate(self, row):
         if not 0 <= row < self.adc_table.rowCount():
             self.adc_status.setStyleSheet('color: #d64545;')
@@ -6209,9 +6294,11 @@ class DeviceSettingsDialog(QtWidgets.QDialog):
         x, x_unit = self._adc_last_value(step.name)
         setup = adc_setups.get(self.adc_setup.currentData())
         preset = setup.channels.get(step.name) if setup is not None else None
+        slot_info, slot_scale = self.adc_slot_info(step.name, sensor)
         dlg = AdcCalibrationDialog(self, poly_calibration.cal_name(sensor, step.name), x_unit or step.unit(),
                                    self.adc_cals.get(sensor, {}).get(step.name), x, preset=preset,
-                                   board_scale=self.adc_board_scale(step.name, preset))
+                                   board_scale=slot_scale or self.adc_board_scale(step.name, preset),
+                                   catalog=self.adc_calibration_catalog(), slot_info=slot_info)
         if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
             return
         if dlg.delete_requested:

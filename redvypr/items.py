@@ -552,6 +552,50 @@ class FoundItems(dict):
         self.ancestors: typing.List[Item] = []
 
 
+def _descendants(items: typing.List[Item], device: Item) -> typing.List[Item]:
+    """The items below an item (children and their children, breadth first)."""
+    by_parent = {}
+    for it in items:
+        if it.parent:
+            by_parent.setdefault(it.parent, []).append(it)
+    descendants = []
+    level = [device]
+    seen = {device.ref}
+    for _ in range(MAX_TREE_DEPTH):
+        nxt = []
+        for it in level:
+            for ch in by_parent.get(it.ref, []):
+                if ch.ref not in seen:
+                    seen.add(ch.ref)
+                    descendants.append(ch)
+                    nxt.append(ch)
+        if not nxt:
+            break
+        level = nxt
+    return descendants
+
+
+def channel_slot(storage: dict, address, at_time=None):
+    """
+    The slot of a channel (the datakey of the address, or without '_suffix') in the tree of its
+    device: (owner item, slot name, slot spec) with the slots declared by the type of the owner;
+    (None, None, {}) if there is none. Works without a sensor in the slot.
+    """
+    raddr = address if isinstance(address, RedvyprAddress) else RedvyprAddress(address)
+    datakey = raddr.datakey
+    items = list_items(storage, at_time=at_time)
+    devices = source_items(storage, raddr, at_time=at_time, items=items)
+    if not devices or not datakey:
+        return None, None, {}
+    for owner in [devices[0]] + _descendants(items, devices[0]):
+        slots = getattr(get_item_type(owner.itemtype), 'SLOTS', None) or {}
+        for cand in _datakey_candidates(str(datakey)):
+            if cand in slots:
+                spec = slots[cand]
+                return owner, cand, spec if isinstance(spec, dict) else {}
+    return None, None, {}
+
+
 def get_items(storage: dict, address, at_time=None) -> typing.Dict[str, Item]:
     """
     The items of a datastream at a time (default now), as {role: item}.
@@ -599,25 +643,7 @@ def get_items(storage: dict, address, at_time=None) -> typing.Dict[str, Item]:
     if not datakey:
         return result
 
-    by_parent = {}
-    for it in items:
-        if it.parent:
-            by_parent.setdefault(it.parent, []).append(it)
-    # breadth first through the tree of the device
-    descendants = []
-    level = [device]
-    seen = {device.ref}
-    for _ in range(MAX_TREE_DEPTH):
-        nxt = []
-        for it in level:
-            for ch in by_parent.get(it.ref, []):
-                if ch.ref not in seen:
-                    seen.add(ch.ref)
-                    descendants.append(ch)
-                    nxt.append(ch)
-        if not nxt:
-            break
-        level = nxt
+    descendants = _descendants(items, device)
 
     # 3. slots: the datakey itself, 4. else the slot the setup profile gives the channel
     setup = setup_of(storage, raddr, at_time=at_time, metadata=md, keys=keys)

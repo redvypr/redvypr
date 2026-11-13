@@ -204,6 +204,87 @@ def input_scale(found: dict, datakey: str) -> typing.Tuple[float, str, list]:
     return 1.0, '', []
 
 
+# --- the slot of the sensor: what it delivers to the calibration ------------------------------
+
+def slot_of(found: dict):
+    """(owner item, slot name, slot spec) of the sensor of a datastream: the slot of the type of its parent."""
+    sensor = found.get('sensor')
+    if sensor is None or not sensor.slot:
+        return None, None, {}
+    ancestors = list(getattr(found, 'ancestors', None) or [])
+    owner = ancestors[0] if ancestors else found.get('board')
+    if owner is None:
+        return None, sensor.slot, {}
+    spec = (getattr(ritems.get_item_type(owner.itemtype), 'SLOTS', None) or {}).get(sensor.slot)
+    return owner, sensor.slot, spec if isinstance(spec, dict) else {}
+
+
+def slot_output(spec: dict) -> typing.Optional[dict]:
+    """The 'output' of a slot spec ({unit, reference: {field, nominal, unit}}), None if it has none."""
+    out = (spec or {}).get('output')
+    return out if isinstance(out, dict) and out.get('unit') else None
+
+
+def slot_reference(found: dict, owner, reference: dict):
+    """
+    The reference of a slot output (e.g. R_ref = field R1 of the board): (value, unit, source, problems);
+    the field of the owner (else of the ancestors above it), else the nominal value, else value None.
+    """
+    field = reference.get('field') or ''
+    chain = [owner] if owner is not None else []
+    ancestors = list(getattr(found, 'ancestors', None) or [])
+    if owner is not None and owner in ancestors:
+        chain += ancestors[ancestors.index(owner) + 1:]
+    for it in chain:
+        raw = getattr(it, field, None)
+        value = ritems.param_value(raw)
+        if value is not None and value > 0:
+            unit = raw.unit if isinstance(raw, ritems.Quantity) and raw.unit else reference.get('unit') or 'Ohm'
+            return value, unit, f'{field} of {it.ref}', []
+    nominal = reference.get('nominal')
+    unit = reference.get('unit') or 'Ohm'
+    problem = f'no {field} of the board'
+    if isinstance(nominal, (int, float)):
+        return float(nominal), unit, f'nominal {nominal:g}', [problem + f', nominal {nominal:g} used']
+    return None, unit, '', [problem]
+
+
+def slot_factor(out_unit: str, input_unit: str) -> typing.Optional[float]:
+    """
+    Factor from the unit a slot delivers to the input unit of a calibration (V -> mV: 1000), None if
+    they do not fit. '1' (a ratio) fits only '1'; an unknown input unit ('', 'NA') fits everything.
+    """
+    a, b = (out_unit or '').strip(), (input_unit or '').strip()
+    if a == '1' or b == '1':
+        return 1.0 if a == b else None
+    return unit_factor(a, b)
+
+
+def slot_scale(found: dict, owner, slot: str, out: dict, input_unit: str):
+    """
+    Stage 1 from the output of a slot for a calibration with this input unit:
+    (scale, source, problems, error); error text if the units do not fit.
+    A calibration whose input unit fits the output unit directly gets the output (times the prefix
+    factor), else the reference of the slot converts it (ratio x R_ref = Ohm), a calibration with
+    an unknown input unit gets the reference if the slot has one.
+    """
+    uin = (input_unit or '').strip()
+    unknown = uin in ('', 'NA')
+    reference = out.get('reference') if isinstance(out.get('reference'), dict) else None
+    direct = None if unknown else slot_factor(out['unit'], uin)
+    if reference is not None and (unknown or direct is None):
+        value, unit, source, problems = slot_reference(found, owner, reference)
+        factor = 1.0 if unknown else unit_factor(unit, uin)
+        if factor is None or value is None:
+            return 1.0, '', problems, (f'reference {unit} of slot {slot} does not fit the input unit {uin}'
+                                       if factor is None else 'no reference value')
+        return value * factor, source, problems, None
+    if direct is None and not unknown:
+        return 1.0, '', [], f'output {out["unit"]} of slot {slot} does not fit the input unit {uin} of the calibration'
+    factor = 1.0 if unknown else direct
+    return factor, (f'{out["unit"]} -> {uin} x{factor:g}' if factor != 1.0 else ''), [], None
+
+
 _PREFIXES = {'': 1.0, 'k': 1e3, 'm': 1e-3, 'u': 1e-6, '\u00b5': 1e-6, 'n': 1e-9}
 
 
@@ -238,8 +319,12 @@ def apply_calibration(storage: dict, address, raw, at_time=None, calibrations=No
         res.problems.append('no sensor item for the channel')
         return res
     datakey = str(raddr.datakey or '')
-    res.scale, res.scale_source, problems = input_scale(found, datakey)
-    res.problems.extend(problems)
+    owner, slot, spec = slot_of(found)
+    out = slot_output(spec)
+    if out is None:
+        # no output at the slot: the measuring circuit of the setup profile of the device
+        res.scale, res.scale_source, problems = input_scale(found, datakey)
+        res.problems.extend(problems)
     if calibrations is None:
         calibrations = calibrations_from_metadata(storage)
     sn = getattr(sensor, 'sn', None) or sensor.id
@@ -249,16 +334,24 @@ def apply_calibration(storage: dict, address, raw, at_time=None, calibrations=No
         return res
     res.calibration = cal
     res.unit = getattr(cal, 'unit', '') or ''
-    # raw unit of the channel (profile) -> input unit of the calibration (e.g. V -> mV)
-    raw_unit = channel_props(found, datakey).get('raw_unit') or ''
-    factor = unit_factor(raw_unit, getattr(cal, 'unit_input', '') or '')
-    if factor is None:
-        res.problems.append(f'raw unit {raw_unit} does not fit the input unit {cal.unit_input} of the calibration')
-        return res
-    if factor != 1.0:
-        res.scale *= factor
-        res.scale_source = (res.scale_source + ', ' if res.scale_source else '') + \
-            f'{raw_unit} -> {cal.unit_input} x{factor:g}'
+    if out is not None:
+        res.scale, res.scale_source, problems, error = slot_scale(found, owner, slot, out,
+                                                                  getattr(cal, 'unit_input', '') or '')
+        res.problems.extend(problems)
+        if error:
+            res.problems.append(error)
+            return res
+    else:
+        # raw unit of the channel (profile) -> input unit of the calibration (e.g. V -> mV)
+        raw_unit = channel_props(found, datakey).get('raw_unit') or ''
+        factor = unit_factor(raw_unit, getattr(cal, 'unit_input', '') or '')
+        if factor is None:
+            res.problems.append(f'raw unit {raw_unit} does not fit the input unit {cal.unit_input} of the calibration')
+            return res
+        if factor != 1.0:
+            res.scale *= factor
+            res.scale_source = (res.scale_source + ', ' if res.scale_source else '') + \
+                f'{raw_unit} -> {cal.unit_input} x{factor:g}'
     x = np.asarray(raw, dtype=float) * res.scale
     try:
         value = cal.raw2data(x)

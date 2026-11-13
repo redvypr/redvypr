@@ -135,6 +135,29 @@ already hold an item below the declaring item. An NTC that is a child of its
 heat flux sensor therefore gets the channel slots (``ntc0``, ``ntc1``) of the
 breakout board the sensor sits on; nothing is assigned automatically.
 
+A slot may also say what is expected of the sensor in it and what it delivers to its calibration
+(the circuit of the board)::
+
+    slots:
+      hf0:  {accepts: [hf_sensor], label: 'heat flux 0 (J2 1/2)',
+             calibration: {types: [heatflow, linearfactor, polynom]},   # suggestion for the choice
+             output: {unit: V}}
+      ntc0: {accepts: [ntc_sensor], label: 'NTC 0 (J2 3/4)',
+             calibration: {types: [ntc]},
+             output: {unit: '1',                                  # ratio x = R_ntc / R_ref
+                      reference: {field: R1, nominal: 10000}}}    # R_ref: field R1 of the owner
+
+``calibration.types`` filters the choice of a calibration ("From metadata ..." of the calibration
+dialog of a norlog channel). ``output`` is stage 1 of the conversion
+(``item_calibration.slot_scale()``): a calibration whose input unit fits the output unit (V ->
+mV: factor 1000; the ratio ``'1'`` fits only ``'1'``) gets the output, else the reference converts
+it (ratio times R_ref = Ohm for the standard NTC calibration, input unit Ohm); an unknown input
+unit takes the reference if there is one; units that do not fit are reported. The reference is
+the field of the owner of the slot (else of the items above it), the nominal value if it is not
+set (reported). A slot without ``output`` falls back to the measuring circuit of the setup profile
+of the device (``scale``, ``scale_ref``, ``raw_unit``). The unit of the result belongs to the
+calibration, not to the slot.
+
 Field kinds: ``str``, ``int``, ``float``, ``bool``, ``quantity`` (value with a
 fixed unit: a number is taken in that unit, another unit is rejected; no
 conversion), ``ref`` (item reference), ``list``, ``dict``; optional
