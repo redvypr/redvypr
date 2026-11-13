@@ -11,6 +11,9 @@ redvypr changelog
   (plain reference without slot). `Item.parent`/`Item.slot` are unchanged; a slot without a parent is refused.
 
 ### Added
+- Device `norlog_calibrate`: converts the ADC data of a norlog (`adc_brd`, `adc_hfm`) into units with the items 
+  (sensor in the slot of the channel, R1 of the board) and the calibrations valid at the time of the packet, and 
+  publishes them as `<packetid>_conv` (e.g. `hf0` in W/m2, `ntc0` in degC).
 - Search field in the Items window: filters the items by serial number, name, description and the like
   (several words: all must match); the items a match sits on stay in the tree.
 - Free slots in the tree of the Items window (grey rows below items whose type declares slots), "Assign

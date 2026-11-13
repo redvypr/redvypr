@@ -356,6 +356,17 @@ window, tab Calibrations, "Apply to datastream ..." adds an assignment for the s
 calibration (or the sensor) to a generic_sensor device of the instance; the dialog asks for the
 datastream.
 
+**norlog_calibrate.** The device ``norlog_calibrate`` (redvypr/devices/norlog/norlog_calibrate.py)
+works like a sensor of the generic_sensor with calibrations, but without assignments in the
+configuration: for every channel of the ADC packets of a norlog (``adc_brd``, ``adc_hfm``) and the
+time of the packet it asks the item tree which sensor sits in the slot of the channel (``hf0``,
+``ntc0``, ...), takes the scale of the measuring circuit (R1 of the board) and the calibration of
+the sensor valid at that time, and publishes the result as packet ``<packetid>_conv`` of the same
+device and deviceid (``hf0`` in W/m2, ``ntc0`` in degC, units as metadata, time of the input
+packet). The norlog and its own calibrations are not touched; channels without sensor or calibration
+are not published. Because the time of the packet decides, replayed data are converted with the state
+of their time. The items and calibrations are those of the metadata at the start of the device.
+
 Open: filters derived from the item tree (sensor in slot ``hf0`` of the board on the logger with
 the ``deviceid``; the slots are datastream names, see the slot suggestions of the Move dialog);
 the same for the norlog gateway (setup per device, "apply the most recent configuration").
