@@ -16,6 +16,7 @@ of ``deviceinfo_all['metadata']``, of ``Redvypr._copy_metadata()`` and of
 """
 
 import logging
+import datetime
 import typing
 
 import pydantic
@@ -77,6 +78,10 @@ class Item(pydantic.BaseModel):
                                                                        'the id (e.g. sn of a norlog, id = hwid)')
     description: typing.Optional[str] = None
     location: typing.Optional[str] = pydantic.Field(default=None, description='Where the thing is or measures')
+    owner: typing.Optional[str] = pydantic.Field(default=None, description='Whom the thing belongs to')
+    custodian: typing.Optional[str] = pydantic.Field(default=None, description='Who takes care of the thing')
+    date_produced: typing.Optional[datetime.datetime] = pydantic.Field(default=None,
+                                                                       description='Date of production, YYYY-MM-DD')
     manufacturer: typing.Optional[str] = None
     mpn: typing.Optional[str] = pydantic.Field(default=None, description='Manufacturer part number')
     batch: typing.Optional[str] = None

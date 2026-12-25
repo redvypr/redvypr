@@ -294,3 +294,12 @@ def test_empty_values_are_not_written_and_end_entries():
     later = items.get_item(s, 'gadget/G', at_time='2026-12-01T00:00:00+00:00')
     assert later.name is None and not later.attachments                     # ended at T1
     assert items.get_item(s, 'gadget/G', at_time='2026-11-05T00:00:00+00:00').name == 'x'
+
+
+def test_owner_custodian_and_date_of_production():
+    storage = {}
+    items.add_item(storage, items.Item(itemtype='item', id='1', owner='lab', custodian='pete',
+                                       date_produced='2026-12-24'))
+    got = items.get_item(storage, 'item/1')
+    assert (got.owner, got.custodian, got.date_produced.date().isoformat()) == ('lab', 'pete', '2026-12-24')
+
