@@ -792,6 +792,14 @@ Storage and exchange
   files. Types of a library are searched in the YAML files next to it (not
   in subdirectories, which may hold thousands of files) and in its
   directory ``item_types``; reading uses libyaml when available.
+* **Inventory folder:** "Load library folder ..." takes a directory library or the folder
+  holding it (e.g. ``library/`` and ``attachments/``). Without ``item_attachments_path`` the
+  folder ``attachments`` inside the first library is used if it exists, else the one beside
+  it. It may be a git repository of its own (large files).
+  **Inventory id:** with ``inventory: <id>`` in ``redvypr_library.yaml`` the attachment folder
+  is the one holding ``redvypr_attachments.yaml`` with the same id, searched in and near the
+  library (also in a repository beside the one of the library, there also in its folder
+  ``attachments``). If there is none, nothing can be attached.
 * **Several library files** can be loaded at once, e.g. a git repository
   ``inventory_redvypr`` with ``inventory_norlog.yaml`` (items) and
   ``calibrations.yaml``. A library holds items and calibrations (the

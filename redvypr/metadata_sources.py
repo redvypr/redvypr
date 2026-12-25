@@ -415,6 +415,11 @@ def _write_sqlite_items(path: str, out: dict):
 
 LIBRARY_HEADER = '# redvypr item library (design note design_items.rst)'
 LIBRARY_MARKER = 'redvypr_library.yaml'
+# folder of the attached files (redvypr.item_attachments): beside or inside a directory library,
+# never read as part of it
+ATTACHMENTS_FOLDER = 'attachments'
+# file in a folder of attachments: 'inventory: <id>', the same id as in the marker of the library
+ATTACHMENTS_MARKER = 'redvypr_attachments.yaml'
 
 
 def yaml_load(stream):
@@ -458,10 +463,15 @@ def _read_yaml_library(path: str) -> dict:
 
 
 def directory_library_files(path: str) -> typing.List[str]:
-    """The YAML files of a directory library (with subdirectories, without the marker), sorted."""
+    """
+    The YAML files of a directory library (with subdirectories, without the marker and the
+    folder of the attachments), sorted.
+    """
     out = []
     for dirpath, dirnames, filenames in os.walk(str(path)):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith('.'))
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith('.')
+                             and not (dirpath == str(path) and d == ATTACHMENTS_FOLDER)
+                             and not os.path.exists(os.path.join(dirpath, d, ATTACHMENTS_MARKER)))
         for f in sorted(filenames):
             if f.lower().endswith(('.yaml', '.yml')) and not (dirpath == str(path) and f == LIBRARY_MARKER):
                 out.append(os.path.join(dirpath, f))
@@ -588,6 +598,65 @@ def find_libraries(folder) -> typing.List[str]:
             except OSError:
                 continue
     return out
+
+
+def _inventory_of(marker: str) -> typing.Optional[str]:
+    """The inventory id of a marker file, None without the file or the id."""
+    try:
+        with open(marker, 'r', encoding='utf-8') as f:
+            data = yaml.safe_load(f)
+        value = data.get('inventory') if isinstance(data, dict) else None
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    return str(value) if value else None
+
+
+def inventory_id(library) -> typing.Optional[str]:
+    """Id of the inventory of a directory library (key 'inventory' of its marker), else None."""
+    return _inventory_of(os.path.join(str(library), LIBRARY_MARKER))
+
+
+def _subfolders(folder: str) -> list:
+    try:
+        with os.scandir(folder) as entries:
+            return sorted(e.path for e in entries if e.is_dir() and not e.name.startswith('.'))
+    except OSError:
+        return []
+
+
+def find_attachments_folder(library, inventory: str) -> typing.Optional[str]:
+    """
+    The folder with the attachments marker of this inventory near a library: the library and
+    its subfolders, then its parent and the folders beside it, then the folders beside the
+    parent and their folder 'attachments' (two repositories side by side). The nearest wins;
+    ValueError if two are equally near.
+    """
+    library = os.path.abspath(str(library))
+    parent = os.path.dirname(library)
+    repositories = _subfolders(os.path.dirname(parent))
+    for level in ([library] + _subfolders(library), [parent] + _subfolders(parent),
+                  repositories + [os.path.join(p, ATTACHMENTS_FOLDER) for p in repositories]):
+        found = [p for p in level if _inventory_of(os.path.join(p, ATTACHMENTS_MARKER)) == inventory]
+        if len(found) > 1:
+            raise ValueError(f'several attachment folders of the inventory {inventory}: ' + ', '.join(found))
+        if found:
+            return found[0]
+    return None
+
+
+def libraries_of_folder(folder) -> typing.List[str]:
+    """
+    What to load if a folder is chosen as library: the folder itself if it is a directory
+    library; else the directory libraries in it (e.g. an inventory folder with library/ and
+    attachments/); without any the folder itself.
+    """
+    folder = os.path.normpath(str(folder))
+    if os.path.exists(os.path.join(folder, LIBRARY_MARKER)):
+        return [folder]
+    inside = [p for p in find_libraries(folder) if os.path.isdir(p)] if os.path.isdir(folder) else []
+    if not inside:      # one level deeper: a folder holding the repositories of an inventory
+        inside = [p for sub in _subfolders(folder) for p in find_libraries(sub) if os.path.isdir(p)]
+    return inside or [folder]
 
 
 def type_search_paths(path) -> typing.List[str]:

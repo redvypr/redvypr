@@ -330,6 +330,8 @@ class CliBackend(GitBackend):
             if x in 'RC':
                 i += 1          # the original path of a rename follows
             if x == '?' and y == '?':
+                if path.endswith('/'):      # another repository inside (e.g. attachments/)
+                    continue
                 changes.append(FileChange(path, 'untracked'))
                 continue
             code = x if x != ' ' else y

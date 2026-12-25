@@ -1700,12 +1700,44 @@ class Redvypr(QtCore.QObject):
         return path
 
     def item_attachments_folder(self) -> str:
-        """Folder of the attachments of items: configured, else 'attachments' next to the first library."""
+        """
+        Folder of the attachments of items: configured; else the folder of the inventory of the
+        libraries (metadata_sources.find_attachments_folder()); else the existing folder
+        'attachments' inside the first library (a directory) or beside it; else beside it.
+        """
         if self.item_attachments_path:
             return os.path.abspath(self.item_attachments_path)
-        import redvypr.item_attachments as ritem_attachments
-        folder = os.path.dirname(os.path.abspath(self.metadata_libraries[0])) if self.metadata_libraries else os.getcwd()
-        return os.path.join(folder, ritem_attachments.DEFAULT_FOLDER)
+        found = self._inventory_attachments()[0]
+        if found:
+            return found
+        name = redvypr_metadata_sources.ATTACHMENTS_FOLDER
+        if not self.metadata_libraries:
+            return os.path.join(os.getcwd(), name)
+        library = os.path.abspath(self.metadata_libraries[0])
+        inside = os.path.join(library, name)
+        if os.path.isdir(inside):
+            return inside
+        return os.path.join(os.path.dirname(library), name)
+
+    def _inventory_attachments(self) -> tuple:
+        """(folder, problem) of the first library naming an inventory; (None, None) without one."""
+        for library in self.metadata_libraries:
+            inventory = redvypr_metadata_sources.inventory_id(library)
+            if inventory is None:
+                continue
+            try:
+                folder = redvypr_metadata_sources.find_attachments_folder(library, inventory)
+            except ValueError as e:
+                return None, str(e)
+            if folder:
+                return folder, None
+            return None, (f'no folder with the attachments of the inventory {inventory} found near {library} '
+                          f'(file {redvypr_metadata_sources.ATTACHMENTS_MARKER}); is its repository cloned?')
+        return None, None
+
+    def item_attachments_problem(self) -> str | None:
+        """Why no file should be attached now (the folder of the inventory is missing), else None."""
+        return None if self.item_attachments_path else self._inventory_attachments()[1]
 
     def item_git_paths(self) -> list:
         """

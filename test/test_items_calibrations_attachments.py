@@ -6,7 +6,7 @@ import os
 
 import pytest
 import yaml
-from PyQt6 import QtWidgets
+from PyQt6 import QtGui, QtWidgets
 
 import redvypr
 from redvypr import items
@@ -118,6 +118,49 @@ def test_attachments(window):
     assert not os.path.exists(path) and w.attachments.rowCount() == 0
 
 
+def write_image(path, width, height, fmt):
+    image = QtGui.QImage(width, height, QtGui.QImage.Format.Format_RGB32)
+    image.fill(QtGui.QColor('darkgreen'))
+    assert image.save(str(path), fmt)
+
+
+def test_shrink_photos(window):
+    r, w, tmp, _inv = window
+    write_image(tmp / 'big.jpg', 4000, 3000, 'JPEG')
+    write_image(tmp / 'small.jpg', 800, 600, 'JPEG')
+    write_image(tmp / 'big.png', 4000, 3000, 'PNG')
+    source = (tmp / 'big.jpg').read_bytes()
+    select(w, 'hf_sensor/0042')
+    base = r.item_attachments_folder()
+    stored = {}
+    for name in ('big.jpg', 'small.jpg', 'big.png'):
+        att = w.add_attachment(str(tmp / name))
+        path = ia.attachment_path(base, r.get_item('hf_sensor/0042'), att)
+        assert att.sha256 == ia.sha256_of(path) and att.file_size_bytes == os.path.getsize(path)
+        stored[name] = QtGui.QImage(path).size()
+    assert (stored['big.jpg'].width(), stored['big.jpg'].height()) == (2000, 1500)
+    assert (stored['small.jpg'].width(), stored['big.png'].width()) == (800, 4000)
+    assert (tmp / 'big.jpg').read_bytes() == source
+    # without the option the file is copied as it is
+    w.chk_shrink.setChecked(False)
+    assert w.add_attachment(str(tmp / 'big.jpg')).sha256 == ia.sha256_of(tmp / 'big.jpg')
+
+
+def test_add_several_files_at_once(window, monkeypatch):
+    r, w, tmp, _inv = window
+    paths = []
+    for name in ('a.pdf', 'b.pdf', 'c.pdf'):
+        (tmp / name).write_bytes(name.encode())
+        paths.append(str(tmp / name))
+    monkeypatch.setattr(QtWidgets.QFileDialog, 'getOpenFileNames', lambda *a, **k: (paths, ''))
+    monkeypatch.setattr(QtWidgets.QInputDialog, 'getText', lambda *a, **k: ('report', True))
+    select(w, 'hf_sensor/0042')
+    w.add_attachment()
+    got = ia.attachments_of(r.get_item('hf_sensor/0042'))
+    assert [(a.file_name, a.description) for a in got] == [(n, 'report') for n in ('a.pdf', 'b.pdf', 'c.pdf')]
+    assert w.attachments.rowCount() == 3
+
+
 def test_heatflow_calibration_creates_its_sensor(window):
     r, _w, _tmp, _inv = window
     cal = sd.HfCalibration(calibration_date='2026-03-01T10:00:00', date_produced='2025-12-01T00:00:00',
@@ -130,3 +173,66 @@ def test_heatflow_calibration_creates_its_sensor(window):
     assert isinstance(hf, sd.HfSensor) and hf.series == 'classic 50x50'
     assert [ic.calibration_summary(c) for c in ic.calibrations_of_item(r._copy_metadata(), hf)] == \
         ['calibration_HF_SI = 12.3']
+
+
+@pytest.mark.parametrize('where', ['beside', 'inside'])
+@pytest.mark.parametrize('chosen', ['inventory', 'library'])
+def test_load_inventory_or_library_folder(tmp_path, where, chosen):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    inv = tmp_path / 'inv'
+    lib = inv / 'library'
+    lib.mkdir(parents=True)
+    (lib / ms.LIBRARY_MARKER).write_text('format: 1\n')
+    s = {}
+    items.add_item(s, items.Item(itemtype='ntc_sensor', id='0042'), valid_from=T0)
+    ms.save_metadata_library(str(lib), s)
+    folder = (inv if where == 'beside' else lib) / 'attachments'
+    folder.mkdir()
+    # a YAML file attached to an item is not metadata, also not inside the library
+    other = {}
+    items.add_item(other, items.Item(itemtype='ntc_sensor', id='9999'), valid_from=T0)
+    ms.save_metadata_library(str(folder / 'attached.yaml'), other)
+    r = redvypr.Redvypr(hostname='invfolder')
+    w = iw.RedvyprItemsWidget(redvypr_instance=r)
+    assert w.load_library(path=str(inv if chosen == 'inventory' else lib), folder=True) == 1
+    assert r.metadata_libraries == [str(lib)]
+    assert r.item_attachments_folder() == str(folder)
+    assert r.get_item('ntc_sensor/9999') is None
+    r.save_metadata_libraries()
+    assert (folder / 'attached.yaml').exists()
+    w.close()
+    assert app is not None
+
+
+@pytest.mark.parametrize('chosen', ['devices', 'devices/meta', 'devices/meta/library'])
+@pytest.mark.parametrize('inside', ['', 'attachments'])
+def test_attachments_found_by_inventory_id(tmp_path, chosen, inside):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    lib = tmp_path / 'devices' / 'meta' / 'library'
+    lib.mkdir(parents=True)
+    marker = 'format: 1\ninventory: ce-test\n'
+    (lib / ms.LIBRARY_MARKER).write_text(marker)
+    s = {}
+    items.add_item(s, items.Item(itemtype='ntc_sensor', id='0042'), valid_from=T0)
+    ms.save_metadata_library(str(lib), s)
+    other = tmp_path / 'devices' / 'other_files'
+    files = tmp_path / 'devices' / 'any_name' / inside      # the repository or its folder attachments
+    for folder, inventory in ((other, 'something-else'), (files, 'ce-test')):
+        folder.mkdir(parents=True)
+        (folder / ms.ATTACHMENTS_MARKER).write_text(f'format: 1\ninventory: {inventory}\n')
+    r = redvypr.Redvypr(hostname='invid')
+    w = iw.RedvyprItemsWidget(redvypr_instance=r)
+    assert w.load_library(path=str(tmp_path / chosen), folder=True) == 1
+    assert r.metadata_libraries == [str(lib)]
+    assert r.item_attachments_folder() == str(files) and r.item_attachments_problem() is None
+    r.save_metadata_libraries()
+    assert (lib / ms.LIBRARY_MARKER).read_text() == marker      # saving keeps the id
+    # the files are not there: nothing is attached anywhere else
+    (files / ms.ATTACHMENTS_MARKER).unlink()
+    (tmp_path / 'a.pdf').write_bytes(b'a')
+    select(w, 'ntc_sensor/0042')
+    assert 'ce-test' in r.item_attachments_problem()
+    assert w.add_attachment(str(tmp_path / 'a.pdf')) is None
+    assert not (lib.parent / 'attachments').exists()
+    w.close()
+    assert app is not None

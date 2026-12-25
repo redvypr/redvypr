@@ -253,7 +253,8 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
             if n is not None:
                 progress('Building the tabs', 0, 0)
                 self.refresh()
-                self.items.set_status(f'{n} items loaded from {path} in {progress.elapsed:.1f} s')
+                self.items.set_status(f'{n} items loaded from {path} in {progress.elapsed:.1f} s, '
+                                      f'attachments: {self.redvypr.item_attachments_problem() or self.redvypr.item_attachments_folder()}')
         self.update_status(self.items.status.text())
         return n
 

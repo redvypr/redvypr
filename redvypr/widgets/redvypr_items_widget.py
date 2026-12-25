@@ -16,6 +16,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 
 import redvypr.items as ritems
 import redvypr.item_types as ritem_types
+import redvypr.metadata_sources as ritem_sources
 from redvypr.metadata_sources import LoadCancelled
 from redvypr.widgets.load_progress import LoadProgress
 
@@ -498,7 +499,11 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         self.attachments.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.attachments.horizontalHeader().setStretchLastSection(True)
         self.attachments.doubleClicked.connect(lambda _i: self.open_attachment())
-        self.btn_add_att = QtWidgets.QPushButton('Add file ...')
+        self.btn_add_att = QtWidgets.QPushButton('Add files ...')
+        self.chk_shrink = QtWidgets.QCheckBox('Shrink photos')
+        self.chk_shrink.setChecked(True)
+        self.chk_shrink.setToolTip('Store JPEG photos with at most 2000 pixels on the longer side. '
+                                   'The copy has no EXIF data (time, GPS, camera); the source file stays as it is.')
         self.btn_open_att = QtWidgets.QPushButton('Open')
         self.btn_folder_att = QtWidgets.QPushButton('Open folder')
         self.btn_remove_att = QtWidgets.QPushButton('Remove')
@@ -516,6 +521,7 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         ab = QtWidgets.QHBoxLayout()
         for b in (self.btn_add_att, self.btn_open_att, self.btn_folder_att, self.btn_remove_att):
             ab.addWidget(b)
+        ab.addWidget(self.chk_shrink)
         ab.addStretch(1)
         al.addLayout(ab)
         al.addWidget(self.att_folder)
@@ -999,7 +1005,8 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         import redvypr.item_attachments as ia
         atts = ia.attachments_of(item)
         base = self.attachments_folder()
-        self.att_folder.setText(f'Folder: {base}')
+        problem = self.redvypr.item_attachments_problem()
+        self.att_folder.setText(problem or f'Folder: {base}')
         self.attachments.setRowCount(len(atts))
         for row, a in enumerate(atts):
             size = a.file_size_bytes
@@ -1025,22 +1032,37 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         item = self.redvypr.get_item(self.current_ref, at_time=self.time()) if self.current_ref else None
         if item is None:
             return None
-        if not path:
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, f'Attach a file to {item.ref}', '',
-                                                            'All files (*)')
-            if not path:
+        problem = self.redvypr.item_attachments_problem()
+        if problem:
+            self.set_status(f'nothing attached: {problem}', error=True)
+            return None
+        paths = [path] if path else []
+        if not paths:
+            paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, f'Attach files to {item.ref}', '',
+                                                              'All files (*)')
+            if not paths:
                 return None
-            description, ok = QtWidgets.QInputDialog.getText(self, 'Attachment', 'Description (optional)')
+            label = 'Description (optional)' if len(paths) == 1 else \
+                f'Description of all {len(paths)} files (optional)'
+            description, ok = QtWidgets.QInputDialog.getText(self, 'Attachment', label)
             if not ok:
                 return None
-        try:
-            att = ia.add_attachment(self.redvypr, item, path, self.attachments_folder(), description=description)
-        except Exception as e:
-            self.set_status(f'{os.path.basename(str(path))} not attached: {e}', error=True)
-            return None
-        self.set_status(f'{att.file_name} attached to {item.ref} ("Save libraries" stores the list)')
-        self.set_item(self.redvypr.get_item(item.ref, at_time=self.time()))
-        return att
+        added, errors = [], []
+        for p in paths:
+            try:
+                added.append(ia.add_attachment(self.redvypr, item, p, self.attachments_folder(),
+                                               description=description, shrink=self.chk_shrink.isChecked()))
+            except Exception as e:
+                errors.append(f'{os.path.basename(str(p))} not attached: {e}')
+                continue
+            item = self.redvypr.get_item(item.ref)      # with the list including this file
+        if added:
+            names = added[0].file_name if len(added) == 1 else f'{len(added)} files'
+            self.set_status(f'{names} attached to {item.ref} ("Save libraries" stores the list)')
+            self.set_item(self.redvypr.get_item(item.ref, at_time=self.time()))
+        if errors:
+            self.set_status('; '.join(errors), error=True)
+        return added[-1] if added else None
 
     def open_attachment(self, folder=False, attachment_uuid=None):
         import redvypr.item_attachments as ia
@@ -1253,12 +1275,14 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         path = path or self.choose_library(folder)
         if not path:
             return None
+        # an inventory folder stands for the directory libraries in it
+        paths = ritem_sources.libraries_of_folder(path) if os.path.isdir(path) else [path]
         name = os.path.basename(os.path.normpath(path))
         own = progress is None
         progress = LoadProgress(self, f'Loading {name}') if own else progress
         self.set_status(f'loading {name} ...')
         try:
-            n = self.redvypr.load_metadata_library(path, progress=progress)
+            n = sum(self.redvypr.load_metadata_library(p, progress=progress) for p in paths)
             progress('Building the item tree', 0, 0)
             self.refresh()
             seconds = progress.elapsed
@@ -1271,7 +1295,8 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         finally:
             if own:
                 progress.close()
-        self.set_status(f'{n} items loaded from {path} in {seconds:.1f} s')
+        self.set_status(f'{n} items loaded from {path} in {seconds:.1f} s, '
+                        f'attachments: {self.redvypr.item_attachments_problem() or self.attachments_folder()}')
         return n
 
     def save_library(self, path=None):
