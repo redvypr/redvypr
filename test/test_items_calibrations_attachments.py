@@ -311,3 +311,21 @@ def test_copy_dialog(window):
     assert d.copy_options() == {'fields': {'sn': 'SN7'}, 'copy_attachments': False}
     assert iw.NewItemDialog(itemtype='hf_sensor').copy_options() == {}
 
+
+def test_new_like_this_preset(window):
+    from redvypr.widgets.redvypr_items_widget import NewItemDialog
+    r, w, _tmp, _inv = window
+    select(w, 'hf_sensor/0042')
+    item = r.get_item('hf_sensor/0042')
+    item.sn = 'SN42'
+    r.add_item(item)
+    preset = w.copy_preset(r.get_item('hf_sensor/0042'))
+    assert preset == {'item_id': '0042_new_1', 'sn': 'SN42_new_1'}
+    d = NewItemDialog(itemtype='hf_sensor', copy_of='hf_sensor/0042', **preset)
+    assert d.windowTitle() == 'New like hf_sensor/0042'
+    assert d.item_id.selectedText() == '_new_1' and d.sn.text() == 'SN42_new_1'
+    # the next number if taken, no suffix twice
+    assert w.create_item('hf_sensor', '0042_new_1', source=r.get_item('hf_sensor/0042'),
+                         fields={'sn': 'SN42_new_1'})
+    assert w.copy_preset(r.get_item('hf_sensor/0042_new_1')) == {'item_id': '0042_new_2', 'sn': 'SN42_new_2'}
+

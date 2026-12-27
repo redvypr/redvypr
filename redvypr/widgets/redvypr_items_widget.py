@@ -7,6 +7,7 @@ parent/slot and item library files. Design: doc/source/design_items.rst.
 import datetime
 import json
 import logging
+import re
 import os
 import types
 import typing
@@ -90,9 +91,10 @@ def text_to_value(text: str, base):
 class NewItemDialog(QtWidgets.QDialog):
     """Type, id and validity of a new item (optionally a copy of another one)."""
 
-    def __init__(self, parent=None, itemtype='', copy_of=None):
+    def __init__(self, parent=None, itemtype='', copy_of=None, item_id='', sn=''):
+        """item_id, sn: preset of the fields of a copy, their suffix _new_<n> is selected."""
         super().__init__(parent)
-        self.setWindowTitle('New item' if copy_of is None else f'Copy of {copy_of}')
+        self.setWindowTitle('New item' if copy_of is None else f'New like {copy_of}')
         lay = QtWidgets.QFormLayout(self)
         self.itemtype = QtWidgets.QComboBox()
         self.itemtype.setEditable(True)
@@ -111,7 +113,8 @@ class NewItemDialog(QtWidgets.QDialog):
         self.sn = self.date_produced = self.copy_attachments = None
         if copy_of is not None:
             # fields of the single piece: not taken over from the original
-            self.sn = QtWidgets.QLineEdit()
+            self.item_id.setText(item_id)
+            self.sn = QtWidgets.QLineEdit(sn)
             self.sn.setPlaceholderText('serial number (optional)')
             self.date_produced = QtWidgets.QLineEdit()
             self.date_produced.setPlaceholderText('YYYY-MM-DD (optional)')
@@ -124,6 +127,10 @@ class NewItemDialog(QtWidgets.QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         lay.addRow(buttons)
+        match = re.search(r'_new_\d+$', self.item_id.text())
+        if copy_of is not None and match:
+            self.item_id.setFocus()
+            self.item_id.setSelection(match.start(), len(match.group()))
 
     def values(self):
         return self.itemtype.currentText().strip(), self.item_id.text().strip(), _pydt(self.valid_from.dateTime())
@@ -399,7 +406,9 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         self.tree.itemSelectionChanged.connect(self.selection_changed)
 
         self.btn_new = QtWidgets.QPushButton('New')
-        self.btn_copy = QtWidgets.QPushButton('Copy')
+        self.btn_copy = QtWidgets.QPushButton('New like this ...')
+        self.btn_copy.setToolTip('A new item with the fields of the selected one; id, sn, date of production '
+                                 'and attached files belong to the new item')
         self.btn_move = QtWidgets.QPushButton('Move to ...')
         self.btn_assign = QtWidgets.QPushButton('Assign sensor ...')
         self.btn_assign.setToolTip('Select a free slot (grey row below a board): chooses the item that is mounted '
@@ -1182,13 +1191,22 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
     # --- actions ---
     def new_item(self, copy=False):
         source = self.redvypr.get_item(self.current_ref, at_time=self.time()) if (copy and self.current_ref) else None
+        preset = self.copy_preset(source) if source else {}
         dlg = NewItemDialog(self, itemtype=source.itemtype if source else (self.type_filter.currentData() or ''),
-                            copy_of=source.ref if source else None)
+                            copy_of=source.ref if source else None, **preset)
         if not dlg.exec():
             return False
         itemtype, item_id, valid_from = dlg.values()
         return self.create_item(itemtype, item_id, valid_from, source=source, with_uuid=dlg.with_uuid.isChecked(),
                                 **dlg.copy_options())
+
+    def copy_preset(self, source) -> dict:
+        """Id and sn preset for a copy: those of source with _new_<n>, the first n with a free id."""
+        stem, stem_sn = (re.sub(r'_new_\d+$', '', str(x or '')) for x in (source.id, source.sn))
+        n = 1
+        while self.redvypr.get_item(ritems.make_ref(source.itemtype, f'{stem}_new_{n}'), builtin=False) is not None:
+            n += 1
+        return {'item_id': f'{stem}_new_{n}', 'sn': f'{stem_sn}_new_{n}' if stem_sn else ''}
 
     def create_item(self, itemtype, item_id, valid_from=None, source=None, with_uuid=False, fields=None,
                     copy_attachments=False):
