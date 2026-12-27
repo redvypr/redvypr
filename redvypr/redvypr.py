@@ -188,10 +188,13 @@ def send_packets_to_devices(devicedict, devices, data_packets_fan_out, logger_di
                         #logger_dist.warning(funcname + ':dataout of :' + devicedict_sub[
                         #    'device'].name, exc_info=True)
 
-def distribute_data(devices, hostinfo, deviceinfo_all, infoqueue, redvyprqueue, redvyprreplyqueue, dt=0.01):
+def distribute_data(devices, hostinfo, deviceinfo_all, infoqueue, redvyprqueue, redvyprreplyqueue, dt=0.01,
+                    library_touched=None):
     """ The heart of redvypr, this functions distributes the queue data onto the subqueues.
     """
     funcname = __name__ + '.distribute_data()'
+    if library_touched is None:
+        library_touched = set()      # addresses with changed metadata, see Redvypr.library_unsaved()
     logger_dist = logging.getLogger('redvypr.base.distribute_data')
     logger_dist.setLevel(logging.DEBUG)
     dt_info = 5.0  # The time interval information will be sent
@@ -241,6 +244,7 @@ def distribute_data(devices, hostinfo, deviceinfo_all, infoqueue, redvyprqueue, 
                         #print("Problem")
                         logger_dist.info(funcname + ':Metadata:', exc_info=True)
 
+                    library_touched.update(status_statistics.get('changed_addresses', ()))
                     # Update metadata
                     if status_statistics['metadata_changed']:
                         # Send a deviceinfo update with the changed metadata
@@ -357,6 +361,7 @@ def distribute_data(devices, hostinfo, deviceinfo_all, infoqueue, redvyprqueue, 
                                     if deviceinfo_all['metadata'].get(rstr_tmp) != metadata_tmp:
                                         deviceinfo_all['metadata'][rstr_tmp] = copy.deepcopy(metadata_tmp)
                                         status_statistics['metadata_changed'] = True
+                                        library_touched.add(rstr_tmp)
                             except Exception:
                                 logger_dist.info(funcname + ':Remote metadata:', exc_info=True)
                         elif (command == 'reply'):  # status update
@@ -404,6 +409,7 @@ def distribute_data(devices, hostinfo, deviceinfo_all, infoqueue, redvyprqueue, 
                     except:
                         deviceinfo_all['device_redvypr'][device.name] = devicedict['statistics']['device_redvypr']
 
+                    library_touched.update(status_statistics.get('changed_addresses', ()))
                     # Update metadata
                     if status_statistics['metadata_changed']:
                         # Send a deviceinfo update with the changed metadata
@@ -531,6 +537,10 @@ class Redvypr(QtCore.QObject):
                                                       on_change=self.datasources_changed_signal.emit,
                                                       metadata_sources=self._reader_metadata_sources)
         self.metadata_libraries = []        # item library files (redvypr.metadata_sources)
+        # unsaved changes of the libraries, see library_unsaved()
+        self._library_saved = {}            # address -> (library, fingerprint) as in the files
+        self._library_unsaved = set()       # addresses differing from the files
+        self._library_touched = set()       # changed since the last check (filled by distribute_data)
         self.item_type_paths = list(getattr(config, 'item_type_paths', None) or [])  # see redvypr.item_types
         self.item_attachments_path = getattr(config, 'item_attachments_path', None)  # see redvypr.item_attachments
         self.properties = {}  # Properties that are distributed with the device
@@ -579,7 +589,7 @@ class Redvypr(QtCore.QObject):
         self.address_str = str(self.address)
         # Lets start the distribution!
         self.datadistthread = threading.Thread(target=distribute_data, args=(
-        self.devices, self.hostinfo, self.deviceinfo_all, self.datadistinfoqueue, self.redvyprqueue, self.redvyprreplyqueue, self.dt_datadist), daemon=True)
+        self.devices, self.hostinfo, self.deviceinfo_all, self.datadistinfoqueue, self.redvyprqueue, self.redvyprreplyqueue, self.dt_datadist, self._library_touched), daemon=True)
         self.t_thread_start = time.time()
         self.datadistthread.start()
 
@@ -1607,7 +1617,46 @@ class Redvypr(QtCore.QObject):
                                                              progress=progress)
         return self._add_library_storage(path, storage, progress)
 
+    def _remember_library(self, path: str, storage: dict, addresses=None):
+        """The entries of these addresses (default all) of a storage are now in the file path."""
+        for addr, (_kind, entries) in redvypr_metadata_sources.library_entries(storage).items():
+            if addresses is None or addr in addresses:
+                self._library_saved[addr] = (path, redvypr_metadata_sources.entries_fingerprint(entries))
+                self._library_touched.add(addr)
+
+    def _forget_library(self, path: str):
+        """Drops the remembered state of a library (before it is remembered again)."""
+        for addr in [a for a, (p, _f) in self._library_saved.items() if p == path]:
+            del self._library_saved[addr]
+            self._library_touched.add(addr)
+
+    def library_unsaved(self) -> list:
+        """
+        Addresses of items, item types and calibrations differing from the loaded libraries
+        (new, changed or removed), sorted. Empty without a library. Only the addresses changed
+        since the last call are compared.
+        """
+        touched = list(self._library_touched)
+        self._library_touched.difference_update(touched)
+        storage = self.deviceinfo_all.get('metadata', {})
+        for addr in touched:
+            saved = self._library_saved.get(addr)
+            try:
+                entries = list(storage.get(addr) or [])
+                found = redvypr_metadata_sources.library_entries({addr: entries}).get(addr)
+                current = redvypr_metadata_sources.entries_fingerprint(found[1]) if found else None
+            except RuntimeError:        # changed while reading: next time
+                self._library_touched.add(addr)
+                continue
+            if current == (saved[1] if saved else None):
+                self._library_unsaved.discard(addr)
+            else:
+                self._library_unsaved.add(addr)
+        return sorted(self._library_unsaved) if self.metadata_libraries else []
+
     def _add_library_storage(self, path: str, storage: dict, progress=None) -> int:
+        # the state of the file, taken from the file itself (not from the merged metadata)
+        self._remember_library(path, storage)
         if progress is not None:
             progress('Adding to the metadata', 0, 0)
         datapacket = redvypr.data_packets.commandpacket(command='reply')
@@ -1636,6 +1685,8 @@ class Redvypr(QtCore.QObject):
             libraries.insert(0, path)      # save as: the new entries go here
         assigned = redvypr_metadata_sources.assign_library_entries(storage, libraries)
         n = redvypr_metadata_sources.save_metadata_library(path, storage, addresses=set(assigned.get(path, [])))
+        self._forget_library(path)
+        self._remember_library(path, storage, addresses=set(assigned.get(path, [])))
         if path not in self.metadata_libraries:
             self.metadata_libraries.append(path)
         return n
@@ -1798,6 +1849,7 @@ class Redvypr(QtCore.QObject):
         for addr, (_kind, entries) in redvypr_metadata_sources.library_entries(self._copy_metadata()).items():
             if redvypr_metadata_sources.library_owner(entries) == name:
                 remove[addr] = {'keys': [], 'mode': 'exact'}
+        self._forget_library(path)
         if remove:
             datapacket = redvypr.data_packets.commandpacket(command='reply')
             datapacket['_metadata_remove'] = remove
@@ -1805,7 +1857,32 @@ class Redvypr(QtCore.QObject):
             self.redvyprreplyqueue.get()
         return self._add_library_storage(path, storage, progress)
 
-    def item_git_pull(self, ask_credentials=None, prefer=None, progress=None) -> dict:
+    def item_git_fetch(self, ask_credentials=None, prefer=None, monitor=None) -> dict:
+        """
+        Fetches every git repository of the item files. Changes neither files nor libraries,
+        so it may run in another thread. monitor: redvypr.item_git.Monitor.
+        Returns {repository root: None or the GitError}.
+        """
+        return self._item_git_network(lambda b: b.fetch(ask_credentials), prefer, monitor)
+
+    def _item_git_network(self, func, prefer, monitor) -> dict:
+        import redvypr.item_git as ritem_git
+        out = {}
+        for root, (backend, _paths) in ritem_git.group_by_repo(self.item_git_paths(), prefer=prefer).items():
+            backend.monitor = monitor
+            if monitor is not None:
+                monitor.report(f'--- {os.path.basename(root)} ({backend.name}): {backend.remote_url() or "no remote"}')
+            try:
+                if monitor is not None and monitor.cancelled:
+                    raise ritem_git.GitError('cancelled')
+                out[root] = func(backend)
+            except ritem_git.GitError as e:
+                out[root] = e
+            finally:
+                backend.monitor = None
+        return out
+
+    def item_git_pull(self, ask_credentials=None, prefer=None, progress=None, fetched=None) -> dict:
         """
         Saves the libraries, then pulls every git repository of the item files
         (redvypr.item_git: needs committed files) and loads the libraries in a repository
@@ -1815,8 +1892,11 @@ class Redvypr(QtCore.QObject):
         self.save_metadata_libraries()
         out = {}
         for root, (backend, _paths) in ritem_git.group_by_repo(self.item_git_paths(), prefer=prefer).items():
+            if fetched is not None and isinstance(fetched.get(root), Exception):
+                out[root] = fetched[root]
+                continue
             try:
-                res = backend.pull(ask_credentials=ask_credentials)
+                res = backend.pull(ask_credentials=ask_credentials, fetch=fetched is None)
             except ritem_git.GitError as e:
                 out[root] = e
                 continue
@@ -1827,16 +1907,12 @@ class Redvypr(QtCore.QObject):
                         self.reload_metadata_library(lib, progress=progress)
         return out
 
-    def item_git_push(self, ask_credentials=None, prefer=None) -> dict:
-        """Pushes every git repository of the item files. Returns {repository root: SyncResult or the GitError}."""
-        import redvypr.item_git as ritem_git
-        out = {}
-        for root, (backend, _paths) in ritem_git.group_by_repo(self.item_git_paths(), prefer=prefer).items():
-            try:
-                out[root] = backend.push(ask_credentials=ask_credentials)
-            except ritem_git.GitError as e:
-                out[root] = e
-        return out
+    def item_git_push(self, ask_credentials=None, prefer=None, monitor=None) -> dict:
+        """
+        Pushes every git repository of the item files (may run in another thread).
+        Returns {repository root: SyncResult or the GitError}.
+        """
+        return self._item_git_network(lambda b: b.push(ask_credentials=ask_credentials), prefer, monitor)
 
     def item_git_export_bundle(self, root: str, path: str, prefer=None) -> str:
         """
@@ -1922,6 +1998,8 @@ class Redvypr(QtCore.QObject):
         for path in list(self.metadata_libraries):
             saved[path] = redvypr_metadata_sources.save_metadata_library(path, storage,
                                                                      addresses=set(assigned.get(path, [])))
+            self._forget_library(path)
+            self._remember_library(path, storage, addresses=set(assigned.get(path, [])))
         return saved
 
     def _reader_metadata_sources(self):

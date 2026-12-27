@@ -715,6 +715,25 @@ def save_metadata_library(path: str, storage: dict, addresses=None) -> int:
     return n
 
 
+def entries_fingerprint(entries) -> int:
+    """
+    Number that changes if what a save would write for these entries changes (key, value,
+    constraints without hostinfo and source; the order does not matter). Only valid within
+    this process.
+    """
+    out = []
+    for e in entries:
+        c = {}
+        for k, v in (e.get('constraints') or {}).items():
+            if k in ('hostinfo', 'source'):
+                continue
+            if k in ('valid_from', 'valid_until') and v is not None:
+                v = redvypr_metadata.to_datetime(v)      # spellings of the same time
+            c[k] = _plain_value(v)
+        out.append(repr((e['key'], _plain_value(e['value']), sorted(c.items()))))
+    return hash(tuple(sorted(out)))
+
+
 def _library_sections(storage: dict, addresses=None) -> dict:
     """{kind: {address: entries}} of the library entries to write (without hostinfo and source)."""
     lib = library_entries(storage)

@@ -255,3 +255,35 @@ def test_merge_of_one_file_changed_at_two_places(tmp_path, backend):
     assert items.get_item(merged, 'gadget/G1', at_time='2026-11-10T00:00:00+00:00').name == 'home'
     assert items.get_item(merged, 'gadget/Z9', at_time='2026-11-10T00:00:00+00:00') is not None
     assert '<<<<' not in (field / 'inventory.yaml').read_text()
+
+
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_push_into_an_empty_repository(tmp_path, backend):
+    """The server has no branch yet: the commits are pushed (not "nothing to push")."""
+    from dulwich import porcelain
+    server, work = str(tmp_path / 'server.git'), tmp_path / 'work'
+    porcelain.init(server, bare=True).close()
+    repo = porcelain.init(str(work))
+    branch = porcelain.active_branch(repo)
+    config = repo.get_config()
+    config.set((b'user',), b'name', b't')
+    config.set((b'user',), b'email', b't@example.org')
+    config.set((b'remote', b'origin'), b'url', server.encode())
+    config.set((b'remote', b'origin'), b'fetch', b'+refs/heads/*:refs/remotes/origin/*')
+    config.set((b'branch', branch), b'remote', b'origin')
+    config.set((b'branch', branch), b'merge', b'refs/heads/' + branch)
+    config.write_to_path()
+    (work / 'a.txt').write_text('a')
+    porcelain.add(repo, paths=[str(work / 'a.txt')])
+    porcelain.commit(repo, message=b'first', author=b't <t@example.org>', committer=b't <t@example.org>')
+    repo.close()
+    b = ig.backend_for(str(work), prefer=backend)
+    assert b.ahead_behind() == (1, 0)
+    assert b.pull().action == 'up to date'
+    assert b.push().action == 'pushed'
+    other = porcelain.open_repo(server)
+    assert other.refs[b'refs/heads/' + branch].decode() == b.head()
+    other.close()
+    assert b.ahead_behind() == (0, 0)
+    assert b.push().action == 'nothing to push'
+

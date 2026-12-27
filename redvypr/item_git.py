@@ -43,8 +43,12 @@ import dataclasses
 import io
 import logging
 import os
+import queue
+import re
+import signal
 import shutil
 import subprocess
+import threading
 import typing
 import urllib.parse
 
@@ -138,9 +142,55 @@ def delete_credentials(url: str):
             logger.debug('could not delete the credentials', exc_info=True)
 
 
+class Monitor:
+    """
+    Progress and cancelling of a network operation (fetch, push), which may run in another
+    thread. report(text, percent, done): percent of the current step or None; done: the
+    line is finished (not replaced by the next one). cancel() stops a running git program.
+    """
+
+    def __init__(self, report=None):
+        self._report = report
+        self.cancelled = False
+        self._proc = None
+        self._lock = threading.Lock()
+
+    def report(self, text: str, percent: typing.Optional[int] = None, done: bool = True):
+        if self._report is not None and text:
+            self._report(text, percent, done)
+
+    def cancel(self):
+        with self._lock:
+            self.cancelled = True
+            if self._proc is not None:
+                _kill_tree(self._proc)
+
+    def attach(self, proc):
+        """The running process (None: it ended)."""
+        with self._lock:
+            self._proc = proc
+            if proc is not None and self.cancelled:
+                _kill_tree(proc)
+
+
+def _kill_tree(proc):
+    """Ends a git program started here with its helpers (e.g. git-remote-https)."""
+    if proc.poll() is not None:
+        return
+    if os.name == 'nt':
+        subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
 class GitBackend:
     """Status and commit of the files below some paths of one repository."""
     name = 'base'
+    monitor: typing.Optional[Monitor] = None      # set during a network operation
 
     def __init__(self, root: str):
         self.root = os.path.abspath(root)
@@ -210,14 +260,19 @@ class GitBackend:
             self._fetch(ask_credentials)
         return self._ahead_behind()
 
-    def pull(self, ask_credentials=None) -> SyncResult:
+    def fetch(self, ask_credentials=None):
+        """The new commits of the remote into the repository (network; no file is changed)."""
+        self._fetch(ask_credentials)
+
+    def pull(self, ask_credentials=None, fetch: bool = True) -> SyncResult:
         """
         Fetches and brings in the new commits of the remote (fast-forward, or a merge if both
         sides have new commits). Needs a clean working tree; a conflict stops it, the
         repository stays as before.
         """
         self._require_clean()
-        self._fetch(ask_credentials)
+        if fetch:
+            self._fetch(ask_credentials)
         ahead, behind = self._ahead_behind()
         before = self.head()
         if behind == 0:
@@ -369,10 +424,14 @@ class CliBackend(GitBackend):
     def _fetch(self, ask_credentials=None):
         if not self.remote_url():
             raise GitError(f'no remote {self.remote_name()} configured')
-        self._git('fetch', '--quiet', self.remote_name())
+        self._network('fetch', self.remote_name())
 
     def _ahead_behind(self, target=None):
         target = target or self._upstream()
+        if not self._git('rev-parse', '--verify', '--quiet', target, check=False).strip():
+            # the server does not have the branch yet (empty repository): every commit is to push
+            local = self._git('rev-list', '--count', 'HEAD', check=False).strip()
+            return int(local or 0), 0
         out = self._git('rev-list', '--left-right', '--count', f'HEAD...{target}', check=False).split()
         return (int(out[0]), int(out[1])) if len(out) == 2 else (0, 0)
 
@@ -393,7 +452,63 @@ class CliBackend(GitBackend):
 
     def _push(self, ask_credentials=None):
         b = self.branch()
-        self._git('push', '--quiet', self.remote_name(), f'HEAD:refs/heads/{b}')
+        self._network('push', self.remote_name(), f'HEAD:refs/heads/{b}')
+
+    def _network(self, command, *args):
+        """git fetch or push; with a monitor its progress is reported and it can be cancelled."""
+        monitor = self.monitor
+        if monitor is None:
+            self._git(command, '--quiet', *args)
+            return
+        if monitor.cancelled:
+            raise GitError('cancelled')
+        kw = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {'start_new_session': True}
+        proc = subprocess.Popen(['git', '-C', self.root, command, '--progress', *args], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, env=dict(os.environ, GIT_TERMINAL_PROMPT='0'), **kw)
+        monitor.attach(proc)
+        lines = []
+        # read in a thread: after a cancel a helper that survived may keep the pipe open
+        chunks = queue.Queue()
+
+        def read():
+            with proc.stderr:
+                while True:
+                    data = proc.stderr.read1(4096)
+                    chunks.put(data)
+                    if not data:
+                        return
+        threading.Thread(target=read, daemon=True).start()
+        try:
+            buf = b''
+            while True:
+                try:
+                    chunk = chunks.get(timeout=0.1)
+                except queue.Empty:
+                    if monitor.cancelled and proc.poll() is not None:
+                        break
+                    continue
+                buf += chunk
+                # git ends a line it is going to replace with \r, a finished one with \n
+                parts = re.split(rb'(\r\n|\r|\n)', buf)
+                buf = parts.pop()
+                if not chunk and buf:
+                    parts, buf = [buf, b'\n'], b''
+                for raw, end in zip(parts[::2], parts[1::2]):
+                    text = raw.decode('utf-8', 'replace').strip()
+                    percent = re.search(r'(\d+)%', text)
+                    done = end != b'\r'
+                    if done and text:
+                        lines.append(text)
+                    monitor.report(text, int(percent.group(1)) if percent else None, done)
+                if not chunk:
+                    break
+            proc.wait()
+        finally:
+            monitor.attach(None)
+        if monitor.cancelled:
+            raise GitError('cancelled')
+        if proc.returncode != 0:
+            raise GitError(f'git {command}: ' + '\n'.join(lines[-8:]))
 
     def _create_bundle(self, path):
         self._git('bundle', 'create', '--quiet', path, f'refs/heads/{self.branch()}')
@@ -505,9 +620,21 @@ class DulwichBackend(GitBackend):
 
     def _fetch(self, ask_credentials=None):
         from dulwich import porcelain
-        quiet = io.BytesIO()
+        quiet = self._server_messages()
         self._with_credentials(lambda **kw: porcelain.fetch(self.repo, self.remote_name(), outstream=io.StringIO(),
                                                             errstream=quiet, quiet=True, **kw), ask_credentials)
+
+    def _server_messages(self):
+        """Stream for the messages of the server (dulwich reports no progress of its own)."""
+        monitor = self.monitor
+
+        class Messages(io.BytesIO):
+            def write(self, data):
+                if monitor is not None:
+                    for line in bytes(data).decode('utf-8', 'replace').splitlines():
+                        monitor.report(line.strip(), None, True)
+                return len(data)
+        return Messages()
 
     def _count(self, include, exclude) -> int:
         if include is None:
@@ -549,7 +676,7 @@ class DulwichBackend(GitBackend):
         try:
             self._with_credentials(lambda **kw: porcelain.push(
                 self.repo, self.remote_name(), ref + b':' + ref, outstream=io.BytesIO(),
-                errstream=io.BytesIO(), **kw), ask_credentials)
+                errstream=self._server_messages(), **kw), ask_credentials)
         except porcelain.DivergedBranches:
             raise GitError('the remote has new commits: pull first')
         except HangupException as e:

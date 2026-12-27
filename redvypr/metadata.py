@@ -270,7 +270,7 @@ def add_metadata_to_entries(
         - ``status['metadata_changed']`` (bool): True if entries were added or modified.
     """
     funcname = f"{__name__}.add_metadata_to_entries():"
-    status = {'metadata_changed': False}
+    status = {'metadata_changed': False, 'changed_addresses': set()}
 
     try:
         raddress_data = RedvyprAddress(packetfilter_address) if packetfilter_address else None
@@ -298,6 +298,7 @@ def add_metadata_to_entries(
             for new_entry in incoming_entries:
                 if _merge_entry(stored_list, new_entry):
                     status['metadata_changed'] = True
+                    status['changed_addresses'].add(address_str)
                     logger.debug(f"{funcname} {new_entry['key']}={new_entry['value']!r} for {address_str}")
 
             if not stored_list:
@@ -415,7 +416,7 @@ def do_metadata(
     get_metadata : Read and filter the data structured by this function.
     """
     funcname = f"{__name__}.do_metadata():"
-    status = {'metadata_changed': False}
+    status = {'metadata_changed': False, 'changed_addresses': set()}
     #print("Doing metadata")
     if 'metadata' not in metadata_dict:
         metadata_dict['metadata'] = {}
@@ -444,6 +445,7 @@ def do_metadata(
                 if len(remove_keys) == 0:
                     metadata_dict['metadata'].pop(addr)
                     status['metadata_changed'] = True
+                    status['changed_addresses'].add(addr)
                     logger.info(f"{funcname} Completely removed address from metadata storage: {addr}")
                 else:
                     original_len = len(metadata_dict['metadata'][addr])
@@ -455,6 +457,7 @@ def do_metadata(
 
                     if len(metadata_dict['metadata'][addr]) != original_len:
                         status['metadata_changed'] = True
+                        status['changed_addresses'].add(addr)
                         logger.info(f"{funcname} Hard-removed keys {remove_keys} from {addr}")
 
                     if len(metadata_dict['metadata'][addr]) == 0:
@@ -479,6 +482,7 @@ def do_metadata(
         # Merge change status
         if add_status.get('metadata_changed'):
             status['metadata_changed'] = True
+            status['changed_addresses'] |= add_status.get('changed_addresses', set())
 
     return status
 

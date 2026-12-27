@@ -3,8 +3,10 @@ Git of the item libraries (redvypr.item_git): repositories of the item files wit
 their changes, commit, pull and push. Opened from the Items window ("Git ...").
 """
 
+import datetime
 import logging
 import os
+import threading
 import typing
 
 from PyQt6 import QtCore, QtGui, QtWidgets
@@ -53,6 +55,10 @@ class RedvyprItemGitWidget(QtWidgets.QWidget):
     """Repositories of the item files: changes, commit, pull, push."""
 
     libraries_changed = QtCore.pyqtSignal()
+    # from the thread of a network operation to the GUI thread
+    _reported = QtCore.pyqtSignal(str, object, bool)
+    _asked = QtCore.pyqtSignal(str, object)
+    _finished = QtCore.pyqtSignal()
 
     def __init__(self, redvypr_instance, parent=None, prefer: typing.Optional[str] = None):
         super().__init__(parent)
@@ -99,17 +105,40 @@ class RedvyprItemGitWidget(QtWidgets.QWidget):
         self.btn_clone.clicked.connect(lambda: self.clone_bundle())
         self.btn_commit.clicked.connect(lambda: self.commit())
         self.btn_refresh.clicked.connect(lambda: self.refresh())
-        self.btn_fetch.clicked.connect(lambda: self.refresh(fetch=True))
+        self.btn_fetch.clicked.connect(lambda: self.fetch())
         self.btn_pull.clicked.connect(lambda: self.pull())
         self.btn_push.clicked.connect(lambda: self.push())
         self.status = QtWidgets.QLabel('')
         self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
 
+        self.monitor = None         # of the running network operation
+        self.progress_bar = QtWidgets.QProgressBar()
+        self.progress_text = QtWidgets.QLabel('')
+        self.progress_text.setWordWrap(True)
+        self.btn_cancel = QtWidgets.QPushButton('Cancel')
+        self.btn_cancel.clicked.connect(lambda: self.cancel())
+        self.progress_widget = QtWidgets.QWidget()
+        pl = QtWidgets.QGridLayout(self.progress_widget)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.addWidget(self.progress_bar, 0, 0)
+        pl.addWidget(self.btn_cancel, 0, 1)
+        pl.addWidget(self.progress_text, 1, 0, 1, 2)
+        self.progress_widget.hide()
+        self.log = QtWidgets.QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(5000)
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.addTab(self.files, 'Changed files')
+        self.tabs.setTabToolTip(0, 'Changed item files of the selected repository')
+        self.tabs.addTab(self.log, 'Log')
+        self._reported.connect(self._show_report)
+        self._asked.connect(self._answer_credentials)
+
         lay = QtWidgets.QVBoxLayout(self)
         lay.addWidget(self.repos, 1)
-        lay.addWidget(QtWidgets.QLabel('Changed item files of the selected repository'))
-        lay.addWidget(self.files, 2)
+        lay.addWidget(self.progress_widget)
+        lay.addWidget(self.tabs, 2)
         cl = QtWidgets.QHBoxLayout()
         cl.addWidget(self.message, 1)
         cl.addWidget(self.btn_commit)
@@ -141,6 +170,102 @@ class RedvyprItemGitWidget(QtWidgets.QWidget):
             app.setOverrideCursor(QtGui.QCursor(QtCore.Qt.CursorShape.WaitCursor))
         else:
             app.restoreOverrideCursor()
+
+    def add_log(self, text: str):
+        self.log.appendPlainText(f'{datetime.datetime.now():%H:%M:%S}  {text}')
+
+    # --- network operations in a thread ---
+    def _show_report(self, text, percent, done):
+        if done:
+            self.add_log(text)
+        if text.startswith('---'):              # next repository
+            self.progress_bar.setRange(0, 0)
+        elif percent is not None:
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(percent)
+        self.progress_text.setText(text)
+
+    def _answer_credentials(self, host, answer):
+        try:
+            answer['value'] = self.ask_credentials(host)
+        finally:
+            answer['event'].set()
+
+    def _credentials_from_thread(self, host):
+        answer = {'value': None, 'event': threading.Event()}
+        self._asked.emit(host, answer)
+        answer['event'].wait()
+        return answer['value']
+
+    def cancel(self):
+        if self.monitor is not None:
+            self.add_log('cancelling ...')
+            self.monitor.cancel()
+
+    def _run_network(self, what: str, func):
+        """
+        func(ask_credentials=..., prefer=..., monitor=...) in a thread; the window keeps
+        working meanwhile. Returns its result.
+        """
+        if self.monitor is not None:
+            return None
+        result, loop = {}, QtCore.QEventLoop()
+        self.monitor = ritem_git.Monitor(report=self._reported.emit)
+        dulwich = any(b.name == 'dulwich' for b, _ch in self._state.values())
+
+        def work():
+            try:
+                result['value'] = func(ask_credentials=self._credentials_from_thread, prefer=self.prefer,
+                                       monitor=self.monitor)
+            except Exception as e:
+                logger.warning(f'git {what} failed', exc_info=True)
+                result['error'] = e
+            finally:
+                self._finished.emit()
+
+        buttons = (self.btn_commit, self.btn_refresh, self.btn_fetch, self.btn_pull, self.btn_push,
+                   self.btn_export, self.btn_import, self.btn_clone, self.message)
+        for b in buttons:
+            b.setEnabled(False)
+        self.progress_bar.setRange(0, 0)
+        self.progress_text.setText(f'{what} ...')
+        self.btn_cancel.setVisible(not dulwich)
+        self.progress_widget.show()
+        self.tabs.setCurrentWidget(self.log)
+        self.add_log(f'{what} started')
+        if dulwich:
+            self.add_log('With dulwich there is no progress display and no cancel (install git for that).')
+        self._finished.connect(loop.quit)
+        thread = threading.Thread(target=work, daemon=True, name=f'item git {what}')
+        try:
+            thread.start()
+            loop.exec()
+            thread.join()
+        finally:
+            self._finished.disconnect(loop.quit)
+            QtCore.QCoreApplication.sendPostedEvents(self)      # the last reports
+            self.monitor = None
+            self.progress_widget.hide()
+            for b in buttons:
+                b.setEnabled(True)
+        if 'error' in result:
+            self.add_log(f'{what}: {result["error"]}')
+            self.set_status(f'{what}: {result["error"]}', error=True)
+            return None
+        return result.get('value')
+
+    def fetch(self):
+        """Asks the servers for new commits."""
+        res = self._run_network('fetch', self.redvypr.item_git_fetch)
+        if res is None:
+            return None
+        self.refresh()
+        problems = [f'{os.path.basename(r)}: {e}' for r, e in res.items() if e is not None]
+        for text in problems or ['fetched']:
+            self.add_log(text)
+        if problems:
+            self.set_status('; '.join(problems), error=True)
+        return self._state
 
     def selected_root(self) -> typing.Optional[str]:
         row = self.repos.currentRow()
@@ -219,25 +344,28 @@ class RedvyprItemGitWidget(QtWidgets.QWidget):
         return res
 
     def _sync(self, what: str):
-        func = self.redvypr.item_git_pull if what == 'pull' else self.redvypr.item_git_push
-        kwargs = {}
-        progress = None
-        if what == 'pull':
-            progress = LoadProgress(self, 'Pull')
-            progress('Pull: asking the server', 0, 0)
-            kwargs['progress'] = progress
-        self._busy(True)
-        try:
-            res = func(ask_credentials=self.ask_credentials, prefer=self.prefer, **kwargs)
-        except LoadCancelled:
-            self.refresh()
-            self.set_status('pull: reloading the libraries cancelled; the files are updated, '
-                            'the libraries in redvypr are not (load them again)', error=True)
+        if what == 'push':
+            res = self._run_network('push', self.redvypr.item_git_push)
+        else:
+            fetched = self._run_network('pull', self.redvypr.item_git_fetch)
+            res = None
+            if fetched is not None:
+                # merging and loading the libraries again: in the GUI thread
+                progress = LoadProgress(self, 'Pull')
+                progress('Pull: updating the files', 0, 0)
+                self._busy(True)
+                try:
+                    res = self.redvypr.item_git_pull(prefer=self.prefer, progress=progress, fetched=fetched)
+                except LoadCancelled:
+                    self.refresh()
+                    self.set_status('pull: reloading the libraries cancelled; the files are updated, '
+                                    'the libraries in redvypr are not (load them again)', error=True)
+                    return None
+                finally:
+                    self._busy(False)
+                    progress.close()
+        if res is None:
             return None
-        finally:
-            self._busy(False)
-            if progress is not None:
-                progress.close()
         texts, error, changed = [], False, False
         for root, r in res.items():
             name = os.path.basename(root)
@@ -248,6 +376,8 @@ class RedvyprItemGitWidget(QtWidgets.QWidget):
                 texts.append(f'{name}: {r.action}')
                 changed = changed or r.changed
         self.refresh()
+        for text in texts:
+            self.add_log(f'{what}: {text}')
         self.set_status(f'{what}: ' + '; '.join(texts) if texts else f'{what}: no repository', error=error)
         if changed:
             self.libraries_changed.emit()

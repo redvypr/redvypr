@@ -108,6 +108,17 @@ class NewItemDialog(QtWidgets.QDialog):
         lay.addRow('Id', self.item_id)
         lay.addRow('Valid from', self.valid_from)
         lay.addRow('', self.with_uuid)
+        self.sn = self.date_produced = self.copy_attachments = None
+        if copy_of is not None:
+            # fields of the single piece: not taken over from the original
+            self.sn = QtWidgets.QLineEdit()
+            self.sn.setPlaceholderText('serial number (optional)')
+            self.date_produced = QtWidgets.QLineEdit()
+            self.date_produced.setPlaceholderText('YYYY-MM-DD (optional)')
+            self.copy_attachments = QtWidgets.QCheckBox('copy the attached files (photos, documents)')
+            lay.addRow('sn', self.sn)
+            lay.addRow('Date of production', self.date_produced)
+            lay.addRow('', self.copy_attachments)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
                                              QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -116,6 +127,14 @@ class NewItemDialog(QtWidgets.QDialog):
 
     def values(self):
         return self.itemtype.currentText().strip(), self.item_id.text().strip(), _pydt(self.valid_from.dateTime())
+
+    def copy_options(self) -> dict:
+        """Arguments of create_item() for a copy: the entered fields and whether to copy the files."""
+        if self.sn is None:
+            return {}
+        fields = {'sn': self.sn.text().strip(), 'date_produced': self.date_produced.text().strip()}
+        return {'fields': {k: v for k, v in fields.items() if v},
+                'copy_attachments': self.copy_attachments.isChecked()}
 
 
 def item_label(item: ritems.Item) -> str:
@@ -307,6 +326,20 @@ class AssignSensorDialog(QtWidgets.QDialog):
         return self.selected_ref(), _pydt(self.valid_from.dateTime())
 
 
+def show_unsaved(button: QtWidgets.QPushButton, redvypr_instance):
+    """'Save libraries (n)', highlighted, while there are changes not saved into a library."""
+    unsaved = redvypr_instance.library_unsaved()
+    text = f'Save libraries ({len(unsaved)})' if unsaved else 'Save libraries'
+    if button.property('tip') is None:
+        button.setProperty('tip', button.toolTip())
+    if button.text() != text:
+        button.setText(text)
+        button.setStyleSheet('QPushButton {background-color: #e8a33d; color: black; font-weight: bold;}'
+                             if unsaved else '')
+    more = f'\n... and {len(unsaved) - 15} more' if len(unsaved) > 15 else ''
+    button.setToolTip('Not saved:\n' + '\n'.join(unsaved[:15]) + more if unsaved else button.property('tip'))
+
+
 class RedvyprItemsWidget(QtWidgets.QWidget):
     """
     The items of a redvypr instance. Left: tree by parent at a chosen time
@@ -405,6 +438,9 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         self.btn_delete.clicked.connect(lambda: self.delete_item())
         self.btn_load.clicked.connect(self.load_library)
         self.btn_save_lib.clicked.connect(lambda: self.save_libraries())
+        self._unsaved_timer = QtCore.QTimer(self)
+        self._unsaved_timer.timeout.connect(lambda: show_unsaved(self.btn_save_lib, self.redvypr))
+        self._unsaved_timer.start(1000)
         self.btn_save_as.clicked.connect(lambda: self.save_library())
         self.btn_refresh.clicked.connect(self.refresh)
         buttons = QtWidgets.QGridLayout()
@@ -501,9 +537,17 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         self.attachments.doubleClicked.connect(lambda _i: self.open_attachment())
         self.btn_add_att = QtWidgets.QPushButton('Add files ...')
         self.chk_shrink = QtWidgets.QCheckBox('Shrink photos')
-        self.chk_shrink.setChecked(True)
-        self.chk_shrink.setToolTip('Store JPEG photos with at most 2000 pixels on the longer side. '
-                                   'The copy has no EXIF data (time, GPS, camera); the source file stays as it is.')
+        self.chk_shrink.setChecked(False)
+        self.chk_shrink.setToolTip('Off: the original file is stored (with a small thumbnail). On: JPEG photos are '
+                                   'stored with at most 2000 pixels on the longer side and without EXIF data '
+                                   '(time, GPS, camera); the original is not kept in the attachments.')
+        self.attachments.setIconSize(QtCore.QSize(64, 48))
+        self.attachments.itemSelectionChanged.connect(self.show_preview)
+        self.att_preview = QtWidgets.QLabel()
+        self.att_preview.setFixedWidth(240)
+        self.att_preview.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.att_preview.setWordWrap(True)
+        self._previews = {}             # (attachment uuid, file times) -> QPixmap or None
         self.btn_open_att = QtWidgets.QPushButton('Open')
         self.btn_folder_att = QtWidgets.QPushButton('Open folder')
         self.btn_remove_att = QtWidgets.QPushButton('Remove')
@@ -517,7 +561,10 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         self.att_folder = QtWidgets.QLabel('')
         self.att_folder.setStyleSheet('color: gray;')
         self.att_folder.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
-        al.addWidget(self.attachments, 1)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(self.attachments, 1)
+        row.addWidget(self.att_preview)
+        al.addLayout(row, 1)
         ab = QtWidgets.QHBoxLayout()
         for b in (self.btn_add_att, self.btn_open_att, self.btn_folder_att, self.btn_remove_att):
             ab.addWidget(b)
@@ -1019,8 +1066,37 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
                 if not os.path.exists(path):
                     cell.setForeground(QtGui.QColor('red'))
                 self.attachments.setItem(row, col, cell)
+            pixmap = self._preview(base, item, a)
+            if pixmap is not None:
+                self.attachments.item(row, 0).setIcon(QtGui.QIcon(pixmap))
         self.attachments.resizeColumnsToContents()
+        self.attachments.resizeRowsToContents()
+        self._preview_of = (base, item, atts)
+        self.show_preview()
         return atts
+
+    def _preview(self, base, item, att):
+        """Thumbnail of an attachment as pixmap (read once per state of its files), None if no image."""
+        import redvypr.item_attachments as ia
+        times = tuple(os.path.getmtime(p) if os.path.isfile(p) else None
+                      for p in (ia.thumbnail_path(base, item, att), ia.attachment_path(base, item, att)))
+        key = (att.attachment_uuid, times)
+        if key not in self._previews:
+            image = ia.preview_image(base, item, att)
+            self._previews[key] = None if image is None else QtGui.QPixmap.fromImage(image)
+        return self._previews[key]
+
+    def show_preview(self):
+        """The thumbnail of the selected attachment beside the table."""
+        base, item, atts = getattr(self, '_preview_of', (None, None, []))
+        uid = self._selected_attachment()
+        att = next((a for a in atts if a.attachment_uuid == uid), None)
+        pixmap = None if att is None else self._preview(base, item, att)
+        if pixmap is None:
+            self.att_preview.setText('' if att is None else 'no preview')
+        else:
+            self.att_preview.setPixmap(pixmap.scaled(240, 240, QtCore.Qt.AspectRatioMode.KeepAspectRatio,
+                                                     QtCore.Qt.TransformationMode.SmoothTransformation))
 
     def _selected_attachment(self):
         row = self.attachments.currentRow()
@@ -1111,9 +1187,16 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         if not dlg.exec():
             return False
         itemtype, item_id, valid_from = dlg.values()
-        return self.create_item(itemtype, item_id, valid_from, source=source, with_uuid=dlg.with_uuid.isChecked())
+        return self.create_item(itemtype, item_id, valid_from, source=source, with_uuid=dlg.with_uuid.isChecked(),
+                                **dlg.copy_options())
 
-    def create_item(self, itemtype, item_id, valid_from=None, source=None, with_uuid=False):
+    def create_item(self, itemtype, item_id, valid_from=None, source=None, with_uuid=False, fields=None,
+                    copy_attachments=False):
+        """
+        Creates an item, with source as a copy of it: without its sn, date of production and
+        attachments, as these belong to the single piece. fields: values to set;
+        copy_attachments: the attached files are copied as well.
+        """
         try:
             ref = ritems.make_ref(itemtype, item_id)
             if self.redvypr.get_item(ref, at_time=valid_from, builtin=False) is not None:
@@ -1123,11 +1206,20 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
                 data = source.model_dump(exclude_none=True)
                 data.pop('uuid', None)
                 data.pop('type_revision', None)
+                for key in ('sn', 'date_produced', 'attachments'):
+                    data.pop(key, None)
             data.update(itemtype=itemtype, id=item_id)
+            data.update(fields or {})
             if with_uuid:
                 import uuid
                 data['uuid'] = str(uuid.uuid4())
             item = ritems.get_item_type(itemtype).model_validate(data)
+            if source is not None and copy_attachments and source.attachments:
+                import redvypr.item_attachments as ia
+                problem = self.redvypr.item_attachments_problem()
+                if problem:
+                    raise ValueError(problem)
+                item.attachments = ia.copy_attachment_files(source, item, self.attachments_folder())
             self.redvypr.add_item(item, valid_from=valid_from)
         except Exception as e:
             self.set_status(f'item not created: {e}', error=True)

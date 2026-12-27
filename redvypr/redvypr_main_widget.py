@@ -1455,13 +1455,39 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
     def save_config(self):
         self.redvypr_widget.save_config()
 
+    def confirm_unsaved_libraries(self) -> bool:
+        """Asks what to do with unsaved changes of the libraries; False: do not close."""
+        instance = self.redvypr_widget.redvypr
+        unsaved = instance.library_unsaved()
+        if not unsaved:
+            return True
+        box = QtWidgets.QMessageBox
+        answer = box.question(self, 'Unsaved libraries',
+                              f'{len(unsaved)} change(s) of items, item types or calibrations are not saved '
+                              'into a library. Save them now?',
+                              box.StandardButton.Save | box.StandardButton.Discard | box.StandardButton.Cancel,
+                              box.StandardButton.Save)
+        if answer == box.StandardButton.Discard:
+            return True
+        if answer != box.StandardButton.Save:
+            return False
+        try:
+            instance.save_metadata_libraries()
+        except Exception as e:
+            box.warning(self, 'Unsaved libraries', f'Not saved, redvypr stays open: {e}')
+            return False
+        return True
+
     def close_application(self):
+        if not self.confirm_unsaved_libraries():
+            return False
         self.redvypr_widget.close_application()
 
         sys.exit()
 
     def closeEvent(self, event):
-        self.close_application()
+        if self.close_application() is False:
+            event.ignore()
 
 
 

@@ -52,6 +52,9 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
         self.btn_save.setToolTip('Every item, item type and calibration into the library it came from, new ones '
                                  'into the first library of their kind')
         self.btn_save.clicked.connect(lambda: self.save_libraries())
+        self._unsaved_timer = QtCore.QTimer(self)
+        self._unsaved_timer.timeout.connect(lambda: self.show_unsaved())
+        self._unsaved_timer.start(1000)
         self.btn_git = QtWidgets.QPushButton('Git ...')
         self.btn_git.setToolTip('The item libraries in git: commit, pull, push, bundles')
         self.btn_git.clicked.connect(lambda: self.open_git())
@@ -258,12 +261,17 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
         self.update_status(self.items.status.text())
         return n
 
+    def show_unsaved(self):
+        from redvypr.widgets.redvypr_items_widget import show_unsaved
+        show_unsaved(self.btn_save, self.redvypr)
+
     def save_libraries(self):
         try:
             saved = self.redvypr.save_metadata_libraries()
         except Exception as e:
             self.status.setText(f'not saved: {e}')
             return None
+        self.show_unsaved()
         self.update_status('saved: ' + ', '.join(f'{os.path.basename(os.path.normpath(p))} ({n})'
                                                  for p, n in saved.items()))
         return saved

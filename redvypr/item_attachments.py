@@ -10,7 +10,9 @@ The files are copied into an attachment folder::
 the inventory repository; configuration ``item_attachments_path``). The item
 lists them in its field ``attachments`` (one entry per file: uuid, file name,
 description, size, sha256, time added), so the list has a history like every
-field. Large JPEG photos can be shrunk while being copied (shrink_photo()).
+field. Images get a small thumbnail beside them (write_thumbnail()), for the preview and
+for repositories where the originals are not loaded. Large JPEG photos can be shrunk while
+being copied (shrink_photo()).
 """
 
 import datetime
@@ -28,6 +30,8 @@ import redvypr.items as ritems
 DEFAULT_FOLDER = 'attachments'
 PHOTO_MAX_SIZE = 2000      # pixels, longer side of a shrunk photo
 PHOTO_QUALITY = 85         # JPEG quality of a shrunk photo
+THUMBNAIL_SIZE = 400       # pixels, longer side of a thumbnail
+THUMBNAIL_NAME = 'thumbnail.jpg'
 
 
 class AttachmentMetadata(pydantic.BaseModel):
@@ -108,6 +112,48 @@ def shrink_photo(source_path: str, target_path: str, max_size: int = PHOTO_MAX_S
     return True
 
 
+def read_image(path: str, max_size: int):
+    """
+    The image of a file, at most max_size pixels on the longer side, turned as the camera
+    was held; None if the file is no readable image (PDF and SVG are not read).
+    """
+    from PyQt6 import QtCore, QtGui
+
+    reader = QtGui.QImageReader(path)
+    reader.setDecideFormatFromContent(True)
+    if bytes(reader.format()) in (b'', b'pdf', b'svg', b'svgz') or not reader.canRead():
+        return None
+    size = reader.size()
+    if size.isValid() and max(size.width(), size.height()) > max_size:
+        reader.setScaledSize(size.scaled(max_size, max_size, QtCore.Qt.AspectRatioMode.KeepAspectRatio))
+    reader.setAutoTransform(True)
+    image = reader.read()
+    return None if image.isNull() else image
+
+
+def thumbnail_path(base: str, item: ritems.Item, att: AttachmentMetadata) -> str:
+    name = THUMBNAIL_NAME
+    if att.file_name.lower() == name:       # the attached file has this name itself
+        name = 'thumbnail_small.jpg'
+    return os.path.join(attachment_dir(base, item, att.attachment_uuid), name)
+
+
+def write_thumbnail(source_path: str, target_path: str) -> bool:
+    """A small JPEG of an image file; False (nothing written) for other files."""
+    image = read_image(source_path, THUMBNAIL_SIZE)
+    return image is not None and image.save(target_path, 'JPEG', PHOTO_QUALITY)
+
+
+def preview_image(base: str, item: ritems.Item, att: AttachmentMetadata):
+    """The thumbnail of an attachment, else made from the file (not stored); None if no image."""
+    for path in (thumbnail_path(base, item, att), attachment_path(base, item, att)):
+        if os.path.isfile(path):
+            image = read_image(path, THUMBNAIL_SIZE)
+            if image is not None:
+                return image
+    return None
+
+
 def add_attachment(redvypr_instance, item: ritems.Item, source_path: str, base: str,
                    description: typing.Optional[str] = None, valid_from=None,
                    shrink: bool = False) -> AttachmentMetadata:
@@ -127,11 +173,35 @@ def add_attachment(redvypr_instance, item: ritems.Item, source_path: str, base: 
     path = os.path.join(target, att.file_name)
     if not (shrink and shrink_photo(source_path, path)):
         shutil.copy2(source_path, path)
+    write_thumbnail(path, thumbnail_path(base, item, att))
     att.file_size_bytes = os.path.getsize(path)     # of the stored file
     att.sha256 = sha256_of(path)
     atts = attachments_of(item) + [att]
     redvypr_instance.add_item(item, valid_from=valid_from or now, fields={'attachments': _as_field(atts)})
     return att
+
+
+def copy_attachment_files(source: ritems.Item, target: ritems.Item, base: str) -> list:
+    """
+    Copies the files of all attachments of source into the folders of target and returns the
+    entries for its field attachments. A missing file raises; nothing is left behind then.
+    """
+    atts = attachments_of(source)
+    for att in atts:
+        if not os.path.isfile(attachment_path(base, source, att)):
+            raise FileNotFoundError(f'file of the attachment {att.file_name} is missing')
+    created = []
+    try:
+        for att in atts:
+            folder = attachment_dir(base, target, att.attachment_uuid)
+            if not os.path.exists(folder):
+                created.append(folder)
+            shutil.copytree(attachment_dir(base, source, att.attachment_uuid), folder, dirs_exist_ok=True)
+    except Exception:
+        for folder in created:
+            shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return _as_field(atts)
 
 
 def remove_attachment(redvypr_instance, item: ritems.Item, attachment_uuid: str, base: str,

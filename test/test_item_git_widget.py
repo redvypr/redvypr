@@ -1,5 +1,11 @@
 """Git window of the item libraries (redvypr.widgets.redvypr_item_git_widget)."""
 
+import shutil
+import subprocess
+import time
+from PyQt6 import QtCore
+from redvypr import metadata_sources as ms
+from redvypr.widgets.redvypr_item_git_widget import RedvyprItemGitWidget
 import os
 
 import pytest
@@ -135,3 +141,48 @@ def test_git_window_bundles(app, tmp_path, backend):
     assert (tmp_path / 'fieldrepo' / 'lib' / 'items' / 'gadget' / 'F8.yaml').exists()
     for w in (wh, wf):
         w.close()
+
+
+@pytest.mark.skipif(shutil.which('git') is None, reason='git not installed')
+def test_push_progress_and_cancel(app, tmp_path):
+    """Push runs in a thread: progress in the log, the GUI keeps working, cancel ends it."""
+    def git(*args, cwd):
+        subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True)
+
+    server, work = tmp_path / 'server.git', tmp_path / 'work'
+    git('init', '--bare', '-b', 'main', str(server), cwd=tmp_path)
+    git('clone', str(server), str(work), cwd=tmp_path)
+    for key, value in (('user.name', 't'), ('user.email', 't@example.org')):
+        git('config', key, value, cwd=work)
+    s = {}
+    items.add_item(s, items.Item(itemtype='item', id='A'))
+    ms.save_metadata_library(str(work / 'library'), s)
+    git('add', '-A', cwd=work)
+    git('commit', '-m', 'first', cwd=work)
+    git('push', '-u', 'origin', 'main', cwd=work)
+    (work / 'photo.bin').write_bytes(os.urandom(300000))
+    git('add', '-A', cwd=work)
+    git('commit', '-m', 'photo', cwd=work)
+    r = redvypr.Redvypr(hostname='pushprogress')
+    r.load_metadata_library(str(work / 'library'))
+    w = RedvyprItemGitWidget(redvypr_instance=r, prefer='git')
+    res = w.push()
+    assert [x.action for x in res.values()] == ['pushed']
+    log = w.log.toPlainText()
+    assert 'Writing objects: 100%' in log and 'push: work: pushed' in log
+    assert w.btn_push.isEnabled() and w.progress_widget.isHidden()
+
+    # a push that hangs: the window processes events and Cancel ends it
+    hook = work / '.git' / 'hooks' / 'pre-push'
+    hook.write_text('#!/bin/sh\nsleep 60\n', newline='\n')
+    hook.chmod(0o755)
+    (work / 'note.txt').write_text('x')
+    git('add', '-A', cwd=work)
+    git('commit', '-m', 'second', cwd=work)
+    seen = []
+    QtCore.QTimer.singleShot(2000, lambda: (seen.append(w.btn_push.isEnabled()), w.cancel()))
+    t0 = time.monotonic()
+    res = w.push()
+    assert time.monotonic() - t0 < 20 and seen == [False]
+    assert 'cancelled' in w.status.text() and w.btn_push.isEnabled()
+

@@ -132,6 +132,7 @@ def test_shrink_photos(window):
     source = (tmp / 'big.jpg').read_bytes()
     select(w, 'hf_sensor/0042')
     base = r.item_attachments_folder()
+    w.chk_shrink.setChecked(True)
     stored = {}
     for name in ('big.jpg', 'small.jpg', 'big.png'):
         att = w.add_attachment(str(tmp / name))
@@ -236,3 +237,77 @@ def test_attachments_found_by_inventory_id(tmp_path, chosen, inside):
     assert not (lib.parent / 'attachments').exists()
     w.close()
     assert app is not None
+
+
+def test_original_with_thumbnail_and_preview(window):
+    r, w, tmp, _inv = window
+    write_image(tmp / 'photo.jpg', 4000, 3000, 'JPEG')
+    (tmp / 'report.pdf').write_bytes(b'%PDF-1.4 no image')
+    select(w, 'hf_sensor/0042')
+    base = r.item_attachments_folder()
+    assert not w.chk_shrink.isChecked()                     # default: the original is kept
+    att = w.add_attachment(str(tmp / 'photo.jpg'))
+    item = r.get_item('hf_sensor/0042')
+    assert att.sha256 == ia.sha256_of(tmp / 'photo.jpg')
+    thumb = QtGui.QImage(ia.thumbnail_path(base, item, att))
+    assert (thumb.width(), thumb.height()) == (400, 300)
+    assert not w.attachments.item(0, 0).icon().isNull()
+    w.attachments.selectRow(0)
+    assert not w.att_preview.pixmap().isNull()
+    pdf = w.add_attachment(str(tmp / 'report.pdf'))
+    assert not os.path.exists(ia.thumbnail_path(base, item, pdf))
+    w.attachments.selectRow(1)
+    assert w.att_preview.text() == 'no preview'
+    # without a thumbnail (added before) the preview is made from the file; without the original from the thumbnail
+    os.remove(ia.thumbnail_path(base, item, att))
+    assert ia.preview_image(base, item, att).width() == 400
+    ia.write_thumbnail(ia.attachment_path(base, item, att), ia.thumbnail_path(base, item, att))
+    os.remove(ia.attachment_path(base, item, att))
+    assert ia.preview_image(base, item, att).width() == 400
+    # removing takes the thumbnail along
+    assert w.remove_attachment(att.attachment_uuid, confirm=lambda t: True)
+    assert not os.path.exists(os.path.dirname(ia.thumbnail_path(base, item, att)))
+
+
+def test_copy_of_an_item(window):
+    r, w, tmp, _inv = window
+    write_image(tmp / 'photo.jpg', 800, 600, 'JPEG')
+    select(w, 'hf_sensor/0042')
+    item = r.get_item('hf_sensor/0042')
+    item.sn = 'SN42'
+    item.owner = 'lab'
+    r.add_item(item)
+    att = w.add_attachment(str(tmp / 'photo.jpg'))
+    source = r.get_item('hf_sensor/0042')
+    base = r.item_attachments_folder()
+    # without the files: fields of the single piece are not taken over
+    assert w.create_item('hf_sensor', '0043', source=source)
+    new = r.get_item('hf_sensor/0043')
+    assert new.owner == 'lab' and new.sn == '0043' and not new.attachments   # sensor types: sn = id
+    assert not os.path.exists(os.path.join(base, 'hf_sensor', '0043'))
+    # with sn, date and files
+    assert w.create_item('hf_sensor', '0044', source=source, copy_attachments=True,
+                         fields={'sn': 'SN44', 'date_produced': '2026-12-01'})
+    new = r.get_item('hf_sensor/0044')
+    assert new.sn == 'SN44' and new.date_produced.day == 1
+    copied = ia.attachments_of(new)[0]
+    assert os.path.isfile(ia.attachment_path(base, new, copied))
+    assert os.path.isfile(ia.thumbnail_path(base, new, copied))
+    assert ia.sha256_of(ia.attachment_path(base, new, copied)) == att.sha256
+    # removing it from the copy leaves the original
+    select(w, 'hf_sensor/0044')
+    assert w.remove_attachment(att.attachment_uuid, confirm=lambda t: True)
+    assert os.path.isfile(ia.attachment_path(base, source, att))
+    # a missing file: nothing is created
+    os.remove(ia.attachment_path(base, source, att))
+    assert not w.create_item('hf_sensor', '0045', source=source, copy_attachments=True)
+    assert r.get_item('hf_sensor/0045') is None
+
+
+def test_copy_dialog(window):
+    d = iw.NewItemDialog(itemtype='hf_sensor', copy_of='hf_sensor/0042')
+    assert not d.copy_attachments.isChecked()
+    d.sn.setText(' SN7 ')
+    assert d.copy_options() == {'fields': {'sn': 'SN7'}, 'copy_attachments': False}
+    assert iw.NewItemDialog(itemtype='hf_sensor').copy_options() == {}
+
