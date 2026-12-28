@@ -26,6 +26,7 @@ import tokenize
 import io
 
 import pydantic
+import pydantic.json_schema
 from pydantic_core import core_schema
 
 logging.basicConfig(stream=sys.stderr)
@@ -85,6 +86,11 @@ def _parse_cache_put(key, value):
     if len(_PARSE_CACHE) >= _PARSE_CACHE_MAX:
         _PARSE_CACHE.clear()
     _PARSE_CACHE[key] = value
+
+
+# An element of a list "[a,'b,c',3]": a quoted string (may contain , and ]) or a bare word
+_LIST_ELEMENT = (r"""(?:\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*(?=[,\]])|[^,\]]*)""")
+_RE_LIST_ELEMENT = re.compile(_LIST_ELEMENT)
 
 
 def _copy_struct(obj):
@@ -172,6 +178,9 @@ class RedvyprAddress:
     INTERNAL_TO_PATH = {v["internal"]: tuple(v["path"].split(".")) for v in META_CONFIG.values()}
     # Order of the header fields (from a packet)
     _META_ORDER = tuple((v["internal"], tuple(v["path"].split("."))) for v in META_CONFIG.values())
+
+    # Position of the header fields in key()
+    _META_RANK = {v["internal"]: i for i, v in enumerate(META_CONFIG.values())}
 
     common_address_formats = ['k,i', 'k,i,si', 'k,d,i', 'k', 'd', 'i', 'p', 'p,d', 'p,d,i', 'u,a,h,d',
                               'u,a,h,d,i', 'k,u,a,h,d', 'k,u,a,h,d,i', 'a,h,d', 'a,h,d,i', 'a,h,p']
@@ -440,6 +449,17 @@ class RedvyprAddress:
             combined = f"{STRING_PATTERN}|{pattern}"
             return re.sub(combined, lambda m: m.group(1) if m.group(1) else repl_func(m), text)
 
+        prefixes = sorted(self.PREFIX_MAP.keys(), key=lambda x: -len(x))
+        prefix_group = "|".join([re.escape(p) for p in prefixes])
+
+        # 0. Regular expressions first: afterwards they are quoted strings, their content is
+        # not touched by the next steps. A "/" within the expression is written as "\/".
+        def repl_pref_regex(m):
+            key, pat, flags = m.group(2), m.group(3).replace("\\/", "/"), m.group(4) or ""
+            return f"_regex({self.PREFIX_MAP.get(key, key)}, {repr(pat)}, {repr(flags)})"
+
+        rhs = safe_sub(rf'\b({prefix_group}):~/((?:\\.|[^/\\])*)/([a-zA-Z]*)', repl_pref_regex, rhs)
+
         # 1. dt("ISO") literal conversion
         def repl_dt(m):
             iso = m.group(2) or m.group(3)
@@ -455,20 +475,11 @@ class RedvyprAddress:
         rhs = safe_sub(r'([A-Za-z0-9_]+)\?:', replace_exists, rhs)
 
         # 3. Prefixes (metadata keys -> __dunder__ names)
-        prefixes = sorted(self.PREFIX_MAP.keys(), key=lambda x: -len(x))
-        prefix_group = "|".join([re.escape(p) for p in prefixes])
-
         def repl_pref_list(m):
             key, content = m.group(2), m.group(3)
             return f"{self.PREFIX_MAP.get(key, key)} in {self._list_to_python(content)}"
 
-        rhs = safe_sub(rf'\b({prefix_group}):\[((?:[^\]]*))\]', repl_pref_list, rhs)
-
-        def repl_pref_regex(m):
-            key, pat, flags = m.group(2), m.group(3), m.group(4) or ""
-            return f"_regex({self.PREFIX_MAP.get(key, key)}, {repr(pat)}, {repr(flags)})"
-
-        rhs = safe_sub(rf'\b({prefix_group}):~/(.*?)/([a-zA-Z]*)', repl_pref_regex, rhs)
+        rhs = safe_sub(rf'\b({prefix_group}):\[({_LIST_ELEMENT}(?:,{_LIST_ELEMENT})*)\]', repl_pref_list, rhs)
 
         def repl_pref_eq(m):
             key, val = m.group(2), m.group(3)
@@ -498,7 +509,13 @@ class RedvyprAddress:
         return repr(t)
 
     def _list_to_python(self, content: str) -> str:
-        parts = [p.strip() for p in content.split(",")] if content.strip() else []
+        parts = []
+        pos = 0
+        while content.strip() and pos <= len(content):
+            # "]" ends the last element (see the lookahead of _LIST_ELEMENT)
+            m = _RE_LIST_ELEMENT.match(content + "]", pos)
+            parts.append(m.group(0).strip())
+            pos = m.end() + 1
         return "[" + ",".join([self._literal_to_python(p) for p in parts]) + "]"
 
     # ------------------------------------------------------------------
@@ -1032,7 +1049,8 @@ class RedvyprAddress:
             name = self.INTERNAL_TO_PREFIX[operand[1]] if operand[0] == "m" else operand[2]
             return f"{name}?:"
         if kind == "re":
-            return f"{self._operand_str(node[1])}:~/{node[3]}/{node[4]}"
+            pat = re.sub(r"(\\[\s\S])|/", lambda m: m.group(1) or "\\/", node[3])
+            return f"{self._operand_str(node[1])}:~/{pat}/{node[4]}"
         if kind == "truthy":
             return self._operand_str(node[1])
         if kind == "true":
@@ -1156,6 +1174,70 @@ class RedvyprAddress:
         if cache is not None:
             cache[("attr", internal)] = result
         return result
+
+    # ------------------------------------------------------------------
+    # Comparison
+    # ------------------------------------------------------------------
+    def _sorted_node(self, node):
+        """The filter node with a fixed order of the entries of and/or and of lists."""
+        kind = node[0]
+        if kind in ("and", "or"):
+            children = {}
+            for child in node[1]:
+                child = self._sorted_node(child)
+                target = self._target(child)
+                # metadata in the order of a packet header, then everything else as text
+                rank = self._META_RANK.get(target, len(self._META_RANK))
+                children[(rank, self._node_str(child, kind))] = child
+            if len(children) == 1:
+                return next(iter(children.values()))
+            return kind, tuple(children[k] for k in sorted(children))
+        if kind == "not":
+            return kind, self._sorted_node(node[1])
+        if kind == "inm":
+            return kind, node[1], node[2], tuple(sorted(node[3], key=repr))
+        if kind == "re":
+            return node[:4] + ("".join(sorted(node[4])),)
+        return node
+
+    def key(self) -> str:
+        """
+        The address as text in a unique form: equal addresses have the same key, independent of
+        the order of the filter entries and the notation of the datakey. To be used wherever an
+        address is needed as the key of a dict or in a set. The text is a valid address.
+
+        >>> RedvyprAddress("@i:img and d:cam").key()
+        "@d:'cam' and i:'img'"
+        >>> RedvyprAddress("['data'][0]@d:cam").key()
+        "data[0] @ d:'cam'"
+        """
+        try:
+            return self._cache["key"]
+        except KeyError:
+            pass
+        left = ast.unparse(self._lhs_ast) if self._lhs_ast is not None else (self.left_expr or "")
+        right = "" if self._rhs is None else self._node_str(self._sorted_node(self._rhs))
+        if right:
+            result = f"{left} @ {right}" if left else f"@{right}"
+        else:
+            result = left or "@"
+        self._cache["key"] = result
+        return result
+
+    def __eq__(self, other):
+        """
+        Same datakey and same filter, see key(). A missing entry is only equal to a missing
+        entry: "@d:cam" != "@d:cam and h:ship" (use matches() to test if an address fits).
+        """
+        if self is other:
+            return True
+        if not isinstance(other, RedvyprAddress):
+            return NotImplemented
+        return self.key() == other.key()
+
+    # An address can be changed (add_filter(), ...) and would not be found in a dict anymore:
+    # not hashable on purpose, use key() for dicts and sets.
+    __hash__ = None
 
     def __deepcopy__(self, memo):
         return RedvyprAddress(self)

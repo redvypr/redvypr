@@ -814,7 +814,7 @@ class SensorWidget(QtWidgets.QWidget):
         funcname = __name__ + '.update_data():'
         logger.debug(funcname + 'Got data for sensor {}'.format(self.sensor.name))
         #print('Fresh data:',data,type(data))
-        if data in self.sensor_address:
+        if self.sensor_address.matches(dict(data)):
             #print(funcname + ' Datapacket fits, Processing data')
             rdata = redvypr.data_packets.RedvyprDatadict(data)
             # Packets are sorted according to the packetid, as this is including the serialnumber

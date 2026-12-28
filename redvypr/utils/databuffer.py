@@ -11,7 +11,7 @@ class DatapacketBuffer:
         self.t = []
         self.buffersize = buffersize
     def append(self, datapacket):
-        if datapacket in self.address:
+        if self.address.matches(dict(datapacket)):
             self.t.append(datapacket['t'])
             self.datapackets.append(datapacket)
             if len(self.datapackets) > self.buffersize:
@@ -96,7 +96,7 @@ class DatapacketAvg:
 
     def append(self, datapacket):
         rdata = redvypr.RedvyprDatadict(datapacket)
-        if datapacket in self.address:
+        if self.address.matches(dict(datapacket)):
             avg_data = rdata[self.address]
             # Here should e something like a type check
             self.avg_data_raw.append(avg_data)

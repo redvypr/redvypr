@@ -122,7 +122,7 @@ class Sensor(pydantic.BaseModel):
         """
         funcname = __name__ + '.datapacket_process():'
 
-        if data in self.datastream or (check_own_address==False):
+        if (check_own_address==False) or self.datastream.matches(dict(data)):
         #if True: # self.datastream does not work for binary sensors
             rdata = RedvyprDatadict(data)
             rdata_addressstr = rdata.get_addressstr('/i')
@@ -141,7 +141,7 @@ class Sensor(pydantic.BaseModel):
                     found_calibration = False
                     for datapacket_calkey in self.calibrations.keys():
                         datapacket_calkey_address = RedvyprAddress(datapacket_calkey)
-                        if rdata in datapacket_calkey_address:
+                        if datapacket_calkey_address.matches(dict(rdata)):
                             found_calibration = True
                             break
 
@@ -160,7 +160,7 @@ class Sensor(pydantic.BaseModel):
             else:
                 for datapacket_calkey in self.calibrations.keys():
                     datapacket_calkey_address = RedvyprAddress(datapacket_calkey)
-                    if rdata in datapacket_calkey_address:
+                    if datapacket_calkey_address.matches(dict(rdata)):
                         calibrations_for_packet = self.calibrations[rdata_addressstr]
                         #print('Calibrations for packet',calibrations_for_packet)
                         # Loop over all calibrations for the datapacket
@@ -298,8 +298,8 @@ class BinarySensor(Sensor):
         #print('address',self.__rdatastream__)
         flag_data = False
         if datakey is None:
-            if data in self.__rdatastream__:
-                binary_data = self.__rdatastream__.get_data(data)
+            if self.__rdatastream__.matches(dict(data)):
+                binary_data = self.__rdatastream__(dict(data))
                 flag_data = True
         else:
             binary_data = data[datakey]

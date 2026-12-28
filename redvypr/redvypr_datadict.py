@@ -20,8 +20,14 @@ regex_symbol_end = '}'
 redvypr_data_keys = ['_redvypr','_redvypr_command','_deviceinfo','_keyinfo','_metadata']
 
 # Defintions for common metadata types
+def _address_text(address):
+    """Checks an address (str or RedvyprAddress) and returns it as text."""
+    return RedvyprAddress(address).to_address_string()
+
+
 class RedvyprMetadata(pydantic.BaseModel):
-    address: typing.Dict[RedvyprAddress, typing.Any] = {}
+    # The keys are the text of the addresses, a RedvyprAddress is not hashable
+    address: typing.Dict[typing.Annotated[str, pydantic.BeforeValidator(_address_text)], typing.Any] = {}
 class RedvyprDeviceMetadata(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(extra="allow")
     location: str = ''
@@ -311,9 +317,13 @@ class RedvyprDatadict(dict):
         list or dict or tuple
             The target data key map or list in the requested return_type format.
         """
-        # Formulate a stable cache hash key. Lists are unhashable, so map collections to an immutable tuple
+        # Formulate a stable cache hash key. Lists and addresses are unhashable: map lists to an immutable
+        # tuple and addresses to their datakey
+        def cache_token(k):
+            return ('address', k.left_expr) if isinstance(k, RedvyprAddress) else k
+
         cache_key = (
-            tuple(datakeys) if isinstance(datakeys, list) else datakeys,
+            tuple(cache_token(k) for k in datakeys) if isinstance(datakeys, list) else cache_token(datakeys),
             expand,
             return_type
         )
