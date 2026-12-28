@@ -64,7 +64,7 @@ include-package-data = false
 #find = {}
 
 [tool.setuptools.packages.find]
-exclude = ["test*","venv*","pyinstaller","examples*"]
+exclude = ["test*","doc*","venv*","pyinstaller","examples*"]
 
 [tool.setuptools.package-data]
 "*" = ["VERSION","icon/*","utils/csv2dict/*.yaml"]

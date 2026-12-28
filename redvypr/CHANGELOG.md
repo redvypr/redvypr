@@ -6,6 +6,13 @@ redvypr changelog
 
 ## [unreleased] -
 
+### Added
+- ?
+### Changed
+- ?
+
+## [0.9.24] - 2026-12-28
+
 ### Changed
 - Documentation: new pages Quickstart, Devices and Writing a device; the examples of the latter are in
   `examples/writing_a_device`.
