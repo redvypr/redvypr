@@ -7,6 +7,8 @@ redvypr changelog
 ## [unreleased] -
 
 ### Changed
+- XYplot: packets without the datakey of a line are skipped without a warning. Values that cannot be plotted (e.g. None)
+  are reported once per line and cause and counted; menu entry "Data statistics" of the plot shows the numbers.
 - `RedvyprAddress`, comparisons of data: `@temp>5` does not match packets without `temp` any more.
   `@temp>5 or not temp?:` gives the previous behaviour.
 - `RedvyprAddress`: `==` compares the content (order and quotes do not matter). Addresses cannot be used as key of a

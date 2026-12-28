@@ -40,7 +40,47 @@ logger.setLevel(logging.DEBUG)
 colors = ['red','blue','green','orange','purple','gray','cyan','magenta']
 
 class LineDataConversionError(TypeError):
-    """A packet matches the line, but its x/y values are not numbers."""
+    """
+    A packet has the data of the line, but it cannot be plotted. cause: short text without the
+    values, the same for all packets with this problem.
+    """
+    def __init__(self, message, cause=None):
+        super().__init__(message)
+        self.cause = cause or message
+
+
+class LineStatistics:
+    """Counts what happened to the packets of a line."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.added = 0          # packets plotted
+        self.skipped = 0        # the filter of the line matches, but the packet does not have the data
+        self.errors = {}        # cause: number of packets
+        self.last_error = ''    # the last error with the values
+        self.t_last_error = None
+
+    @property
+    def num_errors(self):
+        return sum(self.errors.values())
+
+    def add_error(self, cause, message):
+        """Returns True if it is the first error with this cause."""
+        self.errors[cause] = self.errors.get(cause, 0) + 1
+        self.last_error = message
+        self.t_last_error = time.time()
+        return self.errors[cause] == 1
+
+
+def _conversion_cause(name, address, values):
+    """Text for the first value that is not a number, None if all are numbers."""
+    for value in values:
+        try:
+            float(value)
+        except (TypeError, ValueError):
+            return f"{name} ({address}) is {'None' if value is None else 'not a number: ' + type(value).__name__}"
+    return None
 
 
 class _DbLoader(QtCore.QObject):
@@ -140,6 +180,13 @@ class configLine(pydantic.BaseModel,extra='allow'):
     datasource: str = pydantic.Field(default='', description='Name of the data source (database) of redvypr for the '
                                                              'sources database and database+live')
 
+    _statistics: LineStatistics = pydantic.PrivateAttr(default_factory=LineStatistics)
+
+    @property
+    def statistics(self) -> LineStatistics:
+        """Number of packets plotted, without the data and with errors, not saved."""
+        return self._statistics
+
     def get_data(self, xlim=None, ylim=None):
         funcname = __name__ + '.get_data():'
         t = np.asarray(self.databuffer.tdata)  # The line to plot
@@ -162,89 +209,98 @@ class configLine(pydantic.BaseModel,extra='allow'):
         return {'x': xdata_tmp, 'y': ydata_tmp, 't': tdata_tmp, 'err': err_tmp}
 
     def add_data(self, data):
-        inx = self.x_addr.matches_packetfilter(data)
-        iny = self.y_addr.matches_packetfilter(data)
-        #print("in",inx,iny)
-        if inx and iny:
-            if self.databuffer_add_mode == "clear first":
-                self.databuffer.clear()
+        """
+        Adds the data of a packet to the buffer and counts it in statistics.
 
-            rdata = redvypr.data_packets.RedvyprDatadict(data)
-            # data can be a single float or a list, if its a list add it item by item
-            #newt = data['t']  # Add also the time of the packet
-            newt = data['_redvypr']['t']  # Add also the time of the packet
-            newx = self.x_addr(rdata)
-            #newy = self.y_addr(rdata)
+        Returns True if data was added, False if the packet does not have the data of the line. This
+        is no error: e.g. a device sends its values in several packets with the same packetid.
+
+        Raises LineDataConversionError if the data is there, but cannot be plotted.
+        """
+        if not (self.x_addr.matches(data) and self.y_addr.matches(data)):
+            if self.x_addr.matches_packetfilter(data) and self.y_addr.matches_packetfilter(data):
+                self._statistics.skipped += 1
+            return False
+        try:
+            self._add_data(data)
+        except Exception as e:
+            cause = getattr(e, 'cause', None) or type(e).__name__
+            # The first error of each cause is reported by the plot
+            e.first = self._statistics.add_error(cause, str(e) or cause)
+            raise
+        self._statistics.added += 1
+        return True
+
+    def _add_data(self, data):
+        if self.databuffer_add_mode == "clear first":
+            self.databuffer.clear()
+
+        rdata = redvypr.data_packets.RedvyprDatadict(data)
+        # data can be a single float or a list, if its a list add it item by item
+        #newt = data['t']  # Add also the time of the packet
+        newt = data['_redvypr']['t']  # Add also the time of the packet
+        newx = self.x_addr(rdata)
+        newy = self.y_addr(rdata)
+
+        if (type(newx) is not list):
+            newx = [newx]
+        if (type(newy) is not list):
+            newy = [newy]
+
+        # An empty address has no datakey (len() is not defined for RedvyprAddress)
+        if self.error_mode == 'standard' and getattr(self.error_addr, 'datakey', None):
+            # Error from its own address (same packet access as x and y)
+            newerror = self.error_addr(rdata)
+            if (type(newerror) is not list):
+                newerror = [newerror]
+        elif self.error_mode == 'factor':
+            # Relative error: error_factor 1.1 -> +-10 % of |y|
             try:
-                #print("Rufe y_addr auf...")
-                newy = self.y_addr(rdata)
-                #print("newy", newy)
-            except Exception as e:
-                # Das hier wird dir genau zeigen, warum es schiefgeht!
-                #print(f"!!! CRASH in y_addr: {e}")
-                #import traceback;
-                #traceback.print_exc()
-                #print("Addresse:",self.y_addr)
-                raise
-
-
-            if (type(newx) is not list):
-                newx = [newx]
-            if (type(newy) is not list):
-                newy = [newy]
-
-            # An empty address has no datakey (len() is not defined for RedvyprAddress)
-            if self.error_mode == 'standard' and getattr(self.error_addr, 'datakey', None):
-                # Error from its own address (same packet access as x and y)
-                newerror = self.error_addr(rdata)
-                if (type(newerror) is not list):
-                    newerror = [newerror]
-            elif self.error_mode == 'factor':
-                # Relative error: error_factor 1.1 -> +-10 % of |y|
-                try:
-                    newerror = [abs(float(v)) * (self.error_factor - 1.0) for v in newy]
-                except (TypeError, ValueError) as e:
-                    raise LineDataConversionError(f'y={self.y_addr}: {newy!r} not numeric ({e})') from None
-            elif self.error_mode == 'constant':
-                newerror = [self.error_constant] * len(newx)
-            else:
-                # 'off', or 'standard' without an error address
-                newerror = [0] * len(newx)
-
-            if (len(newx) != len(newy)) or (len(newx) != len(newerror)):
-                raise ValueError('lengths of x, y and error data different (x:{:d}, y:{:d}, err:{:d})'.format(len(newx), len(newy), len(newerror)))
-
-            # Convert everything first and append afterwards: if a value cannot be
-            # converted (e.g. y is None or text), nothing is appended. Otherwise x
-            # would already be in the buffer and x/y get different lengths for good.
-            newvalues = []
-            try:
-                for inew in range(len(newx)):
-                    tval = float(newt[inew]) if isinstance(newt, Iterable) else float(newt)
-                    newvalues.append((tval, float(newx[inew]), float(newy[inew]), float(newerror[inew])))
+                newerror = [abs(float(v)) * (self.error_factor - 1.0) for v in newy]
             except (TypeError, ValueError) as e:
-                raise LineDataConversionError(
-                    f'x={self.x_addr}: {newx!r}, y={self.y_addr}: {newy!r} not numeric ({e})') from None
-
-            for tval, xval, yval, errval in newvalues:
-                self.databuffer.tdata.append(tval)
-                self.databuffer.xdata.append(xval)
-                self.databuffer.ydata.append(yval)
-                self.databuffer.errordata.append(errval)
-
-            # Trim the buffer in steps: up to 10 % (min. 100 values) above buffersize are
-            # allowed, then it is cut back to buffersize at once. pop(0) for every new
-            # value moved the whole list each time (slow for 20000 values).
-            nmax = self.buffersize + max(100, self.buffersize // 10)
-            if len(self.databuffer.tdata) > nmax:
-                ncut = len(self.databuffer.tdata) - self.buffersize
-                del self.databuffer.tdata[:ncut]
-                del self.databuffer.xdata[:ncut]
-                del self.databuffer.ydata[:ncut]
-                del self.databuffer.errordata[:ncut]
-
+                raise LineDataConversionError(f'y={self.y_addr}: {newy!r} not numeric ({e})',
+                                              _conversion_cause('y', self.y_addr, newy)) from None
+        elif self.error_mode == 'constant':
+            newerror = [self.error_constant] * len(newx)
         else:
-            raise ValueError('Datapacket does not contain data for address xaddr:{}:{}, yadd:{}:{}'.format(self.x_addr,inx,self.y_addr,iny))
+            # 'off', or 'standard' without an error address
+            newerror = [0] * len(newx)
+
+        if (len(newx) != len(newy)) or (len(newx) != len(newerror)):
+            raise LineDataConversionError(
+                f'lengths of x, y and error data different (x:{len(newx)}, y:{len(newy)}, err:{len(newerror)})',
+                'x, y and error data have different lengths')
+
+        # Convert everything first and append afterwards: if a value cannot be
+        # converted (e.g. y is None or text), nothing is appended. Otherwise x
+        # would already be in the buffer and x/y get different lengths for good.
+        newvalues = []
+        try:
+            for inew in range(len(newx)):
+                tval = float(newt[inew]) if isinstance(newt, Iterable) else float(newt)
+                newvalues.append((tval, float(newx[inew]), float(newy[inew]), float(newerror[inew])))
+        except (TypeError, ValueError) as e:
+            cause = (_conversion_cause('x', self.x_addr, newx) or _conversion_cause('y', self.y_addr, newy)
+                     or _conversion_cause('error', self.error_addr, newerror) or 'time of the packet is not a number')
+            raise LineDataConversionError(
+                f'x={self.x_addr}: {newx!r}, y={self.y_addr}: {newy!r} not numeric ({e})', cause) from None
+
+        for tval, xval, yval, errval in newvalues:
+            self.databuffer.tdata.append(tval)
+            self.databuffer.xdata.append(xval)
+            self.databuffer.ydata.append(yval)
+            self.databuffer.errordata.append(errval)
+
+        # Trim the buffer in steps: up to 10 % (min. 100 values) above buffersize are
+        # allowed, then it is cut back to buffersize at once. pop(0) for every new
+        # value moved the whole list each time (slow for 20000 values).
+        nmax = self.buffersize + max(100, self.buffersize // 10)
+        if len(self.databuffer.tdata) > nmax:
+            ncut = len(self.databuffer.tdata) - self.buffersize
+            del self.databuffer.tdata[:ncut]
+            del self.databuffer.xdata[:ncut]
+            del self.databuffer.ydata[:ncut]
+            del self.databuffer.errordata[:ncut]
 
 class ConfigXYplot(pydantic.BaseModel):
     location: list  = pydantic.Field(default=[])
@@ -405,6 +461,69 @@ class XYDataTable(QtWidgets.QTableWidget):
 
 
 # config_template_graph['description'] = description_graph
+class XYLineStatisticsWidget(QtWidgets.QDialog):
+    """Shows for each line of a plot how many packets were plotted and why others were not."""
+    COLUMNS = ['Line', 'Plotted', 'Without data', 'Errors', 'Causes', 'Last error']
+
+    def __init__(self, xyplotwidget):
+        super().__init__()          # no parent: it would inherit the colors (style sheet) of the plot
+        self.xyplotwidget = xyplotwidget
+        self.setWindowTitle('Data statistics')
+        self.resize(900, 250)
+        self.table = QtWidgets.QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.horizontalHeaderItem(2).setToolTip(
+            'Packets of the source that do not have the datakey of the line.\nNormal if a device sends its '
+            'values in several packets; if nothing is plotted, check the datakey.')
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.reset_button = QtWidgets.QPushButton('Reset')
+        self.reset_button.clicked.connect(self.reset)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addWidget(self.table)
+        layout.addWidget(self.reset_button)
+        self.timer = QtCore.QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self.update_table)
+
+    def showEvent(self, event):
+        self.timer.start()
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
+
+    def reset(self):
+        for line in self.xyplotwidget.config.lines:
+            line.statistics.reset()
+        self.update_table()
+
+    def update_table(self):
+        lines = self.xyplotwidget.config.lines
+        self.table.setRowCount(len(lines))
+        for row, line in enumerate(lines):
+            st = line.statistics
+            causes = '\n'.join('{}: {}'.format(num, cause) for cause, num in st.errors.items())
+            last = ''
+            if st.t_last_error is not None:
+                last = datetime.datetime.fromtimestamp(st.t_last_error).strftime('%Y-%m-%d %H:%M:%S') + ' ' + st.last_error
+            name = line.label or line.name
+            if line.source == 'database':
+                name += ' (database, no packets)'
+            for col, text in enumerate([name, st.added, st.skipped, st.num_errors, causes, last]):
+                item = self.table.item(row, col)
+                if item is None:
+                    item = QtWidgets.QTableWidgetItem()
+                    self.table.setItem(row, col, item)
+                if item.text() != str(text):
+                    item.setText(str(text))
+                    item.setToolTip(str(text))
+        self.table.resizeRowsToContents()
+        for col in range(len(self.COLUMNS) - 1):
+            self.table.resizeColumnToContents(col)
+
+
 class XYPlotWidget(QtWidgets.QFrame):
     """ Widget is plotting realtimedata using the pyqtgraph functionality
 
@@ -584,6 +703,9 @@ class XYPlotWidget(QtWidgets.QFrame):
             addDbLineAction.triggered.connect(self.pyqtgraphAddDbLineAction)
             reloadDbAction = plot.plotItem.vb.menu.addAction('Reload database data')
             reloadDbAction.triggered.connect(lambda: self.db_reload(full=True))
+            self.statisticsAction = plot.plotItem.vb.menu.addAction('Data statistics ...')
+            self.statisticsAction.triggered.connect(self.show_statistics)
+            plot.plotItem.vb.menu.aboutToShow.connect(self._update_statistics_action)
             # Database lines: load the range shown after zooming/panning, everything with "A"
             plot.plotItem.vb.sigRangeChangedManually.connect(self._db_range_changed)
             if getattr(plot.plotItem, 'autoBtn', None) is not None:
@@ -1259,6 +1381,11 @@ class XYPlotWidget(QtWidgets.QFrame):
                     line._errorplot = errorplot
                 else:
                     line._errorplot = None
+                # Other addresses: the numbers of the old ones do not apply any more
+                addresses = [RedvyprAddress(a).key() for a in (line.x_addr, line.y_addr, line.error_addr)]
+                if getattr(line, '_statistics_addresses', addresses) != addresses:
+                    line.statistics.reset()
+                line._statistics_addresses = addresses
                 # Check if the addresses changed and clear the buffer if necessary
                 try:
                     line._xdata_addr_old
@@ -1432,6 +1559,19 @@ class XYPlotWidget(QtWidgets.QFrame):
 
         return None
 
+    def _update_statistics_action(self):
+        """The number of errors is shown in the menu entry."""
+        num = sum(line.statistics.num_errors for line in self.config.lines)
+        self.statisticsAction.setText('Data statistics ({} errors) ...'.format(num) if num else 'Data statistics ...')
+
+    def show_statistics(self):
+        """Window with the number of plotted, skipped and faulty packets of each line."""
+        if getattr(self, '_statistics_widget', None) is None:
+            self._statistics_widget = XYLineStatisticsWidget(self)
+        self._statistics_widget.update_table()
+        self._statistics_widget.show()
+        self._statistics_widget.raise_()
+
     def clear_buffer(self, line=None):
         """ Clears the buffer of all lines
         """
@@ -1590,6 +1730,8 @@ class XYPlotWidget(QtWidgets.QFrame):
     def closeEvent(self, event):
         #print('Close event')
         self._db_loader.stop()
+        if getattr(self, '_statistics_widget', None) is not None:
+            self._statistics_widget.close()
         self.closing.emit()
 
     # --- lines from a database (data sources of redvypr, see redvypr.datasource) ---
@@ -1795,17 +1937,15 @@ class XYPlotWidget(QtWidgets.QFrame):
                     if line.source == 'database':
                         continue
                     try:
-                        line.add_data(data)
-                        line.__newdata = True
-                    except LineDataConversionError as e:
-                        # Matching packet with non-numeric values: report once per line and cause
-                        if getattr(line, '_last_conversion_warning', None) != str(e):
-                            line._last_conversion_warning = str(e)
-                            self.logger.warning('Line {}: data not added, {}'.format(line.label or line.name, e))
-                    except:
-                        #continue
-                        self.logger.debug('Could not add data', exc_info=True)
-                        #pass
+                        line.__newdata = line.add_data(data)
+                    except Exception as e:
+                        # Report once per line and cause, all are counted (menu "Data statistics")
+                        if getattr(e, 'first', True):
+                            self.logger.warning('Line {}: data not added, {} (further ones are only counted, see '
+                                                '"Data statistics" in the menu of the plot)'.format(
+                                                    line.label or line.name, e))
+                        if not isinstance(e, LineDataConversionError):
+                            self.logger.debug('Could not add data', exc_info=True)
 
                 # Show the unit in the legend, if wished by the user, and we have access to the
                 # device that can give us the metainformation. All lines are checked together
