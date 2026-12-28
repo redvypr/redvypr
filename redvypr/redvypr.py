@@ -2240,9 +2240,30 @@ def load_config_file(fname):
         return None
 
 
+def merge_metadata(metadata, metadata_new):
+    """
+    Merges the metadata of two configurations {address: {key: value}} or {address: [entries]},
+    returns a new dictionary. For the same key of an address metadata_new is used.
+    """
+    result = dict(metadata or {})
+    for address, new in (metadata_new or {}).items():
+        old = result.get(address)
+        if old is None:
+            result[address] = new
+        elif isinstance(old, dict) and isinstance(new, dict):
+            result[address] = {**old, **new}
+        else:  # at least one has the storage format
+            result.pop(address)
+            for md in (old, new):
+                for addr_entries, entries in redvypr.metadata.normalize_metadata({address: md}).items():
+                    result[addr_entries] = list(result.get(addr_entries, [])) + entries
+    return result
+
+
 def merge_configuration(redvypr_config=None):
     """
-    Merges a list of configurations
+    Merges a list of configurations. Devices, paths, data sources, metadata and libraries of all
+    configurations are used; for other settings the last configuration that defines them.
     :param redvypr_config:
     :return:
     """
@@ -2261,6 +2282,7 @@ def merge_configuration(redvypr_config=None):
     devices_all = []
     devicepath_all = []
     datasources_all = {}
+    settings = {}
     for iconf, configraw in enumerate(redvypr_config):
         #print('Configraw',configraw)
         #print('iconf', iconf,type(configraw))
@@ -2284,10 +2306,18 @@ def merge_configuration(redvypr_config=None):
         devicepath_all.extend(config_tmp.devicepaths)
         for datasource in config_tmp.datasources:   # by name, a later one replaces an earlier one
             datasources_all[datasource.name] = datasource
-        #print('Config tmp', config_tmp)
-        # config = config.model_copy(update=config_tmp)
+        for key in config_tmp.model_fields_set - {'devices', 'devicepaths', 'datasources'}:
+            value = getattr(config_tmp, key)
+            if value is None:
+                continue
+            if key == 'metadata':
+                value = merge_metadata(settings.get(key), value)
+            elif key in ('metadata_libraries', 'item_type_paths'):
+                old = settings.get(key, [])
+                value = old + [v for v in value if v not in old]
+            settings[key] = value
     config_tmp2 = redvypr.RedvyprConfig(devices=devices_all, devicepaths=devicepath_all,
                                         datasources=list(datasources_all.values()))
-    config = config_tmp2.model_copy(update=config_tmp.model_dump(exclude=['devices', 'devicepaths', 'datasources']))
+    config = config_tmp2.model_copy(update=settings)
     #print(f'Merged config:{config}')
     return config

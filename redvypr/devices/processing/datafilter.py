@@ -24,7 +24,7 @@ description = 'Filters data (average, high pass, low pass)'
 redvypr_devicemodule = True
 class DeviceBaseConfig(pydantic.BaseModel):
     publishes: bool = True
-    subscribes: bool = False
+    subscribes: bool = True
     description: str = description
 
 class FilterConfig(pydantic.BaseModel):
@@ -84,7 +84,6 @@ def start(device_info, config=None, dataqueue=None, datainqueue=None, statusqueu
         for d in databuffers:
             try:
                 packet_avg = d.append(data)
-                print('Packet avg',packet_avg)
             except:
                 #logger.info('Cannot append',exc_info=True)
                 packet_avg = None
@@ -94,9 +93,7 @@ def start(device_info, config=None, dataqueue=None, datainqueue=None, statusqueu
                 data_tmp = redvypr.RedvyprDatadict(data)  # packetid=packetid_final)
                 dpublish = redvypr.RedvyprDatadict(packetid=data_tmp.address.packetid)  # packetid=packetid_final)
                 packet_avg.update(dpublish)
-                print('Packet avg',packet_avg)
                 dataqueue.put(packet_avg)
-                return
 
 
 class Device(RedvyprDevice):

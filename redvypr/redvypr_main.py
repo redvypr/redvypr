@@ -13,6 +13,7 @@ import uuid
 import redvypr
 import redvypr.files as files
 from redvypr import merge_configuration
+from redvypr.redvypr import merge_metadata
 from redvypr.redvypr_main_widget import redvyprMainWidget
 import faulthandler
 
@@ -135,7 +136,7 @@ def redvypr_main():
     add_device_example_2 = ', also device specific configuration can be set similarly: -a test_device,delay_s:0.4'
     config_help_add = 'add device, can be called multiple times, optional options/configuration can be added by comma separated input:' + add_device_example + add_device_example_2
     config_help_list = 'lists all known devices'
-    config_optional = 'optional information about the redvypr instance, multiple calls possible or separated by ",". Given as a key:data pair: --hostinfo location:lab --hostinfo lat:10.2,lon:30.4. The data is tried to be converted to an int, if that is not working as a float, if that is neither working at is passed as string'
+    config_optional = 'optional information about the redvypr instance, multiple calls possible or separated by ",". Given as a key:data pair: --metadata location:lab --metadata lat:10.2,lon:30.4. The data is tried to be converted to an int, if that is not working as a float, if that is neither working at is passed as string'
     parser = argparse.ArgumentParser()
     parser.add_argument('--verbose', '-v', action='count', help=config_help_verbose)
     parser.add_argument('--config', '-c', help=config_help)
@@ -274,17 +275,15 @@ def redvypr_main():
         socket_hostname = socket.gethostname()
         hostname = f'redvypr_{socket_hostname}'
 
-    # Add metadata
+    # Metadata of this instance
+    metadata_tmp = {}
     if (args.metadata is not None):
         metadata = args.metadata
-        # Add optional metadata
-        metadata_tmp = {}
         for i in metadata:
             for info in i.split(','):
                 #print('Info',info)
                 if(':' in info):
-                    key = info.split(':')[0]
-                    data = info.split(':')[1]
+                    key, data = info.split(':', 1)
                     try:
                         data = int(data)
                     except:
@@ -295,14 +294,13 @@ def redvypr_main():
 
                     metadata_tmp[key] = data
                 else:
-                    logger.warning('Not a key:data pair in metadata, skipping {:sf}'.format(info))
-
-        metadata_obj = redvypr.RedvyprMetadata(**metadata_tmp)
-        config_metadata = redvypr.RedvyprConfig(metadata=metadata_obj)
-        config_all.append(config_metadata)
+                    logger.warning('Not a key:data pair in metadata, skipping {:s}'.format(info))
 
     #print('Config all',config_all)
     config = merge_configuration(config_all)
+    if metadata_tmp:  # added to the metadata of the configuration
+        address = redvypr.RedvyprAddress(host=hostname).to_address_string()
+        config.metadata = merge_metadata(config.metadata, {address: metadata_tmp})
     #print('Config',config)
 
     #config_all.append({'hostinfo_opt':hostinfo_opt})

@@ -1,3 +1,4 @@
+import re
 import redvypr
 import redvypr.redvypr_address as redvypr_address
 import numpy as np
@@ -30,11 +31,16 @@ class DatapacketAvg:
         self.avg_interval = avg_interval
         self.avg_dimension = avg_dimension
         self.return_mode = return_mode
-        self.datakey_save = '<'+self.address.datakey + '>_({}={})'.format(avg_dimension,avg_interval)
-        self.datakey_std_save = 'std(<' + self.address.datakey + '>_({}={}))'.format(avg_dimension,avg_interval)
-        self.datakey_min_save = 'min(<' + self.address.datakey + '>_({}={}))'.format(avg_dimension,avg_interval)
-        self.datakey_max_save = 'max(<' + self.address.datakey + '>_({}={}))'.format(avg_dimension,avg_interval)
-        self.datakey_med_save = 'med(<' + self.address.datakey + '>_({}={}))'.format(avg_dimension,avg_interval)
+        # valid datakeys, e.g. temp_avg_n10, temp_std_t2_5
+        name = re.sub(r'\W+', '_', self.address.datakey).strip('_')
+        if not name.isidentifier():
+            name = '_' + name
+        interval = '{}{:g}'.format(avg_dimension, avg_interval).replace('.', '_')
+        self.datakey_save = f'{name}_avg_{interval}'
+        self.datakey_std_save = f'{name}_std_{interval}'
+        self.datakey_min_save = f'{name}_min_{interval}'
+        self.datakey_max_save = f'{name}_max_{interval}'
+        self.datakey_med_save = f'{name}_med_{interval}'
         self.datapackets_raw = []
         self.avg_data_raw = []
         self.t = []
@@ -63,7 +69,6 @@ class DatapacketAvg:
             raise ValueError('Unknown average dimension {}'.format(self.avg_dimension))
         if n > self.avg_interval:
             avg_data_merged = np.vstack(self.avg_data_raw)
-            print('Shape avg data',np.shape(avg_data_merged))
             data_ret = {}
             # avg
             t_avg_data = np.mean(self.t)
@@ -110,7 +115,6 @@ class DatapacketAvg:
             # Process the data
             if len(self.datapackets_raw) > 2:
                 data_avg = self.process_buffer()
-                print('Returning data')
                 return data_avg
         else:
             #print('Address',self.address)

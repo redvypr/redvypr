@@ -325,6 +325,11 @@ redvypr changelog
 ### Fixed
 - Command line: `-a device,subscribe:@d:other` was cut at the second colon; quoted options and `loglevel:` stopped
   redvypr with an error.
+- Command line: `--metadata` stopped redvypr with an error; values with a colon are complete (`start:12:30`).
+- A configuration file used together with other options (`-a`, `-p`, a `redvypr.yaml` in the folder) lost its metadata,
+  libraries, `datapath` and other settings. Settings of a later configuration replace earlier ones only if it has them.
+- Device `datafilter`: stopped after the first average; `subscribes` is True, the device has the button Subscribe. The
+  datakeys of the results are valid names, `temp_avg_n10` instead of `<temp>_(n=10)` (also `std`, `min`, `max`).
 - `save_config(autostart=True)` was ignored without `set_loglevel`; without `autostart` the setting of each device is
   kept.
 - `RedvyprMetadataTable` without an address failed (a layout was hidden), so "Edit Metadata" did
