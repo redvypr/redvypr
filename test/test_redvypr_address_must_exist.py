@@ -1,4 +1,4 @@
-"""Filter "d:=cam" (the packet must have the entry) and RedvyprAddress.is_exact."""
+"""Filter "d:=cam" (the packet must have the entry) and RedvyprAddress.is_id."""
 import copy
 import pickle
 
@@ -95,18 +95,18 @@ def test_errors(text):
     'temp', 'temp[0]', "data['x'][-1]@d:cam", '@d:cam', '@d:cam and i:42', "x @ h:'ship' and d:'cam' and i:'img'",
     '@(d:cam and i:5) and h:s', '@d:cam and d:cam',
 ])
-def test_exact(text):
-    assert A(text).is_exact
+def test_is_id(text):
+    assert A(text).is_id
 
 
 @pytest.mark.parametrize('text', [
     '', '@', '@d:cam or i:5', '@not d:cam', '@d:[a,b]', '@d:[a]', '@d:~/a/', '@d:=cam', '@d?:', '@temp>5', '@temp==5',
     '@d:cam and temp>5', '@d:a and d:b', '!@d:cam', 'x[::2]@d:cam', 'x+1@d:cam', '@d:cam and (i:1 or i:2)',
 ])
-def test_not_exact(text):
-    assert not A(text).is_exact
+def test_is_no_id(text):
+    assert not A(text).is_id
 
 
-def test_packet_address_is_exact():
-    assert A(CAM).is_exact and A.of_packet(CAM).is_exact
-    assert not A({'_redvypr': {'packetid': ['a']}}).is_exact
+def test_packet_address_is_id():
+    assert A(CAM).is_id and A.of_packet(CAM).is_id
+    assert not A({'_redvypr': {'packetid': ['a']}}).is_id

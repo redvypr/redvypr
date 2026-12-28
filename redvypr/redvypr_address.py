@@ -1324,7 +1324,7 @@ class RedvyprAddress:
         return result
 
     @property
-    def is_exact(self) -> bool:
+    def is_id(self) -> bool:
         """
         True if the address is an ID: a datakey and/or metadata entries with one fixed value
         each, joined by and ("x[0] @ d:cam and i:img"). False for everything that selects:
