@@ -30,7 +30,7 @@ import redvypr.files as redvypr_files
 import redvypr.widgets.standard_device_widgets
 from redvypr.devices.plot.XYPlotWidget import XYPlotWidget, ConfigXYplot
 from redvypr.widgets.pydantic_config_widget import pydanticConfigWidget, datastreamMetadataWidget
-from redvypr.devices.sensors.calibration.calibration_models import calibration_models, CalibrationNTC
+from redvypr.devices.sensors.calibration.calibration_models import calibration_models, CalibrationList, CalibrationNTC
 from redvypr.devices.sensors.csvsensors.sensorWidgets import sensorCoeffWidget, sensorConfigWidget
 from redvypr.gui import iconnames
 from redvypr.devices.sensors.calibration import calibration_assignments as cass
@@ -257,85 +257,9 @@ class Device(RedvyprDevice):
             logger.warning('Calibration exists already')
             return False
 
-    def read_calibration_file(self, fname):
-        """
-        Open and reads a calibration file, it will as well determine the type of calibration and call the proper function
-
-        """
-        funcname = __name__ + '.read_calibration_file():'
-        logger.debug(funcname + 'Opening file {:s}'.format(fname))
-        try:
-            f = open(fname)
-            safe_load = False
-            if safe_load:
-                loader = yaml.SafeLoader
-            else:
-                loader = yaml.CLoader
-
-            data = yaml.load(f,Loader=loader)
-            # print('data',data)
-            if 'structure_version' in data.keys(): # Calibration model
-                logger.debug(funcname + ' Version {} pydantic calibration model dump'.format(data['structure_version']))
-                for calmodel in calibration_models: # Loop over all calibration models definded in sensor_calibrations.py
-                    try:
-                        calibration = calmodel.model_validate(data)
-                        return calibration
-                    except:
-                        pass
-
-            elif 'sn' in data.keys():
-                calibration = {}
-                calibration['sn'] = {}
-                logger.debug(funcname + ' Version 2 file')
-                for sn in data['sn'].keys():  # Add the filename the data was loaded from
-                    try:
-                        calibration['sn'][sn]
-                    except:
-                        calibration['sn'][sn] = {}
-                        #calibration['sn'][sn]['coeff_files'] = []
-
-                    #calibration['sn'][sn]['coeff_files'].append(fname)
-                    calibration['sn'][sn].update(data['sn'][sn])
-                    calibration['sn'][sn]['original_file'] = fname
-                #    data['sn'][sn].filenames = []
-                #    data['sn'][sn].filenames.append(fname)
-                # self.calibration['sn'].update(data['sn'])
-                return calibration
-
-            elif 'calibration_HF_SI' in data.keys(): # Version 1 file
-                logger.debug(funcname + ' Version 1 file')
-
-                sn = data['manufacturer_sn']
-                if len(sn) ==0:
-                    logger.debug(funcname + ' No serial number')
-                else:
-                    calibration = calibration_HF(sn=sn,coeff=data['calibration_HF_SI'],date=data['calibration_date'],sensor_model = data['series'])
-                    #sn:
-                    #    "9299":
-                    #    model: F - 005 - 4
-                    #    coeffs:
-                    #        HF:
-                    #        coeff: 8.98
-                    #        parameter: HF
-                    #        unit: W m-2
-                    #        unitraw: mV
-                    #        date: 1970 - 01 - 01_00 - 00 - 00
-                    return calibration
-                    if False:
-                        calibration['sn'][sn] = {}
-                        calibration['sn'][sn]['model'] = data['series']
-                        calibration['sn'][sn]['original_file'] = fname
-                        calibration['sn'][sn]['sn'] = sn
-                        calibration['sn'][sn]['parameter'] = {}
-                        calibration['sn'][sn]['parameter']['HF'] = {}
-                        calibration['sn'][sn]['parameter']['HF']['coeff'] = data['calibration_HF_SI']
-                        calibration['sn'][sn]['parameter']['HF']['unit'] = 'W m-2'
-                        calibration['sn'][sn]['parameter']['HF']['unitraw'] = 'mW'
-                        calibration['sn'][sn]['parameter']['HF']['date'] = data['calibration_date']
-
-        except Exception as e:
-            logger.exception(e)
-            return None
+    def read_calibration_file(self, fname) -> list:
+        """The calibrations of a calibration file, [] if it has none or cannot be read."""
+        return CalibrationList().read_calibration_file(fname) or []
 
     def add_calibration_file(self, calfile, reload=True):
         funcname = __name__ + 'add_calibration_file():'
@@ -356,20 +280,16 @@ class Device(RedvyprDevice):
         self.process_calibrationfiles()
 
     def rem_calibration_file(self, calfile):
-        funcname = __name__ + 'rem_calibration_file():'
-        logger.debug(funcname)
-        calfiles_tmp = list(self.custom_config.calibration_files)
-        if calfile in calfiles_tmp:
-            calibration = self.read_calibration_file(calfile)
-            calibration_json = json.dumps(calibration.model_dump_json())
-            for cal_old in self.custom_config.calibrations:
-                # Test if the calibration is existing
-                if calibration_json == json.dumps(cal_old.model_dump_json()):
-                    logger.debug(funcname + ' Removing calibration')
-                    self.custom_config.calibration_files.remove(calfile)
-                    self.custom_config.calibrations.remove(cal_old)
-                    self.calfiles_processed.remove(calfile)
-                    return True
+        """Removes a calibration file and its calibrations."""
+        if calfile not in self.custom_config.calibration_files:
+            return False
+        of_file = {c.model_dump_json() for c in self.read_calibration_file(calfile)}
+        self.custom_config.calibrations[:] = [c for c in self.custom_config.calibrations
+                                              if c.model_dump_json() not in of_file]
+        self.custom_config.calibration_files.remove(calfile)
+        if str(calfile) in self.calfiles_processed:
+            self.calfiles_processed.remove(str(calfile))
+        return True
 
     def process_calibrationfiles(self):
         funcname = __name__ + '.process_calibrationfiles()'
@@ -384,11 +304,9 @@ class Device(RedvyprDevice):
         for fname in fnames:
             if fname not in self.calfiles_processed:
                 logger.debug(funcname + ' reading file {:s}'.format(fname))
-                calibration = self.read_calibration_file(fname)
-                if calibration is not None:
-                    flag_add = self.add_calibration(calibration)
-                    if flag_add:
-                        self.calfiles_processed.append(fname)
+                added = [self.add_calibration(cal) for cal in self.read_calibration_file(fname)]
+                if any(added):
+                    self.calfiles_processed.append(fname)
             else:
                 logger.debug(funcname + ' file {:s} already processed'.format(fname))
 

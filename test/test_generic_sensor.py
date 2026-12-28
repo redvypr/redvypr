@@ -6,6 +6,7 @@ import time
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
+import yaml
 from PyQt6 import QtWidgets
 
 import redvypr
@@ -93,3 +94,18 @@ def test_assignment_replaces_the_raw_data_and_converts_arrays():
 def test_assignment_of_another_sensor():
     packets = run_device([CalibrationAssignment(filter="np @ d:'other'", sn='1', result='np_cal')])
     assert packets[0]['np'] == 83117 and 'np_cal' not in packets[0]
+
+
+def test_calibration_files(app, tmp_path):
+    """A file with several calibrations: all are added and removed with the file."""
+    calibrations = [CalibrationLinearFactor(coeff=c, sn=sn, channel='np') for c, sn in [(2.0, '1'), (3.0, '2')]]
+    path = str(tmp_path / 'calibrations.yaml')
+    with open(path, 'w') as f:
+        f.write('...\n'.join(yaml.safe_dump(c.model_dump(mode='json')) for c in calibrations))
+    device = Redvypr(hostname='calfile_test').add_device('redvypr.devices.sensors.generic_sensor.generic_sensor')
+    device.add_calibration_file(path)
+    assert [(c.sn, c.coeff) for c in device.custom_config.calibrations] == [('1', 2.0), ('2', 3.0)]
+    device.add_calibration_file(path)          # again: read again, nothing doubled
+    assert len(device.custom_config.calibrations) == 2
+    assert device.rem_calibration_file(path)
+    assert device.custom_config.calibrations == [] and device.custom_config.calibration_files == []
