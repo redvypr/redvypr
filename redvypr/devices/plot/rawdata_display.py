@@ -13,7 +13,7 @@ from redvypr.device import RedvyprDevice
 from redvypr.redvypr_datadict import check_for_command
 
 logging.basicConfig(stream=sys.stderr)
-logger = logging.getLogger('redvypr.device.rawdatadisp')
+logger = logging.getLogger('redvypr.device.rawdata_display')
 logger.setLevel(logging.DEBUG)
 
 class DeviceBaseConfig(pydantic.BaseModel):
@@ -26,6 +26,7 @@ class DeviceCustomConfig(pydantic.BaseModel):
     bufsize: int = pydantic.Field(default=10000, description='The buffer size of the text display (the MaximumBlockCount of the QPlainTextEdit)')
 
 redvypr_devicemodule = True
+display_name = 'Raw data display'  # shown in "Add Device"
 
 def start(device_info, config=None, dataqueue=None, datainqueue=None, statusqueue=None):
     funcname = __name__ + '.start()'

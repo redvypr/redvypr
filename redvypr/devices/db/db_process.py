@@ -18,7 +18,7 @@ from redvypr.device import RedvyprDevice, RedvyprDeviceParameter
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.redvypr_datadict import RedvyprDatadict
 from .db_engine_sqlite import SqliteConfig, DbSqlite, DataQuery
-import redvypr.devices.fileio.netcdfwriter as ncwriter
+import redvypr.devices.fileio.netcdf_writer as ncwriter
 
 logging.basicConfig(stream=sys.stderr)
 logger = logging.getLogger('redvypr.device.db.db_process')
@@ -552,7 +552,7 @@ class DbExportWidget(QtWidgets.QWidget):
     def create_netcdfwriter_device(self):
         ncfilename = self.tablename
         datafolder = "./"
-        nccfg = ncwriter.netcdfwriter.DeviceCustomConfig(dt_newfile=0,
+        nccfg = ncwriter.netcdf_writer.DeviceCustomConfig(dt_newfile=0,
                                                          zlib=True,
                                                          size_newfile=0,
                                                          fileprefix=ncfilename,
@@ -560,7 +560,7 @@ class DbExportWidget(QtWidgets.QWidget):
                                                          filedateformat='',
                                                          filecountformat='',
                                                          datafolder=datafolder)
-        devname = 'netcdfwriter'
+        devname = 'netcdf_writer'
         devicemodulename = self.redvypr.get_devicemodulename_from_str(devname)
         print("Devname", devname, devicemodulename)
         dev = self.redvypr.add_device(devicemodulename=devicemodulename,
@@ -625,7 +625,7 @@ class DbExportWidget_legacy(QtWidgets.QWidget):
     def create_netcdfwriter_device(self):
         ncfilename = self.tablename
         datafolder = "./"
-        nccfg = ncwriter.netcdfwriter.DeviceCustomConfig(dt_newfile=0,
+        nccfg = ncwriter.netcdf_writer.DeviceCustomConfig(dt_newfile=0,
                                                          zlib=True,
                                                          size_newfile=0,
                                                          fileprefix=ncfilename,
@@ -633,7 +633,7 @@ class DbExportWidget_legacy(QtWidgets.QWidget):
                                                          filedateformat='',
                                                          filecountformat='',
                                                          datafolder=datafolder)
-        devname = 'netcdfwriter'
+        devname = 'netcdf_writer'
         devicemodulename = self.redvypr.get_devicemodulename_from_str(devname)
         print("Devname",devname,devicemodulename)
         dev = self.redvypr.add_device(devicemodulename=devicemodulename,custom_config=nccfg)

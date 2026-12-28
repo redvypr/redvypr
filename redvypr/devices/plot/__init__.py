@@ -1,10 +1,10 @@
-from . import plot
+from . import dashboard
 #from . import plot_legacy
 #from . import plot_widgets
 from . import XYPlotWidget
-from . import XYPlotDevice
+from . import xy_plot
 from . import TablePlotWidget
-from . import TablePlotDevice
-from . import rawdatadisp
-from . import PcolorPlotDevice
+from . import table
+from . import rawdata_display
+from . import pcolor_plot
 redvypr_devicemodule = True

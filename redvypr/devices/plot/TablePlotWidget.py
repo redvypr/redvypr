@@ -150,10 +150,10 @@ class TablePlotWidget(QtWidgets.QWidget):
     def create_xyplot(self,item):
         address = RedvyprAddress(item.__datastream__)
         try:
-            devicemodulename = 'redvypr.devices.plot.XYPlotDevice'
+            devicemodulename = 'redvypr.devices.plot.xy_plot'
             plotname = 'XYPlot({})'.format(address.datakey)
             device_parameter = RedvyprDeviceParameter(name=plotname)
-            custom_config = redvypr.devices.plot.XYPlotDevice.DeviceCustomConfig()
+            custom_config = redvypr.devices.plot.xy_plot.DeviceCustomConfig()
             custom_config.lines[0].y_addr = redvypr.RedvyprAddress(address)
             plotdevice = self.device.redvypr.add_device(devicemodulename=devicemodulename,
                                                         base_config=device_parameter,

@@ -7,9 +7,18 @@ redvypr changelog
 ## [unreleased] -
 
 ### Added
-- ?
+- Devices can have a readable name (`display_name`), which is shown in "Add Device".
 ### Changed
-- ?
+- Devices renamed: XYPlotDevice -> xy_plot, TablePlotDevice -> table, PcolorPlotDevice -> pcolor_plot,
+  plot -> dashboard, rawdatadisp -> rawdata_display, csvwriter -> csv_writer, xlsxwriter -> xlsx_writer,
+  netcdfwriter -> netcdf_writer, rawdatawriter -> rawdata_writer, rawdatareplay -> rawdata_replay,
+  fileread -> file_reader, nmeaparser -> nmea_parser. The writers moved accordingly, e.g.
+  `redvypr.devices.fileio.rawdata.rawdata_writer`. Python code importing the old modules has to be adapted.
+### Deprecated
+- The old device names are still accepted in configurations (`redvypr/devices/renamed_devices.py`).
+  This translation will be removed in a later release, save your configurations again.
+### Fixed
+- "Add Device" showed no description for most devices.
 
 ## [0.9.24] - 2026-12-28
 

@@ -456,6 +456,7 @@ class redvyprAddDeviceWidget(QtWidgets.QWidget):
                             #print('devdict',devdict)
                             # remove trailing modules separated by '.'
                             devicename = devicename.split('.')[-1]
+                            devicename = getattr(devdict['module'], 'display_name', None) or devicename
                             itm = QtWidgets.QTreeWidgetItem([devicename, ''])
                             itm.devdict = devdict # Add device information
                             parentitem.addChild(itm)
@@ -497,10 +498,12 @@ class redvyprAddDeviceWidget(QtWidgets.QWidget):
         self.__devices_info_sourcelabel2.setText(infotxt)
         infotxt2 = devdict['file']
         self.__devices_info_sourcelabel4.setText(infotxt2)
-        try:
-            desctxt = devdict['module'].description
-        except Exception as e:
-            desctxt = ''
+        desctxt = getattr(devdict['module'], 'description', None)
+        if not desctxt:  # most devices describe themselves in their base configuration
+            try:
+                desctxt = devdict['module'].DeviceBaseConfig().description
+            except Exception:
+                desctxt = ''
 
         self.__devices_info_sourcelabel6.setText(desctxt)
 

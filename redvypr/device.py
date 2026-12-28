@@ -1018,8 +1018,8 @@ class RedvyprDevice(QtCore.QObject):
         routing (distribute_data()/subscribed_addresses) entirely -- only
         this device receives the replayed packets.
 
-        This simply runs rawdatareplay.start() (the plain function used by
-        the standalone rawdatareplay device) in a background thread, with
+        This simply runs rawdata_replay.start() (the plain function used by
+        the standalone rawdata_replay device) in a background thread, with
         its "dataqueue" output argument pointed at self.datainqueue instead
         of a device's own outgoing queue. A private command/status queue
         pair, unrelated to self.thread_communication, is used to control
@@ -1043,7 +1043,7 @@ class RedvyprDevice(QtCore.QObject):
         self.logger.debug(funcname)
         # Lazy import: device.py is core redvypr code and should not hard-depend
         # on a specific device plugin at import time.
-        from redvypr.devices.fileio.rawdatawriter import rawdatareplay
+        from redvypr.devices.fileio.rawdata import rawdata_replay
 
         self.stop_file_subscription()
 
@@ -1063,7 +1063,7 @@ class RedvyprDevice(QtCore.QObject):
         self._filesub_commandqueue = queue.Queue()
         self._filesub_statusqueue = queue.Queue()
         args = (device_info, config, self.datainqueue, self._filesub_commandqueue, self._filesub_statusqueue)
-        self._filesub_thread = threading.Thread(target=rawdatareplay.start, args=args, daemon=True)
+        self._filesub_thread = threading.Thread(target=rawdata_replay.start, args=args, daemon=True)
         self._filesub_thread.start()
         return thread_uuid
 

@@ -54,7 +54,7 @@ devices:
          unit: rand. unit
          dataformat: +3.1f
          
-  devicemodulename: plot
+  devicemodulename: dashboard
 # NetCDF logger
 - deviceconfig:
     name: nc

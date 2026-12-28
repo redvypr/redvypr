@@ -260,10 +260,10 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
                     address_x = redvypr.RedvyprAddress(address_tmp, datakey='pos_x')
                     address_y = redvypr.RedvyprAddress(address_tmp, datakey='pos_z')
 
-                    devicemodulename = 'redvypr.devices.plot.XYPlotDevice'
+                    devicemodulename = 'redvypr.devices.plot.xy_plot'
                     plotname = 'XYPlot_{}_{}'.format(mac, address_y.datakey)
                     device_parameter = RedvyprDeviceParameter(name=plotname)
-                    custom_config = redvypr.devices.plot.XYPlotDevice.DeviceCustomConfig(datetick_x=False)
+                    custom_config = redvypr.devices.plot.xy_plot.DeviceCustomConfig(datetick_x=False)
                     custom_config.lines[0].databuffer_add_mode = 'clear first'
                     custom_config.lines[0].x_addr = redvypr.RedvyprAddress(address_x)
                     custom_config.lines[0].y_addr = redvypr.RedvyprAddress(address_y)
@@ -289,9 +289,9 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
                     datastream = redvypr.RedvyprAddress(packetid=packetid,
                                                         datakey=datatype)
                     logger.info(f'Plotting XY-Plot of address:{datastream}')
-                    devicemodulename = 'redvypr.devices.plot.XYPlotDevice'
+                    devicemodulename = 'redvypr.devices.plot.xy_plot'
                     plotname = 'XYPlot_{}_{}'.format(mac, datastream.datakey)
-                    custom_config = redvypr.devices.plot.XYPlotDevice.DeviceCustomConfig()
+                    custom_config = redvypr.devices.plot.xy_plot.DeviceCustomConfig()
                     custom_config.lines[0].y_addr = redvypr.RedvyprAddress(datastream)
                     device_parameter = RedvyprDeviceParameter(name=plotname)
                     plotdevice = self.device.redvypr.add_device(
@@ -310,11 +310,11 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
                     button.__plotdevice__ = plotdevice
 
                 else: # otherwise as pcolorplot
-                    logger.debug('Creating PcolorPlotDevice')
+                    logger.debug('Creating pcolor_plot')
                     packetid = itemclicked.__packetid__
                     datastream = redvypr.RedvyprAddress(packetid=packetid,datakey=datatype)
-                    custom_config = redvypr.devices.plot.PcolorPlotDevice.DeviceCustomConfig(datastream=datastream)
-                    devicemodulename = 'redvypr.devices.plot.PcolorPlotDevice'
+                    custom_config = redvypr.devices.plot.pcolor_plot.DeviceCustomConfig(datastream=datastream)
+                    devicemodulename = 'redvypr.devices.plot.pcolor_plot'
                     plotname = 'Pcolor({})'.format(mac)
                     device_parameter = RedvyprDeviceParameter(name=plotname,autostart=True)
                     plotdevice = self.device.redvypr.add_device(devicemodulename=devicemodulename,
@@ -348,10 +348,10 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
             try:
                 button.__plotdevice__
             except:
-                devicemodulename = 'redvypr.devices.plot.XYPlotDevice'
+                devicemodulename = 'redvypr.devices.plot.xy_plot'
                 plotname = 'XYPlot({},{})'.format(mac,address.datakey)
                 device_parameter = RedvyprDeviceParameter(name=plotname)
-                custom_config = redvypr.devices.plot.XYPlotDevice.DeviceCustomConfig()
+                custom_config = redvypr.devices.plot.xy_plot.DeviceCustomConfig()
                 custom_config.lines[0].y_addr = redvypr.RedvyprAddress(address)
                 plotdevice = self.device.redvypr.add_device(devicemodulename=devicemodulename,
                                                             base_config=device_parameter,

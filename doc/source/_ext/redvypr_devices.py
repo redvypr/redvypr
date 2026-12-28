@@ -25,7 +25,10 @@ def find_devices():
             continue
         config = device['module'].DeviceBaseConfig()
         path = device['name'].split('.')
-        groups.setdefault(path[2], []).append((path[-1], getattr(config, 'description', '')))
+        name = path[-1]
+        display_name = getattr(device['module'], 'display_name', None)
+        label = f'{display_name} (``{name}``)' if display_name else f'``{name}``'
+        groups.setdefault(path[2], []).append((label, getattr(config, 'description', '')))
     return groups
 
 
@@ -37,7 +40,7 @@ class RedvyprDevices(SphinxDirective):
             lines += [f'.. list-table:: {GROUPS.get(group, group)}', '   :header-rows: 1', '   :widths: 30 70', '',
                       '   * - Device', '     - Description']
             for name, description in sorted(groups[group], key=lambda d: d[0].lower()):
-                lines += [f'   * - ``{name}``', f'     - {description}']
+                lines += [f'   * - {name}', f'     - {description}']
             lines.append('')
         node = nodes.container()
         self.state.nested_parse(StringList(lines, source='redvypr-devices'), self.content_offset, node)

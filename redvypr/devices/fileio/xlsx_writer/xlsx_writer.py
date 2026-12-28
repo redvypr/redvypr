@@ -27,7 +27,7 @@ import redvypr.gui
 from redvypr.widgets import dict_qtree_widget
 
 logging.basicConfig(stream=sys.stderr)
-logger = logging.getLogger('redvypr.device.xlsxwriter')
+logger = logging.getLogger('redvypr.device.xlsx_writer')
 logger.setLevel(logging.INFO)
 
 time_format = 'yyyy-mm-dd HH:MM:SS.000'
@@ -43,6 +43,7 @@ row_dataunit = 7
 row_firstdata = row_dataunit + 1
 
 redvypr_devicemodule = True
+display_name = 'XLSX writer'  # shown in "Add Device"
 class DeviceBaseConfig(pydantic.BaseModel):
     publishes: bool = False
     subscribes: bool = True
@@ -191,7 +192,7 @@ def write_metadata(workbook, all_worksheets, datakey, data, deviceinfo_all, devi
 
 def start(device_info, config, dataqueue=None, datainqueue=None, statusqueue=None):
     funcname = __name__ + '.start()'
-    logger_start = logging.getLogger('redvypr.device.xlsxwriter.thread')
+    logger_start = logging.getLogger('redvypr.device.xlsx_writer.thread')
     logger_start.setLevel(logging.DEBUG)
     funcname = __name__ + '.start()'
     logger_start.debug(funcname + ':Opening writing:')

@@ -17,7 +17,7 @@ from redvypr.packet_statistic import do_data_statistics, create_data_statistic_d
 from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetSimple
 
 logging.basicConfig(stream=sys.stderr)
-logger = logging.getLogger('redvypr.device.fileread')
+logger = logging.getLogger('redvypr.device.file_reader')
 logger.setLevel(logging.DEBUG)
 
 
@@ -37,6 +37,7 @@ class DeviceCustomConfig(pydantic.BaseModel):
     delimiter: bytes = pydantic.Field(default=b'\n', description='The delimiter for a packet, leave empty to disable')
 
 redvypr_devicemodule = True
+display_name = 'File reader'  # shown in "Add Device"
 
         
 def start(device_info, config={'filename': ''}, dataqueue=None, datainqueue=None, statusqueue=None):

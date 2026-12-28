@@ -30,10 +30,11 @@ import redvypr.redvypr_address as redvypr_address
 import redvypr.gui
 
 logging.basicConfig(stream=sys.stderr)
-logger = logging.getLogger('redvypr.device.csvwriter')
+logger = logging.getLogger('redvypr.device.csv_writer')
 logger.setLevel(logging.INFO)
 
 redvypr_devicemodule = True
+display_name = 'CSV writer'  # shown in "Add Device"
 class DeviceBaseConfig(pydantic.BaseModel):
     publishes: bool = False
     subscribes: bool = True

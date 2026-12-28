@@ -18,6 +18,7 @@ import redvypr.files as redvypr_files
 _icon_file = redvypr_files.icon_file
 
 redvypr_devicemodule = True
+display_name = 'Pcolor plot'  # shown in "Add Device"
 
 logging.basicConfig(stream=sys.stderr)
 logger = logging.getLogger('redvypr.device.pcolorplot')
@@ -325,7 +326,7 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
         self.device.config_changed_signal.connect(self.config_changed)
 
     def config_changed(self):
-        #print('PcolorPlotDevice config changed')
+        #print('pcolor_plot config changed')
         #print('Config',self.device.custom_config)
         # Check if subscriptions need to be changed
         self.pcolorplot.config = self.device.custom_config

@@ -18,7 +18,7 @@ from redvypr.device import RedvyprDevice
 from redvypr.gui import iconnames
 from redvypr.devices.plot.XYPlotWidget import XYPlotWidget, ConfigXYplot
 from redvypr.devices.plot.TablePlotWidget import TablePlotWidget, ConfigTablePlot
-from redvypr.devices.plot.PcolorPlotDevice import PcolorPlotWidget, ConfigPcolorPlot
+from redvypr.devices.plot.pcolor_plot import PcolorPlotWidget, ConfigPcolorPlot
 import redvypr.files as files
 from redvypr.device import device_start_standard
 from redvypr.redvypr_datadict import check_for_command
@@ -30,6 +30,7 @@ logger = logging.getLogger('redvypr.device.plot')
 logger.setLevel(logging.DEBUG)
 
 redvypr_devicemodule = True
+display_name = 'Dashboard'  # shown in "Add Device"
 
 class DeviceBaseConfig(pydantic.BaseModel):
     publishes: bool = True

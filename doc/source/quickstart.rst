@@ -11,7 +11,7 @@ installed, see :doc:`installation`.
    The tab *Home* lists all devices, it is still empty.
 
 2. Click *Add Device*. Choose ``test_device`` (in *redvypr*, *devices*, *test*) and click *Add*, then
-   choose ``XYPlotDevice`` (in *plot*) and click *Add*. Each device gets an own tab.
+   choose *XY plot* (in *plot*) and click *Add*. Each device gets an own tab.
 
 3. Go to *Home* and click *Start* of the test device. The number of published packets increases.
 

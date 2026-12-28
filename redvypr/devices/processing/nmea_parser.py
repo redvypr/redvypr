@@ -19,12 +19,13 @@ from redvypr.redvypr_datadict import check_for_command
 
 
 logging.basicConfig(stream=sys.stderr)
-logger = logging.getLogger('redvypr.device.nmeaparser')
+logger = logging.getLogger('redvypr.device.nmea_parser')
 logger.setLevel(logging.DEBUG)
 
 description = 'Parses NMEA data strings'
 
 redvypr_devicemodule = True
+display_name = 'NMEA parser'  # shown in "Add Device"
 class DeviceBaseConfig(pydantic.BaseModel):
     publishes: bool = True
     subscribes: bool = True

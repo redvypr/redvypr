@@ -24,10 +24,11 @@ import redvypr.gui
 from redvypr.widgets import dict_qtree_widget
 
 logging.basicConfig(stream=sys.stderr)
-logger = logging.getLogger('redvypr.device.netcdfwriter')
+logger = logging.getLogger('redvypr.device.netcdf_writer')
 logger.setLevel(logging.INFO)
 
 redvypr_devicemodule = True
+display_name = 'netCDF writer'  # shown in "Add Device"
 class DeviceBaseConfig(pydantic.BaseModel):
     publishes: bool = False
     subscribes: bool = True
@@ -56,7 +57,7 @@ class DeviceCustomConfig(pydantic.BaseModel):
 
 
 
-logger = logging.getLogger('netcdfwriter')
+logger = logging.getLogger('netcdf_writer')
 
 
 class NetCDFWriter:
@@ -436,7 +437,7 @@ class NetCDFWriter:
 
 
 def start(device_info, config, dataqueue=None, datainqueue=None, statusqueue=None):
-    logger_start = logging.getLogger('netcdfwriter/thread')
+    logger_start = logging.getLogger('netcdf_writer/thread')
     logger_start.setLevel(logging.INFO)
     func_name = __name__ + '.start()'
     logger_start.debug(func_name + ': Opening worker queue writer.')

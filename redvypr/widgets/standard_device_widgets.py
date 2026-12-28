@@ -386,8 +386,8 @@ class RedvyprdevicewidgetSimple(QtWidgets.QWidget):
     def filesub_clicked(self):
         # Lazy import: this base widget is used by many device modules that
         # have nothing to do with file replay, so avoid a hard dependency on
-        # the rawdatareplay device module at import time.
-        from redvypr.devices.fileio.rawdatawriter.rawdatareplay import FileSubscriptionWidget
+        # the rawdata_replay device module at import time.
+        from redvypr.devices.fileio.rawdata.rawdata_replay import FileSubscriptionWidget
         self.__filesubWidget = FileSubscriptionWidget(device=self.device)
         self.__filesubWidget.show()
 

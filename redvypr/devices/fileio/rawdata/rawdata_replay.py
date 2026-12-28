@@ -20,7 +20,7 @@ from redvypr.redvypr_datadict import check_for_command
 # from redvypr.redvypr_packet_statistic import do_data_statistics, create_data_statistic_dict
 
 logging.basicConfig(stream=sys.stderr)
-logger = logging.getLogger('redvypr.device.rawdatareplay')
+logger = logging.getLogger('redvypr.device.rawdata_replay')
 logger.setLevel(logging.DEBUG)
 
 
@@ -43,6 +43,7 @@ class DeviceCustomConfig(pydantic.BaseModel):
 
 
 redvypr_devicemodule = True
+display_name = 'Raw data replay'  # shown in "Add Device"
 
 
 def quick_scan(filename, chunksize=65536):
@@ -573,7 +574,7 @@ def start(device_info, config={'filename': ''}, dataqueue=None, datainqueue=None
 # Reusable file-selection/replay-config widget. Works on any
 # DeviceCustomConfig-like object (files, replay_index, loop, speedup,
 # replace_time), not just a full RedvyprDevice, so it can be embedded both
-# in rawdatareplay's own initDeviceWidget and elsewhere (e.g. a future
+# in rawdata_replay's own initDeviceWidget and elsewhere (e.g. a future
 # "subscribe from file" UI on another device).
 #
 #
@@ -952,7 +953,7 @@ class FileReplayConfigWidget(QtWidgets.QWidget):
 #
 #
 # Reusable status table + log view for a file replay. Takes a statusqueue
-# directly (not a device), so it can be driven by rawdatareplay's own
+# directly (not a device), so it can be driven by rawdata_replay's own
 # device.statusqueue or by a dedicated queue belonging to some other
 # mechanism (e.g. a future per-device file subscription).
 #
@@ -1054,7 +1055,7 @@ class initDeviceWidget(QtWidgets.QWidget):
         super(QtWidgets.QWidget, self).__init__()
         layout = QtWidgets.QGridLayout(self)
         self.device = device
-        self.label = QtWidgets.QLabel("rawdatareplay setup")
+        self.label = QtWidgets.QLabel("rawdata_replay setup")
         self.label.setAlignment(QtCore.Qt.AlignCenter)
         self.label.setStyleSheet(''' font-size: 24px; font: bold''')
 

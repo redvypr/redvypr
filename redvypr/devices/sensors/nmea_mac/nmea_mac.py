@@ -171,17 +171,17 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
 
             print("Plotdevice", plotdevice)
             if plotdevice is None:
-                logger.debug('Creating PcolorPlotDevice')
+                logger.debug('Creating pcolor_plot')
                 mac = itemclicked.__mac__
                 datatype = itemclicked.__datatype__
                 packetid = itemclicked.__packetid__
                 address = itemclicked.__address__
-                devicemodulename = 'redvypr.devices.plot.XYPlotDevice'
+                devicemodulename = 'redvypr.devices.plot.xy_plot'
                 plotname = 'XYPlot({},{})'.format(mac,address.datakey)
                 device_parameter = RedvyprDeviceParameter(name=plotname, autostart=True)
                 xaddr = redvypr.RedvyprAddress(datakey="ts")
                 #print("Addresses",address,xaddr)
-                custom_config = redvypr.devices.plot.XYPlotDevice.DeviceCustomConfig()
+                custom_config = redvypr.devices.plot.xy_plot.DeviceCustomConfig()
                 custom_config.lines[0].y_addr = redvypr.RedvyprAddress(address)
                 custom_config.lines[0].x_addr = xaddr
                 plotdevice = self.device.redvypr.add_device(devicemodulename=devicemodulename,

@@ -1,2 +1,2 @@
-from . import netcdfwriter
+from . import netcdf_writer
 redvypr_devicemodule = True

@@ -3900,11 +3900,11 @@ def plot_new(widget, lines):
     rv = getattr(widget.device, 'redvypr', None)
     if rv is None or not lines:
         return 'Plot: nothing to plot'
-    from redvypr.devices.plot import XYPlotDevice
-    cfg = XYPlotDevice.DeviceCustomConfig(lines=[])
+    from redvypr.devices.plot import xy_plot
+    cfg = xy_plot.DeviceCustomConfig(lines=[])
     for line in lines:
         cfg.lines.append(_plot_line_config(cfg, line))
-    devicemodulename = rv.get_devicemodulename_from_str('XYPlotDevice')
+    devicemodulename = rv.get_devicemodulename_from_str('xy_plot')
     dev = rv.add_device(devicemodulename=devicemodulename, custom_config=cfg,
                         base_config={'name': f'{widget.device.name}_plot'})
     if dev is None:

@@ -38,6 +38,7 @@ import redvypr.packet_statistic as redvypr_packet_statistic
 import redvypr.metadata as redvypr_metadata
 import redvypr.items as redvypr_items
 import redvypr.metadata_sources as redvypr_metadata_sources
+from redvypr.devices.renamed_devices import resolve_device_name
 from redvypr.datasource import DataSourceConfig, DatasourceRegistry
 from redvypr.version import version
 import redvypr.files as files
@@ -746,6 +747,8 @@ class Redvypr(QtCore.QObject):
         funcname = __name__ + f'.get_devicemodulename_from_str():{devicename=}'
         logger.debug(funcname)
         #print('Devicename',devicename)
+        # Renamed devices (deprecated, see devices/renamed_devices.py)
+        devicename = resolve_device_name(devicename)
         # Make an exact test first
         for smod in self.redvypr_device_scan.redvypr_devices_flat:
             #print('device:',smod['name'],devicename)
@@ -964,6 +967,7 @@ class Redvypr(QtCore.QObject):
         logger.debug(funcname + ':devicemodule: ' + str(devicemodulename) + ':deviceconfig: ' + str(custom_config))
         devicelist = []
         device_found = False
+        devicemodulename = resolve_device_name(devicemodulename)
         # Loop over all modules and check of we find the name
         for smod in self.redvypr_device_scan.redvypr_devices_flat:
             if (devicemodulename == smod['name']):

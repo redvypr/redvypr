@@ -22,6 +22,7 @@ import redvypr.files as redvypr_files
 _icon_file = redvypr_files.icon_file
 
 redvypr_devicemodule = True
+display_name = 'XY plot'  # shown in "Add Device"
 
 logging.basicConfig(stream=sys.stderr)
 logger = logging.getLogger('redvypr.device.xyplot')

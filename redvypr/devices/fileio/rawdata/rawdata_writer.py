@@ -17,9 +17,10 @@ from redvypr.redvypr_datadict import check_for_command
 from redvypr.packet_statistic import do_data_statistics, create_data_statistic_dict
 
 logging.basicConfig(stream=sys.stderr)
-logger = logging.getLogger('redvypr.device.rawdatawriter')
+logger = logging.getLogger('redvypr.device.rawdata_writer')
 logger.setLevel(logging.INFO)
 redvypr_devicemodule = True
+display_name = 'Raw data writer'  # shown in "Add Device"
 
 
 class DeviceBaseConfig(pydantic.BaseModel):
@@ -109,7 +110,7 @@ def create_logfile(config,count=0):
 
 def start(device_info, config, dataqueue=None, datainqueue=None, statusqueue=None):
     funcname = __name__ + '.start()'
-    logger_start = logging.getLogger('redvypr.device.rawdatawriter.start')
+    logger_start = logging.getLogger('redvypr.device.rawdata_writer.start')
     loglevel = device_info['device_config']['base_config']['loglevel']
     # print("Loglevel",loglevel)
     logger_start.setLevel(loglevel)
@@ -287,7 +288,7 @@ class initDeviceWidget(QtWidgets.QWidget):
         layout        = QtWidgets.QGridLayout(self)
         self.device   = device
         self.redvypr  = device.redvypr
-        self.label    = QtWidgets.QLabel("rawdatawriter setup")
+        self.label    = QtWidgets.QLabel("rawdata_writer setup")
         self.label.setAlignment(QtCore.Qt.AlignCenter)
         self.label.setStyleSheet(''' font-size: 24px; font: bold''')
         self.config_widgets= [] # A list of all widgets that can only be used of the device is not started yet
