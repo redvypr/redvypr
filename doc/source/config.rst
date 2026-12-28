@@ -13,10 +13,10 @@ Redvypr device configuration is realized using pydantic objects based on pydanti
 Typical configuration tasks
 ---------------------------
 Often similar tasks for the configuration of devices are needed.
-Here is an uncomplete list of typical tasks
+Here is an incomplete list of typical tasks
 
 Dynamic dictionary or list with a predefined number of allowed types to be added to the list
-~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The device has a number of sensors attached. The sensors and their configuration are stored in a list.
 The sensors that are allowed to be added to the list are two types, sensorA and sensorB::
 
@@ -60,11 +60,11 @@ Here the full example code::
     A1 = sensorA(coeff=3.0)
     B = sensorB()
     test.sensors['A'] = A
-    test.sensors['A1'] = A
+    test.sensors['A1'] = A1
     test.sensors['B'] = B
     print('hints',typing.get_type_hints(test))
     # Get all options possible for attribute "sensors"
-    hint1 = typing.get_type_hints(device_config)['sensors']
+    hint1 = typing.get_type_hints(DeviceCustomConfig)['sensors']
     #typing.Dict[str, typing.Union[__main__.sensorA, __main__.sensorB]]
     hint2 = typing.get_args(hint1)[1]
     #typing.Union[__main__.sensorA, __main__.sensorB]
@@ -82,7 +82,7 @@ Here the full example code::
     # Reread the yaml data (maybe it was saved on the disk)
     du_reread = yaml.safe_load(du_yaml)
     # Create new config
-    test_reread = device_config.model_validate(du_reread)
+    test_reread = DeviceCustomConfig.model_validate(du_reread)
     print('Test reread',test_reread)
 
 

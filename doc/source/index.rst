@@ -11,16 +11,13 @@ Welcome to redvypr's documentation!
    :caption: Contents:
 
    redvypr.rst
+   installation.rst
    design.rst
+   config.rst
    metadata.rst
    design_items.rst
    api.rst
-
-..   device.rst
-..   design.rst   
-..   changelog.rst
-..   examples.rst      
-..   installation.rst   
+   changelog.rst
 
 Indices and tables
 ==================

@@ -12,13 +12,10 @@
 #
 import os
 import sys
-import redvypr
-sys.path.insert(0, os.path.abspath('.'))
-#sys.path.insert(0, os.path.abspath(".."))
+# Before the import: the redvypr of this repository, not an installed version
 sys.path.insert(0, os.path.abspath("../.."))
-#sys.path.append(os.path.abspath("../../redvypr/devices"))
-sys.path.insert(0,os.path.abspath("../../redvypr"))
-#sys.path.insert(0, os.path.abspath(os.path.join('..', 'redvypr')))
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+import redvypr
 print('PATH',sys.path)
 
 redvypr_versionfile = '../../redvypr/VERSION'
@@ -27,7 +24,7 @@ redvypr_version = redvypr_version_f.read().strip()
 # -- Project information -----------------------------------------------------
 
 project = 'redvypr'
-copyright = '2025, Peter Holtermann'
+copyright = '2021-2026, Peter Holtermann'
 author = 'Peter Holtermann'
 
 # The full version, including alpha/beta/rc tags
@@ -79,7 +76,8 @@ templates_path = ['_templates']
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
 # This pattern also affects html_static_path and html_extra_path.
-exclude_patterns = ['~']
+# device.rst and examples.rst have no content yet
+exclude_patterns = ['*~', 'device.rst', 'examples.rst']
 
 
 # -- Options for HTML output -------------------------------------------------
@@ -92,4 +90,4 @@ html_theme = 'alabaster'
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
-html_static_path = ['_static']
+html_static_path = []

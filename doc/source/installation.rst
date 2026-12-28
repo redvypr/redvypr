@@ -1,32 +1,40 @@
 Installation
 ============
 
-Systems
--------
+redvypr needs Python 3.12 or newer and runs on Linux and Windows. It is recommended to install it into its
+own `virtual environment <https://docs.python.org/3/library/venv.html>`_. The required packages,
+e.g. PyQt6, are installed automatically.
 
-Raspberry Pi4
-^^^^^^^^^^^^^
-Installed on a Raspberry Pi4
+The released version is installed from `PyPI <https://pypi.org/project/redvypr/>`_::
 
-sudo apt-get install python3-pyqt5 python3-pyqtgraph python3-netcdf4 python3-yaml python3-setuptools python3-serial python3-xlsxwriter
+   pip install redvypr
 
-Debian 11 (Bookworm)
-^^^^^^^^^^^^^^^^^^^^
-Installed on a debian bookworm AMD64 laptop
+The current development version is installed from the repository::
 
-sudo apt-get install python3-pyqt5 python3-pyqtgraph python3-netcdf4 python3-yaml python3-setuptools python3-serial python3-xlsxwriter 
+   git clone https://github.com/redvypr/redvypr.git
+   cd redvypr
+   pip install -e .
 
-Windows 10 with Anaconda
-^^^^^^^^^^^^^^^^^^^^^^^^
+Start redvypr with::
 
-Conda packages to install
+   redvypr
 
-Conda 2.1.0
-conda install pyaml pyserial pyqtgraph netcdf4 xlsxwriter
 
 Command line interface
 ----------------------
-redvypr can be configured by command line arguments
-For example::
-  
-  redvypr -p . -hn hf -a csvlogger,s,name:csv_raw,a:1,pi=3.1415,filepostfix:HF_raw,datastreams:"'['§.*§/§DHF_raw.*§','§.*§']'"
+
+.. code-block:: none
+
+   -c, --config FILE       configuration (yaml) file
+   -hn, --hostname NAME    hostname of this redvypr instance
+   -a, --add_device NAME   add a device, can be used several times
+   -p, --add_path PATH     path with additional device modules
+   -m, --metadata          metadata of this instance, can be used several times
+   -l, --list_devices      list all known devices and exit
+   -ng, --nogui            start without the graphical user interface
+   -v, --verbose           more output
+
+Options of a device follow its name, separated by commas: ``s`` starts it automatically, ``name:``
+sets the name. This starts a test device with the name ``test1``::
+
+   redvypr -hn someredvypr -a test_device,s,name:test1

@@ -1,3 +1,1 @@
-numpy==1.24.2
-pyqtgraph==0.13.1
-redvypr
+sphinx>=7
