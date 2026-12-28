@@ -122,6 +122,52 @@ def device_start_standard(device_info, config=None, dataqueue=None, datainqueue=
             dataqueue.put(data)
 
 
+class DeviceStatusQueue:
+    """
+    The statusqueue as a device sees it: putting never blocks and never fails.
+
+    The queue is only read by the widget of a device. Without a gui nobody reads it, and a
+    device must not stop working then: if the queue is full, the oldest entry is dropped.
+    """
+
+    def __init__(self, statusqueue):
+        self.queue = statusqueue
+
+    def put(self, item, block=True, timeout=None):
+        for _ in range(2):
+            try:
+                self.queue.put_nowait(item)
+                return
+            except queue.Full:
+                try:
+                    self.queue.get_nowait()
+                except queue.Empty:
+                    pass
+
+    def put_nowait(self, item):
+        self.put(item)
+
+    def __getattr__(self, name):
+        return getattr(self.queue, name)
+
+
+def run_device(startfunction, device_info, config, dataqueue, datainqueue, statusqueue):
+    """Runs the start function of a device, in its thread or process."""
+    wrapped = None if statusqueue is None else DeviceStatusQueue(statusqueue)
+    try:
+        startfunction(device_info, config, dataqueue, datainqueue, wrapped)
+    finally:
+        if hasattr(statusqueue, 'cancel_join_thread'):  # multiprocessing queue
+            # A process only ends after its queued data has been read. Give a reader some
+            # time, then end anyway.
+            statusqueue.close()
+            feeder = getattr(statusqueue, '_thread', None)
+            if feeder is not None:
+                feeder.join(2.0)
+                if feeder.is_alive():
+                    statusqueue.cancel_join_thread()
+
+
 logging.basicConfig(stream=sys.stderr)
 
 
@@ -989,13 +1035,14 @@ class RedvyprDevice(QtCore.QObject):
                                     break
                         args = (device_info, config, self.dataqueue, self.datainqueue, self.statusqueue)
                         if self.mp == 'qthread':
-                            self.thread = deviceQThread(startfunction=self.start,start_arguments=args)
+                            self.thread = deviceQThread(startfunction=run_device,
+                                                        start_arguments=(self.start,) + args)
                         #elif self.mp == 'thread':
                         #    self.logger.info(funcname + 'Starting as thread')
                         #    self.thread = threading.Thread(target=self.start, args=args, daemon=True)
                         else:
                             self.logger.info(funcname + 'Starting as process')
-                            self.thread = multiprocessing.Process(target=self.start, args=args)
+                            self.thread = multiprocessing.Process(target=run_device, args=(self.start,) + args)
 
                             #self.logger.info(funcname + 'started {:s} as process with PID {:d}'.format(self.name, self.thread.pid))
 

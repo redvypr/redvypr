@@ -43,7 +43,17 @@ display_name = 'File reader'  # shown in "Add Device"
 def start(device_info, config={'filename': ''}, dataqueue=None, datainqueue=None, statusqueue=None):
     funcname = __name__ + '.start()'
     logger.debug(funcname + ':Opening reading:')
-    files = config['files']
+    files = []
+    for name in config['files']:
+        if os.path.isfile(name):
+            files.append(name)
+        else:
+            logger.warning(f'{funcname}: File does not exist: {name}')
+
+    if not files:
+        logger.warning(funcname + ': No file to read, choose a file first. Stopping.')
+        return
+
     t_sent = 0 # The time the last packets was sent
     t_packet_old = 1e12 # The time the last packet had (internally)
     #
@@ -98,7 +108,7 @@ def start(device_info, config={'filename': ''}, dataqueue=None, datainqueue=None
                 data_raw = b''
                 while True:
                     #data_tmp = f.read(config['chunksize'])
-                    data_tmp = f.read(1)
+                    data_tmp = b'' if f is None else f.read(1)  # None: no file opened yet
                     data_raw += data_tmp
                     bytes_read += 1
                     if (len(config['delimiter']) > 0) and (data_tmp == config['delimiter']):
@@ -171,7 +181,7 @@ def start(device_info, config={'filename': ''}, dataqueue=None, datainqueue=None
         if (time.time() - tupdate) > 1.0:
             tupdate = time.time()
             #print('f', bytes_read_bps, bytes_read / filesize * 100)
-            statusdict = {'nfile':nfile,'td':datetime.datetime.now(), 'filename':filename, 'bps':bytes_read_bps, 'pc':bytes_read / filesize * 100,'packets_sent':packets_read}
+            statusdict = {'nfile':nfile,'td':datetime.datetime.now(), 'filename':filename, 'bps':bytes_read_bps, 'pc':bytes_read / max(filesize, 1) * 100,'packets_sent':packets_read}
             statusqueue.put_nowait(statusdict)
 
         if (bytes_read_bps >= bps_config) and (bps_config>0):

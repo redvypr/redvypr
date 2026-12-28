@@ -23,6 +23,9 @@ redvypr changelog
 - "Add Device" showed no description for most devices.
 - "Add Device": "Add" without a selected device raised an error.
 - "Add Device": the option "Thread" is removed, devices added with it did not start.
+- Without a gui devices stopped working once their statusqueue was full (e.g. sqlite_writer stopped
+  writing), and a device as a process did not end.
+- file_reader: clear message if there is no file to read, missing files are skipped.
 
 ## [0.9.24] - 2026-12-28
 
