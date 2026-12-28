@@ -7,6 +7,8 @@ redvypr changelog
 ## [unreleased] -
 
 ### Changed
+- Documentation: new pages Quickstart, Devices and Writing a device; the examples of the latter are in
+  `examples/writing_a_device`.
 - Python 3.12 or newer is required (`requires-python`), older versions could not import redvypr any more.
 - XYplot: packets without the datakey of a line are skipped without a warning. Values that cannot be plotted (e.g. None)
   are reported once per line and cause and counted; menu entry "Data statistics" of the plot shows the numbers.
@@ -321,6 +323,10 @@ redvypr changelog
 - db writer status (sqlite, timescale): the lower table is "Written per table and address" with the table
   type; packet tables (redvypr_datapacket) show no flat column ("–"), only data_flat tables have one per address
 ### Fixed
+- Command line: `-a device,subscribe:@d:other` was cut at the second colon; quoted options and `loglevel:` stopped
+  redvypr with an error.
+- `save_config(autostart=True)` was ignored without `set_loglevel`; without `autostart` the setting of each device is
+  kept.
 - `RedvyprMetadataTable` without an address failed (a layout was hidden), so "Edit Metadata" did
   not open; it no longer prints all metadata to the console when loading.
 - `HfCalibration` without `calibration_uuid` failed (uuid5 with a text namespace);

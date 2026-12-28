@@ -8,6 +8,7 @@ import multiprocessing
 import argparse
 import signal
 import socket
+import uuid
 # Import redvypr specific stuff
 import redvypr
 import redvypr.files as files
@@ -130,8 +131,8 @@ def redvypr_main():
     config_help_nogui = 'start redvypr without a gui'
     config_help_path = 'add path to search for redvypr modules'
     config_help_hostname = 'hostname of redvypr, overwrites the hostname in a possible configuration '
-    add_device_example = '\t-a test_device, s, [mp / th], loglevel: [DEBUG / INFO / WARNING], name: test_1, subscribe: "*"'
-    add_device_example_2 = ', also device specific configuration can be set similarly: -a test_device,delay_s: 0.4, '
+    add_device_example = '\t-a "test_device,s,[mp / th],loglevel:[DEBUG / INFO / WARNING],name:test_1,subscribe:@d:other_device"'
+    add_device_example_2 = ', also device specific configuration can be set similarly: -a test_device,delay_s:0.4'
     config_help_add = 'add device, can be called multiple times, optional options/configuration can be added by comma separated input:' + add_device_example + add_device_example_2
     config_help_list = 'lists all known devices'
     config_optional = 'optional information about the redvypr instance, multiple calls possible or separated by ",". Given as a key:data pair: --hostinfo location:lab --hostinfo lat:10.2,lon:30.4. The data is tried to be converted to an int, if that is not working as a float, if that is neither working at is passed as string'
@@ -211,8 +212,9 @@ def redvypr_main():
                     elif (option == 'th' or option == 'thread') and (':' not in option):
                         deviceconfig['base_config']['multiprocess'] = 'qthread'
                     elif (':' in option):
-                        key = option.split(':')[0]
-                        data = option.split(':')[1]
+                        key, data = option.split(':', 1)  # an address has further colons
+                        if key.lower() == 'subscribe' and len(data) > 1 and data[0] == data[-1] == "'":
+                            data = data[1:-1]  # quotes are needed for addresses with a comma
                         #print('data before',data,key)
                         if (data[0] == "'") and (data[-1] == "'"):
                             try:
@@ -236,15 +238,14 @@ def redvypr_main():
                             deviceconfig['base_config'][key] = data
                         elif (key == 'loglevel') or (key == 'll'):
                             try:
-                                loglevel_tmp = data
-                                loglevel_device = getattr(logging, loglevel_tmp.upper())
+                                loglevel_tmp = data.upper()
+                                getattr(logging, loglevel_tmp)  # test if it exists
                             except Exception as e:
                                 print(e)
                                 loglevel_tmp = 'INFO'
-                                loglevel_device = getattr(logging, loglevel_tmp.upper())
 
                             print('Setting device {:s} to loglevel {:s}'.format(devicemodulename,loglevel_tmp))
-                            deviceconfig['base_config']['loglevel'] = loglevel_device
+                            deviceconfig['base_config']['loglevel'] = loglevel_tmp
                         elif (key.lower() == 'subscribe'):
                             print('Add subscription {}'.format(str(data)))
                             deviceconfig['subscriptions'].append(data)

@@ -705,7 +705,8 @@ class Redvypr(QtCore.QObject):
         logger.debug(funcname)
         self.apply_config(config=[fname], use_metadata=use_metadata, use_loglevel=use_loglevel, use_devices=use_devices)
 
-    def save_config(self, fname=None, autostart=False, add_metadata=True, set_loglevel:typing.Optional[typing.Literal["DEBUG","INFO","WARNING"]]=None):
+    def save_config(self, fname=None, autostart: typing.Optional[bool]=None, add_metadata=True, set_loglevel:typing.Optional[typing.Literal["DEBUG","INFO","WARNING"]]=None):
+        """Saves the configuration; autostart and set_loglevel are set for all devices, None: as they are."""
         config = self.get_config()
         data_save = config.model_dump()
         logger.info(f"Data save:{data_save}")
@@ -716,10 +717,11 @@ class Redvypr(QtCore.QObject):
         if set_loglevel:
             data_save['loglevel'] = set_loglevel
 
-            for d in data_save['devices']:
+        for d in data_save['devices']:
+            if autostart is not None:
                 d['base_config']['autostart'] = autostart
-                if set_loglevel:
-                    d['base_config']['loglevel'] = set_loglevel
+            if set_loglevel:
+                d['base_config']['loglevel'] = set_loglevel
 
         if add_metadata:
             # The stored entries with their history and constraints (get_metadata()
