@@ -84,7 +84,6 @@ def start(device_info, config = None, dataqueue = None, datainqueue = None, stat
         logger.debug('Creating metadata packet for sensor {}'.format(sensor.name))
         metadata_datapacket = sensor.create_metadata_datapacket()
         #print('Metadata datapacket',metadata_datapacket)
-        sensor.add_all_calibrations(config.calibrations)
         if metadata_datapacket is not None:
             dataqueue.put(metadata_datapacket)
 
@@ -527,7 +526,7 @@ class initDeviceWidget(redvypr.widgets.standard_device_widgets.redvypr_deviceIni
         self.add_sensor_widget_layout = QtWidgets.QGridLayout(self.add_sensor_widget)
         # Add table for available sensors
         self.sensortable_choose = QtWidgets.QTableWidget()
-        nsensors = len(predefined_sensors) + 2
+        nsensors = len(predefined_sensors) + 1
         self.sensortable_choose.setRowCount(nsensors)
         self.sensortable_choose.setColumnCount(3)
         self.sensortable_choose.setHorizontalHeaderLabels(['Name','Description'])
@@ -542,12 +541,6 @@ class initDeviceWidget(redvypr.widgets.standard_device_widgets.redvypr_deviceIni
             self.sensortable_choose.setItem(irow,0,item)
             self.sensortable_choose.setItem(irow, 1, item_desc)
             self.sensortable_choose.setItem(irow, 2, item_example)
-
-        item = QtWidgets.QTableWidgetItem('Sensor')
-        item.__sensor__ = Sensor()
-        item_desc = QtWidgets.QTableWidgetItem('Blank Sensor')
-        self.sensortable_choose.setItem(nsensors - 2, 0, item)
-        self.sensortable_choose.setItem(nsensors - 2, 1, item_desc)
 
         item = QtWidgets.QTableWidgetItem('BinarySensor')
         item.__sensor__ = BinarySensor()
@@ -569,7 +562,7 @@ class initDeviceWidget(redvypr.widgets.standard_device_widgets.redvypr_deviceIni
         button = self.sender()
         item = self.sensortable_choose.item(self.sensortable_choose.currentRow(),0)
         if item is None:
-            sensor = Sensor()
+            sensor = BinarySensor()
         else:
             sensor = item.__sensor__
         if True:
@@ -700,7 +693,7 @@ class SensorWidget(QtWidgets.QWidget):
         super().__init__(*args, **kwargs)
         self.layout = QtWidgets.QHBoxLayout(self)
         #self.label = QtWidgets.QLabel(self.sensor.name)
-        self.sensor_address = RedvyprAddress('/d:{}'.format(sensor.name))
+        self.sensor_address = RedvyprAddress(device=sensor.name)
         # Table showing the different packetids, which are used to distinguis different sensors
         self.packetidtable = QtWidgets.QTableWidget()
         self.packetidtable.setRowCount(0)
@@ -832,7 +825,7 @@ class SensorWidget(QtWidgets.QWidget):
             if len(self.datakey_plot_data[packetid]) > self.bufferlen:
                 self.datakey_plot_data[packetid].pop(0)
             # Check if the packetid has been seen before
-            if packetid not in self.packetids and len(packetid) > 0 and (rdata.address.packetidexpand == False):
+            if packetid not in self.packetids and len(packetid) > 0:
                 self.packetids.append(packetid)
                 self.packetidtable.clear()
                 self.packetidtable.setRowCount(len(self.packetids))
@@ -872,7 +865,7 @@ class SensorWidget(QtWidgets.QWidget):
                     except:
                         raddr_tmp = RedvyprAddress(data,datakey=k)
                         logger.debug(funcname + 'Trying to get metadata for address {}'.format(raddr_tmp))
-                        metadata = redvypr.get_metadata(raddr_tmp)
+                        metadata = self.device.get_metadata(raddr_tmp)
                         #print(funcname + ' Got Metadata ...', metadata)
                         try:
                             self.datakey_units[k] = metadata['unit']

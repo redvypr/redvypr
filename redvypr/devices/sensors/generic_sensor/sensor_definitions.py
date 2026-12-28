@@ -34,173 +34,32 @@ def array(byte_string):
 
 class Sensor(pydantic.BaseModel):
     """
-    The sensor class processes redvypr datapackets and converts the data with calibrations into more meaningful units.
-    the :py:method:`datapacket_process` method checks first if the packets fits with self.datastream, after this check the packet is checked
-    for each datakey of self.calibration, which is a dictionary with the keys being redvypr address strings.
-    For each key (address string) it is checked if it is within the datapacket.
+    Base class of the sensors. A sensor takes the redvypr datapackets that fit with its datastream
+    and converts them, see :class:`BinarySensor`.
+
+    Calibrations are not applied by the sensor, but by the calibration assignments of the device.
     """
     name: str = pydantic.Field(default='sensor')
     description: str = pydantic.Field(default='Sensor')
     example_data: typing.Union[None,bytes, str] = pydantic.Field(default=None)
     sensortype: typing.Literal['sensor'] = pydantic.Field(default='sensor')
     datastream: RedvyprAddress = pydantic.Field(default=RedvyprAddress('@'))
-    autofindcalibration: bool = pydantic.Field(default=True, description='Tries to find automatically calibrations for the sensor')
-    calibrations: typing.Dict[str, typing.Annotated[typing.Union[CalibrationLinearFactor, CalibrationPoly], pydantic.Field(
-        discriminator='calibration_type')]] = pydantic.Field(default={})
 
-    def add_calibration_for_datapacket(self, packetaddress=RedvyprAddress('@'), addrformat='i',calibration=None):
+    @pydantic.model_validator(mode='before')
+    @classmethod
+    def _warn_removed_calibrations(cls, data):
+        """Configurations saved by older versions may contain calibrations of the sensor."""
+        if isinstance(data, dict) and data.get('calibrations'):
+            logger.warning('Sensor "{}": calibrations within a sensor are not supported any more and are '
+                           'ignored, use the calibration assignments of the device.'.format(data.get('name')))
+        return data
+
+    def datapacket_process(self, data):
+        """Converts a datapacket, the base class has nothing to convert.
+
+        :return: List of new datapackets or None
         """
-        Adds a calibration to the packetaddress. During process data it is checked if the provided datapacket fits with the packetaddress of the calibration and if so all calibrations found are applied.
-        :param packetaddress:
-        :param calibration:
-        :return:
-        """
-        if calibration is not None:
-            key = packetaddress.get_str(addrformat)
-            try:
-                self.calibrations[key]
-            except:
-                self.calibrations[key] = []
-
-            self.calibrations[key].append(calibration)
-
-    def add_all_calibrations(self, calibrations):
-        """
-        Adding a list of all calibrations to sensor. The calibrations are used for the automatic search for the correct calibrations for the processed sensor data
-        :param calibrations:
-        :return:
-        """
-        self.__all_calibrations = calibrations
-
-
-    def find_calibration_for_datapacket(self, rdata: RedvyprDatadict):
-        """
-        Tries to find the right calibration for the datapacket
-        :param rdata:
-        :return:
-        """
-        funcname = __name__ + '.find_calibration_for_datapacket():'
-        logger.debug(funcname)
-        # TODO: Find a smart way to check if an autocalibration has been already done
-        try:
-            self.__datapackets_checked_for_calibrations
-        except:
-            self.__datapackets_checked_for_calibrations = []
-
-        self.__datapackets_checked_for_calibrations.append(rdata.address)
-        for calibration in self.__all_calibrations:
-            logger.debug(funcname + 'Checking calibration {}'.format(calibration))
-            sn = calibration.sn
-            sensor_model = calibration.sensor_model
-            caldate = calibration.date
-            parameter_calibrated = calibration.channel
-            # 1: Check if calibration.parameter is existing in the datapacket
-            # 2: Compare serial number with packetid (not done yet)
-            # 3: save date (not done yet)
-            try:
-                #print('parameter calibrated', parameter_calibrated)
-                caldata_raw = rdata[parameter_calibrated]
-                #print('Got caldata raw', caldata_raw)
-                flag_parameter = True
-            except:
-                logger.debug(funcname + 'Could not get data', exc_info=True)
-                flag_parameter = False
-
-            if flag_parameter:
-                logger.debug(funcname+ 'Adding calibration')
-                calibration_apply = calibration.model_copy()
-                calibration_apply.channel_apply = calibration_apply.channel
-                #calibration_apply.datakey_result = 'test1'
-                self.add_calibration_for_datapacket(rdata.address,calibration=calibration_apply)
-
-
-    def datapacket_process(self, data, check_own_address=True):
-        """
-        Processes a redvypr datapacket. This is mainly applying calibrations
-        :param data:
-        :return:
-        """
-        funcname = __name__ + '.datapacket_process():'
-
-        if (check_own_address==False) or self.datastream.matches(data):
-        #if True: # self.datastream does not work for binary sensors
-            rdata = RedvyprDatadict(data)
-            rdata_addressstr = rdata.get_addressstr('/i')
-            # Check if autofindcalibration shall be done
-            if self.autofindcalibration:
-                #print('Autocalibration')
-                try:
-                    self.__datapackets_checked_for_calibrations
-                except:
-                    self.__datapackets_checked_for_calibrations = []
-
-                if rdata.address in self.__datapackets_checked_for_calibrations:
-                    #print('Datapacket was already checked, doing nothing')
-                    pass
-                else:
-                    found_calibration = False
-                    for datapacket_calkey in self.calibrations.keys():
-                        datapacket_calkey_address = RedvyprAddress(datapacket_calkey)
-                        if datapacket_calkey_address.matches(rdata):
-                            found_calibration = True
-                            break
-
-                    # Did not find a calibration, but it is wished to search for one
-                    if found_calibration == False:
-                        self.find_calibration_for_datapacket(rdata)
-                    else:
-                        pass
-                        #print('Found calibration already')
-
-            # Check if there is a calibration to be found for the datapacket
-            #print('Calibrations',self.calibrations)
-            if len(self.calibrations.keys()) == 0:
-                #print('Returning data')
-                return data
-            else:
-                for datapacket_calkey in self.calibrations.keys():
-                    datapacket_calkey_address = RedvyprAddress(datapacket_calkey)
-                    if datapacket_calkey_address.matches(rdata):
-                        calibrations_for_packet = self.calibrations[rdata_addressstr]
-                        #print('Calibrations for packet',calibrations_for_packet)
-                        # Loop over all calibrations for the datapacket
-                        for calibration in calibrations_for_packet:
-                            #print('Processing calibration', calibration)
-                            caldata_raw = rdata[calibration.address_apply]
-                            #print(caldata_raw)
-                            # And now the most important thing, applying the calibration
-                            caldata_cal = calibration.raw2data(caldata_raw)
-                            #print(caldata_raw,caldata_cal)
-                            # Copy the data to the original location or make a copy
-                            if calibration.datakey_result is None:
-                                #print('Applying to data')
-                                rdata[calibration.address_apply] = caldata_cal
-                            else: # If the base datakey shall be changed, copy the data first
-                                if calibration.address_apply.parsed_addrstr_expand['datakeyeval']:
-                                    datakey_orig = calibration.address_apply.parsed_addrstr_expand['datakeyentries'][0]
-                                    datakey_new = calibration.datakey_result.format(datakey=datakey_orig)
-                                    datakey_new_eval = calibration.address_apply.datakey.replace(datakey_orig,"{}".format(datakey_new))
-                                    address_result = RedvyprAddress(calibration.address_apply, datakey=datakey_new_eval)
-                                else:
-                                    datakey_orig = calibration.address_apply.datakey
-                                    # Create the new RedvyprAddress
-                                    datakey_new = calibration.datakey_result.format(datakey=datakey_orig)
-                                    address_result = RedvyprAddress(calibration.address_apply, datakey=datakey_new)
-
-                                # And finally copy the data into the new datakey
-                                try:
-                                    rdata[datakey_new]
-                                except:
-                                    data_orig = data[datakey_orig]
-                                    rdata[datakey_new] = copy.deepcopy(data_orig)
-
-                                #print('Data orig',data_orig)
-                                #print('Hallo',calibration.address_apply.parsed_addrstr_expand['datakeyentries'])
-                                rdata[address_result] = caldata_cal
-
-                        #print('data done', rdata)
-                        #print('yaml2', yaml.dump(dict(rdata)))
-                        return dict(rdata)
+        return None
 
 
 class BinarySensor(Sensor):
@@ -315,26 +174,10 @@ class BinarySensor(Sensor):
                 if 't' not in data_packet.keys():
                     data_packet['t'] = data['t']
 
-            # Check if calibrations exist, if yes, do the calibration procedure
-            if (len(self.calibrations.keys()) > 0) or self.autofindcalibration:
-                #print('Calibrations',self.calibrations)
-                #print('Autofindcalibration',self.autofindcalibration)
-                data_packets_calibrated = []
-                for data_packet in data_packets:
-                    #print('Found calibration for parameter')
-                    data_packet = super().datapacket_process(data_packet, check_own_address=False)
-                    data_packets_calibrated.append(data_packet)
+            if len(data_packets) > 0:
+                return data_packets
 
-                #print('Autocalibration',data_packets_calibrated)
-                if len(data_packets_calibrated)>0:
-                    return data_packets_calibrated
-                else:
-                    return None
-            else: # no calibration, just return the data packets
-                if len(data_packets) > 0:
-                    return data_packets
-                else:
-                    return None
+        return None
 
     def binary_process(self, binary_stream, datapacket_orig):
         """
@@ -513,7 +356,7 @@ NMEARMC = BinarySensor(name='NMEA0183_RMC', regex_split=nmea_rmc_split,
 tar_b2_test1 = b'$FC0FE7FFFE155D8C,TAR,B2,36533.125000,83117,3498.870,3499.174,3529.739,3490.359,3462.923,3467.226,3480.077,3443.092,3523.642,3525.567,3509.492,3561.330,3565.615,3486.693,3588.670,3539.169,3575.104,3523.946,3496.343,3480.160,3531.045,3501.624,3497.010,3557.235,3479.952,3458.297,3523.052,3487.223,3571.087,3525.740,3580.928,3534.818\n'
 #tar_b2_split = b'\$(?P<MAC>[A-F,0-9]+),TAR,B2,(?P<counter>[0-9.]+),(?P<np>[0.9]+),(?P<TAR>[0-9.]+,*)\n'
 tar_b2_split = b'\$(?P<mac>.+),TAR,B2,(?P<counter>[0-9.]+),(?P<np>[0-9]+),(?P<TAR>.*)\n'
-tar_b2_str_format = {'mac':'str','counter':'float','np':'int','tar':'array'}
+tar_b2_str_format = {'mac':'str','counter':'float','np':'int','TAR':'array'}
 tar_b2_datakey_metadata = {'mac':{'unit':'mac64','description':'mac of the sensor'},'np':{'unit':'counter'},'TAR':{'unit':'Ohm'}}
 tar_b2_packetid_format = 'TAR_B2_{mac}'
 tar_b2_description = 'Temperature array NMEA like text format'

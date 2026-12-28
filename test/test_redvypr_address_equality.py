@@ -209,7 +209,7 @@ def test_average_buffer():
 def test_binary_sensor_checks_its_datastream():
     from redvypr.devices.sensors.generic_sensor.sensor_definitions import BinarySensor
     sensor = BinarySensor(name='s', regex_split=rb'\$(?P<val>[0-9.]+)\n', str_format={'val': 'float'},
-                          autofindcalibration=False, datastream=A('data@d:cam'))
+                          datastream=A('data@d:cam'))
     packet = {'t': 1.0, 'data': b'$2.5\n', '_redvypr': {'device': 'cam'}}
     assert [p['val'] for p in sensor.datapacket_process(packet)] == [2.5]
     assert sensor.datapacket_process({**packet, '_redvypr': {'device': 'gps'}}) is None

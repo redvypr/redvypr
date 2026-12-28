@@ -134,7 +134,6 @@ class NMEAMacProcessor():
         # Fast NTC/FP07
         nmeamac_T_sensor = sensor_definitions.BinarySensor(name='nmeamac_T', regex_split=nmeamac_T,
                                                              str_format=nmeamac_T_str_format,
-                                                             autofindcalibration=False,
                                                              description=nmeamac_T_description,
                                                              datakey_metadata=nmeamac_T_datakey_metadata,
                                                              packetid_format=nmeamac_T_packetid_format,
@@ -142,7 +141,6 @@ class NMEAMacProcessor():
 
         nmeamac_t_sensor = sensor_definitions.BinarySensor(name='nmeamac_t', regex_split=nmeamac_t,
                                                            str_format=nmeamac_t_str_format,
-                                                           autofindcalibration=False,
                                                            description=nmeamac_t_description,
                                                            datakey_metadata=nmeamac_t_datakey_metadata,
                                                            packetid_format=nmeamac_t_packetid_format,
@@ -150,7 +148,6 @@ class NMEAMacProcessor():
 
         nmeamac_R_sensor = sensor_definitions.BinarySensor(name='nmeamac_R', regex_split=nmeamac_R,
                                                            str_format=nmeamac_R_str_format,
-                                                           autofindcalibration=False,
                                                            description=nmeamac_R_description,
                                                            datakey_metadata=nmeamac_R_datakey_metadata,
                                                            packetid_format=nmeamac_R_packetid_format,

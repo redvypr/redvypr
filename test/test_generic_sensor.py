@@ -1,42 +1,57 @@
-import redvypr.devices.sensors.generic_sensor.sensor_definitions as sensor_definitions
-import redvypr
+"""The sensors that come with generic_sensor and the display of their data."""
+import os
 import time
-from redvypr.devices.sensors.calibration.calibration_models import CalibrationHeatFlow, CalibrationNTC, CalibrationLinearFactor, CalibrationPoly
 
-hostinfo = redvypr.create_hostinfo(hostname='generic_sensor_test')
-datapacket = redvypr.data_packets.create_redvypr_dict(device='rawdata', hostinfo=hostinfo)
-datapacket['data'] = sensor_definitions.tar_b2_test1
-datapacket['t'] = time.time()
-print('Datapacket',datapacket)
-metadata = sensor_definitions.tar_b2.create_metadata_datapacket()
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-print('Metadata',metadata)
-print('Test 1')
-#sensor_definitions.tar_b2.binary_process(sensor_definitions.tar_b2_test1)
-data_packet_processed = sensor_definitions.tar_b2.datapacket_process(datapacket)
-print('Data packet processed',data_packet_processed)
-# Create a tar sensor and add a calibration
-tar_sensor = sensor_definitions.BinarySensor(**sensor_definitions.tar_b2.model_dump())
-tar_sensor = sensor_definitions.tar_b2.model_copy()
-data_packet_processed = tar_sensor.datapacket_process(datapacket)
-print('Data packet processed (without calibration)',data_packet_processed)
+import pytest
+from PyQt6 import QtWidgets
 
-# Get the expanded datastreams
-rdata = redvypr.data_packets.RedvyprDatadict(data_packet_processed[0])
-datakeys = rdata.datakeys(expand=True)
-print('Datakeys',datakeys)
-caladdr = redvypr.redvypr_address.RedvyprAddress(datakey=datakeys['TAR'][0][0])
-caladdr2 = redvypr.redvypr_address.RedvyprAddress(datakey=datakeys['TAR'][1][0])
-print('Calibration address',caladdr)
-# Adding a calibration to the sensor
-cal_const = CalibrationLinearFactor(coeff=2.0, channel=caladdr, address_apply=caladdr, datakey_result='foo')
-cal_const2 = CalibrationLinearFactor(coeff=3.0, channel=caladdr2, address_apply=caladdr2)
-print('Calibration',cal_const)
-tar_sensor.add_calibration_for_datapacket(calibration=cal_const)
-tar_sensor.add_calibration_for_datapacket(calibration=cal_const2)
-#tar_sensor.calibrations[caladdr.address_str] = cal_const
-#tar_sensor.calibrations[caladdr2.address_str] = cal_const2
-print('Tar sensor',tar_sensor)
+import redvypr
+from redvypr.devices.sensors.generic_sensor import generic_sensor, sensor_definitions
+from redvypr.redvypr import Redvypr
+from redvypr.redvypr_datadict import create_redvypr_dict
 
-data_packet_processed_with_calibration = tar_sensor.datapacket_process(datapacket)
-print('Data packet processed (with calibration)',data_packet_processed_with_calibration)
+
+def raw_packet(data):
+    packet = create_redvypr_dict(device='rawdata', hostinfo=redvypr.create_hostinfo(hostname='test'))
+    packet['data'] = data
+    packet['t'] = time.time()
+    return packet
+
+
+def test_tar_sensor():
+    sensor = sensor_definitions.tar_b2.model_copy()
+    packet = sensor.datapacket_process(raw_packet(sensor_definitions.tar_b2_test1))[0]
+    assert packet['mac'] == 'FC0FE7FFFE155D8C' and packet['np'] == 83117
+    assert len(packet['TAR']) == 32 and packet['TAR'][0] == 3498.870
+
+
+@pytest.fixture(scope='module')
+def app():
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+def test_sensor_widget(app):
+    instance = Redvypr(hostname='generic_sensor_test')
+    device = instance.add_device('redvypr.devices.sensors.generic_sensor.generic_sensor')
+    sensor = sensor_definitions.tar_b2.model_copy()
+    widget = generic_sensor.SensorWidget(sensor=sensor, redvypr_device=device)
+    widget.update_data(sensor.datapacket_process(raw_packet(sensor_definitions.tar_b2_test1))[0])
+    assert widget.packetids == ['TAR_B2_FC0FE7FFFE155D8C']
+    widget.packetid_changed(0, 0)
+    buttons = [widget.datatable.cellWidget(i, 3) for i in range(widget.datatable.rowCount())]
+    buttons = [b for b in buttons if b is not None]
+    assert buttons
+    buttons[0].click()
+    assert buttons[0].__xyplot__ is not None
+    buttons[0].__xyplot__.close()
+
+
+def test_old_configuration(caplog):
+    """Calibrations within a sensor, as saved by older versions, are ignored."""
+    old = sensor_definitions.tar_b2.model_dump()
+    old.update(autofindcalibration=True, calibrations={'@': {'calibration_type': 'linearfactor'}})
+    sensor = sensor_definitions.BinarySensor.model_validate(old)
+    assert 'calibration assignments' in caplog.text
+    assert sensor.datapacket_process(raw_packet(sensor_definitions.tar_b2_test1))[0]['np'] == 83117

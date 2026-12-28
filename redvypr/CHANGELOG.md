@@ -26,6 +26,10 @@ redvypr changelog
 - Without a gui devices stopped working once their statusqueue was full (e.g. sqlite_writer stopped
   writing), and a device as a process did not end.
 - file_reader: clear message if there is no file to read, missing files are skipped.
+- generic_sensor: the display of a sensor raised errors, the TAR sensor lost its temperature data.
+- Removed: calibrations within a sensor of generic_sensor (`calibrations`, `autofindcalibration` and
+  "Blank Sensor"), they did not work any more. Use the calibration assignments of the device.
+- `device.get_metadata()` raised an error.
 
 ## [0.9.24] - 2026-12-28
 

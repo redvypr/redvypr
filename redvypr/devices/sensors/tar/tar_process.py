@@ -469,7 +469,6 @@ class TarProcessor():
         tarv2nmea_dn = sensor_definitions.BinarySensor(name='tarv2nmea_dn',
                                                       regex_split=tarv2nmea_dn_split,
                                                       str_format=tarv2nmea_dn_str_format,
-                                                      autofindcalibration=False,
                                                       description=tarv2nmea_dn_description,
                                                       datakey_metadata=tarv2nmea_dn_datakey_metadata,
                                                       packetid_format=tarv2nmea_dn_packetid_format,
@@ -478,7 +477,6 @@ class TarProcessor():
                                                           'data'))
         tarv2nmea_T = sensor_definitions.BinarySensor(name='tarv2nmea_T', regex_split=tarv2nmea_T_split,
                                                              str_format=tarv2nmea_T_str_format,
-                                                             autofindcalibration=False,
                                                              description=tarv2nmea_T_description,
                                                              datakey_metadata=tarv2nmea_T_datakey_metadata,
                                                              packetid_format=tarv2nmea_T_packetid_format,
@@ -487,7 +485,6 @@ class TarProcessor():
 
         tarv2nmea_R = sensor_definitions.BinarySensor(name='tarv2nmea_R', regex_split=tarv2nmea_R_split,
                                                       str_format=tarv2nmea_R_str_format,
-                                                      autofindcalibration=False,
                                                       description=tarv2nmea_R_description,
                                                       datakey_metadata=tarv2nmea_R_datakey_metadata,
                                                       packetid_format=tarv2nmea_R_packetid_format,
@@ -497,7 +494,6 @@ class TarProcessor():
         tarv2nmea_IMU = sensor_definitions.BinarySensor(name='tarv2nmea_IMU',
                                                              regex_split=tarv2nmea_IMU_split,
                                                              str_format=tarv2nmea_IMU_str_format,
-                                                             autofindcalibration=False,
                                                              description=tarv2nmea_IMU_description,
                                                              datakey_metadata=tarv2nmea_IMU_datakey_metadata,
                                                              packetid_format=tarv2nmea_IMU_packetid_format,

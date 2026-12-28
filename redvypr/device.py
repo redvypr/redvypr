@@ -1452,7 +1452,7 @@ class RedvyprDevice(QtCore.QObject):
 
         funcname = __name__ + '.get_metadata({},{}):'.format(str(address),str(mode))
         self.logger.debug(funcname)
-        metadata = redvypr.get_metadata(address, mode=mode)
+        metadata = self.redvypr.get_metadata(address, mode=mode)
 
         return metadata
 
