@@ -34,7 +34,7 @@ redvypr_devicemodule = True
 class DeviceBaseConfig(pydantic.BaseModel):
     publishes: bool = True
     subscribes: bool = True
-    description: str = 'Allows to send data manually'
+    description: str = 'Several plots and tables in one tab'
     gui_icon: str = 'ph.chart-line-fill'
 
 

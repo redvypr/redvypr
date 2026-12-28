@@ -10,11 +10,13 @@ processes, redistributes and saves their data.
 
    redvypr
    installation
+   quickstart
 
 .. toctree::
    :maxdepth: 2
    :caption: User guide
 
+   devices
    data_packets
    addresses
    metadata
@@ -23,6 +25,7 @@ processes, redistributes and saves their data.
    :maxdepth: 2
    :caption: Developer guide
 
+   writing_a_device
    config
 
 .. toctree::

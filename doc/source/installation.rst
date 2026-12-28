@@ -35,6 +35,7 @@ Command line interface
    -v, --verbose           more output
 
 Options of a device follow its name, separated by commas: ``s`` starts it automatically, ``name:``
-sets the name. This starts a test device with the name ``test1``::
+sets the name, ``subscribe:`` subscribes an address (in quotes ``'...'`` if it has a comma), other names are
+settings of the device. This starts a test device with the name ``test1``::
 
    redvypr -hn someredvypr -a test_device,s,name:test1

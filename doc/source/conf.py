@@ -14,6 +14,7 @@ import os
 import sys
 # Before the import: the redvypr of this repository, not an installed version
 sys.path.insert(0, os.path.abspath("../.."))
+sys.path.insert(0, os.path.abspath("_ext"))
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import redvypr
 print('PATH',sys.path)
@@ -43,7 +44,8 @@ extensions = ['sphinx.ext.napoleon',
               'sphinx.ext.autosummary',
               'sphinx.ext.viewcode',
               'sphinx.ext.autodoc',
-              'myst_parser']  # the changelog is Markdown
+              'myst_parser',  # the changelog is Markdown
+              'redvypr_devices']  # doc/source/_ext: table of the devices
               #'sphinxcontrib.autodoc_pydantic',]
 
 

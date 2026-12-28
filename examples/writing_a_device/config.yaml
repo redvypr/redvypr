@@ -1,0 +1,20 @@
+# redvypr -c config.yaml      (start in this folder)
+devicepaths:
+  - .
+devices:
+  - config_type: device
+    devicemodulename: thermometer
+    base_config:
+      autostart: true
+    custom_config:
+      interval: 0.5
+      offset: -1.5
+  - config_type: device
+    devicemodulename: mean_value
+    base_config:
+      autostart: true
+    custom_config:
+      datastream: temp @ d:thermometer
+      num: 10
+    subscriptions:
+      - '@d:thermometer'

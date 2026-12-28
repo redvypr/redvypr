@@ -1,9 +1,8 @@
 Configuration of devices
 ========================
 
-A device is a Python module with the variable ``redvypr_devicemodule = True`` and a function
-``start()``, see the devices in the folder ``examples`` of the repository. This page describes how
-the configuration of a device is defined.
+This page shows how more complex configurations of a device are defined. How a device is written
+is described in :doc:`writing_a_device`.
 
 Redvypr device configuration is realized using pydantic objects based on pydantic.BaseModel::
 
