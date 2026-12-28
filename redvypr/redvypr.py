@@ -1656,6 +1656,22 @@ class Redvypr(QtCore.QObject):
                 self._library_unsaved.add(addr)
         return sorted(self._library_unsaved) if self.metadata_libraries else []
 
+    def library_state(self, storage: dict | None = None) -> dict:
+        """
+        {library path: (number of addresses saved into it, of these unsaved, including the
+        ones removed from it)}.
+        """
+        storage = self._copy_metadata() if storage is None else storage
+        libraries = list(self.metadata_libraries)
+        unsaved = set(self.library_unsaved())
+        assigned = redvypr_metadata_sources.assign_library_entries(storage, libraries)
+        out = {}
+        for path in libraries:
+            addresses = set(assigned.get(path, []))
+            removed = {a for a in unsaved if a not in storage and self._library_saved.get(a, (None,))[0] == path}
+            out[path] = (len(addresses), len(unsaved & (addresses | removed)))
+        return out
+
     def _add_library_storage(self, path: str, storage: dict, progress=None) -> int:
         # the state of the file, taken from the file itself (not from the merged metadata)
         self._remember_library(path, storage)
@@ -1822,13 +1838,22 @@ class Redvypr(QtCore.QObject):
             out[root] = (backend, backend.status(paths))
         return out
 
-    def item_git_commit(self, message: str, prefer=None) -> dict:
+    def _save_before_git(self, progress=None):
+        """Saves the libraries; a Cancel of the progress dialog does not stop the writing."""
+        def show(*args):
+            try:
+                progress(*args)
+            except redvypr_metadata_sources.LoadCancelled:
+                pass
+        self.save_metadata_libraries(progress=None if progress is None else show)
+
+    def item_git_commit(self, message: str, prefer=None, progress=None) -> dict:
         """
         Saves the item libraries and commits the changes of the item files in every git
         repository they are in. Returns {repository root: commit id or None (nothing to commit)}.
         """
         import redvypr.item_git as ritem_git
-        self.save_metadata_libraries()
+        self._save_before_git(progress)
         out = {}
         for root, (backend, paths) in ritem_git.group_by_repo(self.item_git_paths(), prefer=prefer).items():
             out[root] = backend.commit(paths, message)
@@ -1891,7 +1916,7 @@ class Redvypr(QtCore.QObject):
         again if it changed. Returns {repository root: SyncResult or the GitError}.
         """
         import redvypr.item_git as ritem_git
-        self.save_metadata_libraries()
+        self._save_before_git(progress)
         out = {}
         for root, (backend, _paths) in ritem_git.group_by_repo(self.item_git_paths(), prefer=prefer).items():
             if fetched is not None and isinstance(fetched.get(root), Exception):
@@ -1935,7 +1960,7 @@ class Redvypr(QtCore.QObject):
         files) and loads its libraries again if it changed. Returns the SyncResult.
         """
         import redvypr.item_git as ritem_git
-        self.save_metadata_libraries()
+        self._save_before_git(progress)
         backend = ritem_git.backend_for(root, prefer=prefer)
         if backend is None:
             raise ritem_git.GitError(f'{root} is not a git repository')
@@ -1978,13 +2003,17 @@ class Redvypr(QtCore.QObject):
         return {kind: os.path.join(folder, name)
                 for kind, name in redvypr_metadata_sources.DEFAULT_LIBRARY_FILES.items()}
 
-    def save_metadata_libraries(self) -> dict:
+    def save_metadata_libraries(self, progress=None) -> dict:
         """
         Saves every loaded library file (save_metadata_library()); new entries of a kind no library
         holds yet go into its default file (library_default_files(), e.g. calibrations.yaml next
         to the first library; an existing file is loaded first, so its contents stay).
+        progress: callable(text, done, total). The numbers of files written and removed per
+        library are in self.last_save ({path: {'written': n, 'removed': n}}).
         Returns {path: number of addresses}.
         """
+        if progress is not None:
+            progress('Collecting the entries', 0, 0)
         defaults = self.library_default_files()
         storage = self._copy_metadata()
         assigned = redvypr_metadata_sources.assign_library_entries(storage, self.metadata_libraries, defaults)
@@ -1997,9 +2026,12 @@ class Redvypr(QtCore.QObject):
         storage = self._copy_metadata()
         assigned = redvypr_metadata_sources.assign_library_entries(storage, self.metadata_libraries, defaults)
         saved = {}
+        self.last_save = {}
         for path in list(self.metadata_libraries):
+            self.last_save[path] = {}
             saved[path] = redvypr_metadata_sources.save_metadata_library(path, storage,
-                                                                     addresses=set(assigned.get(path, [])))
+                                                                     addresses=set(assigned.get(path, [])),
+                                                                     progress=progress, stats=self.last_save[path])
             self._forget_library(path)
             self._remember_library(path, storage, addresses=set(assigned.get(path, [])))
         return saved

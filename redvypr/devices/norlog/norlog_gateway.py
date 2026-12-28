@@ -1352,8 +1352,13 @@ class _Gateway:
                 result['message'] = f"{sensor}: measured"
             elif op == 'cal_set':
                 ot_cli.cal_set(cli, f"{sensor}.{channel}", text, address, timeout=timeout)
-                st = ot_cli.adc_get(cli, sensor, address, timeout=timeout)
                 result['message'] = f"{sensor}.{channel}: calibration {'stored' if text else 'deleted'}"
+                try:
+                    # the last run is from before: measure once, so that the calibrated value is shown at once
+                    st = ot_cli.adc_measure(cli, sensor, address, timeout=timeout)
+                    result['message'] += ', measured once'
+                except (ot_cli.OtError, TimeoutError, ValueError):
+                    st = ot_cli.adc_get(cli, sensor, address, timeout=timeout)
             else:
                 st = ot_cli.adc_get(cli, sensor, address, timeout=timeout)
             if op in ('get', 'cal_set'):
@@ -2136,6 +2141,7 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
         self.devices_table.setRootIsDecorated(True)
         self.devices_table.setUniformRowHeights(True)
         self.devices_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.devices_table.itemChanged.connect(self.device_item_changed)
         self.devices_table.itemCollapsed.connect(lambda item: self.collapsed.add(self._item_key(item)))
         self.devices_table.itemExpanded.connect(lambda item: self.collapsed.discard(self._item_key(item)))
         header = self.devices_table.header()
@@ -2264,6 +2270,16 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
     def serial_dialogs(self):
         """Open settings dialogs of devices connected via serial (the flash target)."""
         return [dlg for dlg in self.settings_dialogs.values() if dlg.is_serial()]
+
+    def device_item_changed(self, item, column):
+        """Checkbox of a serial port in the device list: connect or disconnect the port."""
+        if column != 0 or not (item.flags() & QtCore.Qt.ItemFlag.ItemIsUserCheckable):
+            return
+        device = self._item_device(item)
+        if device.get('connection') != device_list.CONNECTION_SERIAL or not device.get('port'):
+            return
+        self.port_connect(device['port'], item.checkState(0) == QtCore.Qt.CheckState.Checked)
+        QtCore.QTimer.singleShot(0, lambda: self.show_devices(self.current_devices))     # shows what happened
 
     def devices_context_menu(self, point):
         """Right click in the device list: serial port (connect, role), copy the GNSS position or the cell."""
@@ -2470,6 +2486,12 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
             }
             parent = items.get(d.get('parent')) if d.get('parent') else None
             item = QtWidgets.QTreeWidgetItem(parent if parent is not None else tree)
+            if serial_entry and d.get('port'):
+                # Checkbox at the left: connect the port (stored, opened whenever it is found)
+                pc = self.port_config(d['port'])
+                on = pc.connect if pc is not None else d.get('port_state') == device_list.PORT_OPEN
+                item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(0, QtCore.Qt.CheckState.Checked if on else QtCore.Qt.CheckState.Unchecked)
             item.setData(0, QtCore.Qt.ItemDataRole.UserRole, index)
             item.setData(0, QtCore.Qt.ItemDataRole.UserRole + 1, d.get('key', ''))
             items[d.get('key')] = item
@@ -2514,7 +2536,12 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
                     item.setToolTip(col, f"Last read failed: {d['info_error']}")
             if d.get('port_state') == device_list.PORT_ERROR:
                 item.setBackground(cols.index('Port'), QtGui.QColor(self.QUALITY_COLORS[device_list.QUALITY_POOR]))
-            tree.setItemWidget(item, cols.index(''), self._row_buttons(d))
+            buttons = self._row_buttons(d)
+            tree.setItemWidget(item, cols.index(''), buttons)
+            # Fixed row height: with uniform row heights Qt takes the height of the first row, which differs
+            # with and without the widget (and changes with every rebuild of the tree)
+            row_h = max(buttons.sizeHint().height(), tree.fontMetrics().height() + 8)
+            item.setSizeHint(cols.index(''), QtCore.QSize(-1, row_h))
         for key, item in items.items():
             if item.childCount():
                 item.setExpanded(key not in self.collapsed)
@@ -3481,16 +3508,67 @@ class LiveSubscriptionsDialog(QtWidgets.QDialog):
                 + (f"; other sinks: {', '.join(k.get('addr', '') for k in others)}" if others else ''))
 
 
+FILTER_TOOLTIP = ('Text filter, not case sensitive: words separated by blank or AND must all be found, '
+                  'OR separates alternatives (AND binds stronger), -word excludes rows with the word. '
+                  'Example: 003 AND hf0 OR ntc1 -batt')
+
+
+def parse_filter(text):
+    """
+    Text filter -> list of alternatives (OR); each is a list of (negated, word) that must all hold.
+    'AND' and 'OR' (upper case) are operators, a word with a leading '-' is excluded, the rest is
+    lower case text that has to be contained in the row.
+    """
+    groups, cur = [], []
+    for w in text.split():
+        if w == 'OR':
+            groups.append(cur)
+            cur = []
+        elif w == 'AND':
+            continue
+        elif w.startswith('-') and len(w) > 1:
+            cur.append((True, w[1:].lower()))
+        else:
+            cur.append((False, w.lower()))
+    groups.append(cur)
+    return [g for g in groups if g]
+
+
+def filter_matches(groups, text):
+    """True if text passes the filter of parse_filter(); no filter (no groups) passes everything."""
+    if not groups:
+        return True
+    text = text.lower()
+    return any(all((w in text) != neg for neg, w in g) for g in groups)
+
+
+class _SortItem(QtWidgets.QTableWidgetItem):
+    """Table cell that sorts numbers as numbers (and before text)."""
+
+    def _key(self):
+        text = self.text().strip()
+        try:
+            return 0, float(text), ''
+        except ValueError:
+            return 1, 0.0, text.lower()
+
+    def __lt__(self, other):
+        if isinstance(other, _SortItem):
+            return self._key() < other._key()
+        return super().__lt__(other)
+
+
 class LiveDataTab(QtWidgets.QWidget):
     """
     Tab "Live data": live data received from the Thread network ('#NLD'), last packet per
-    device and packet type with the lost packets (gaps in packet_num_type), and a log of the
-    incoming packets. "Subscriptions" sets what the devices send. "One row per value" splits
-    the packets into their values; right click: plot the selected rows (new XY-Plot device or
-    add to one made here before).
+    device and packet type with the lost packets (gaps in packet_num_type). The log of the incoming
+    packets is in its own window ("Log ..."). "Subscriptions" sets what the devices send.
+    "One row per value" splits the packets into their values (columns Key, Value and Unit); the filter
+    (words, all must be found in the row) hides the other rows and log lines; click on a header sorts.
+    Right click: plot the selected rows (new XY-Plot device or add to one made here before).
     """
     COLUMNS = ['Device', 'HW ID', 'Type', 'CBOR type', 'Measured', 'Received', 'Packet # (type)', 'Lost', 'Count',
-               'Redvypr address', 'Values']
+               'Redvypr address', 'Key', 'Value', 'Unit']
     SKIP = {'packet_type', 'mac', 'packet_num', 'packet_num_type', 'uptime_ms', 'boot', 'source', 't',
             'rtc_time', 'rtc_time_iso', 'gps_time_iso', 'raw_data', 'offset_ms', 't_source'}
     TAG_OF_TYPE = {name: tag for tag, name in norlog_cbor.PACKET_TAGS.items()}
@@ -3505,9 +3583,12 @@ class LiveDataTab(QtWidgets.QWidget):
         self.subs_button.setToolTip('What each device sends live (norlog pub, firmware >= 0.4.32); the gateway '
                                     'is the sink')
         self.subs_button.clicked.connect(widget.open_live_subscriptions)
+        self.log_button = QtWidgets.QPushButton('Log ...')
+        self.log_button.setToolTip('Open the log of the incoming packets in its own window')
+        self.log_button.clicked.connect(self.show_log)
         self.split = QtWidgets.QCheckBox('One row per value')
         self.split.setToolTip('Split the packets into their values: one row per device, packet type and value, '
-                              'with the redvypr address of the value')
+                              'with the redvypr address, the value and its unit')
         self.split.setChecked(bool(getattr(widget.cfg, 'live_split', False)))
         self.split.toggled.connect(self.split_changed)
         self.pause = QtWidgets.QCheckBox('Pause log')
@@ -3515,15 +3596,21 @@ class LiveDataTab(QtWidgets.QWidget):
         clear.clicked.connect(self.clear)
         row.addWidget(self.summary, 1)
         row.addWidget(self.subs_button)
+        row.addWidget(self.log_button)
         row.addWidget(self.split)
         row.addWidget(self.pause)
         row.addWidget(clear)
         lay.addLayout(row)
+        self.filter = QtWidgets.QLineEdit()
+        self.filter.setPlaceholderText('filter: e.g. norlog_001 AND hf0 OR ntc1 -batt')
+        self.filter.setClearButtonEnabled(True)
+        self.filter.setToolTip('Hides the other rows of the table and the other lines of the log. ' + FILTER_TOOLTIP)
+        self.filter.textChanged.connect(self.apply_filter)
+        lay.addWidget(self.filter)
         self.save_label = QtWidgets.QLabel('')
         self.save_label.setWordWrap(True)
         self.save_label.setVisible(False)
         lay.addWidget(self.save_label)
-        split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         self.table = QtWidgets.QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.horizontalHeader().setStretchLastSection(True)
@@ -3532,26 +3619,57 @@ class LiveDataTab(QtWidgets.QWidget):
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.context_menu)
-        self.table.setToolTip('Right click: plot the selected rows, copy the redvypr address')
+        self.table.setToolTip('Click on a header: sort. Right click: plot the selected rows, copy the redvypr address')
+        self.table.setSortingEnabled(True)
+        lay.addWidget(self.table, 1)
+        # The log has its own window
+        self.log_window = QtWidgets.QDialog(self)
+        self.log_window.setWindowTitle('norlog live data: log')
+        self.log_window.setModal(False)
+        self.log_window.resize(1000, 500)
+        wlay = QtWidgets.QVBoxLayout(self.log_window)
         self.log = QtWidgets.QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(1000)
         self.log.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont))
-        split.addWidget(self.table)
-        split.addWidget(self.log)
-        split.setSizes([350, 250])
-        lay.addWidget(split, 1)
+        wlay.addWidget(self.log)
+        wrow = QtWidgets.QHBoxLayout()
+        wpause = QtWidgets.QCheckBox('Pause log')
+        wpause.toggled.connect(self.pause.setChecked)
+        self.pause.toggled.connect(wpause.setChecked)
+        wclear = QtWidgets.QPushButton('Clear')
+        wclear.clicked.connect(self.log.clear)
+        wrow.addWidget(wpause)
+        wrow.addStretch(1)
+        wrow.addWidget(wclear)
+        wlay.addLayout(wrow)
         self.clear()
+        self.update_columns()
+
+    def show_log(self):
+        self.log_window.show()
+        self.log_window.raise_()
+        self.log_window.activateWindow()
 
     def clear(self):
-        self.rows = {}              # (hwid, packet_type[, key]) -> row
-        self.row_keys = []          # row -> its key in rows
+        self.rows = {}              # (hwid, packet_type[, key]) -> first cell of its row (the row moves when sorted)
         self.last = {}              # (hwid, packet_type) -> last packet with its table texts
         self.gaps = {}              # (hwid, base type) -> {'boot', 'num', 'lost'}
         self.counts = {}            # (hwid, packet_type) -> packets
         self.total = 0
         self.table.setRowCount(0)
         self.log.clear()
+
+    def row_of(self, rkey):
+        """Current row of the key (sorting moves rows), None if there is none."""
+        item = self.rows.get(rkey)
+        return None if item is None else self.table.row(item)
+
+    def update_columns(self):
+        split = self.split.isChecked()
+        for name in ('Key', 'Unit'):
+            self.table.setColumnHidden(self.COLUMNS.index(name), not split)
+        self.table.horizontalHeaderItem(self.COLUMNS.index('Value')).setText('Value' if split else 'Values')
 
     def set_save_text(self, text):
         self.save_label.setText(text)
@@ -3590,6 +3708,28 @@ class LiveDataTab(QtWidgets.QWidget):
         addr = RedvyprAddress(datakey=key, deviceid=rv.get('deviceid') or None, packetid=rv.get('packetid') or None)
         return addr.to_address_string()
 
+    # --- filter ---
+
+    def _words(self):
+        return parse_filter(self.filter.text())
+
+    @staticmethod
+    def _matches(words, text):
+        return filter_matches(words, text)
+
+    def row_text(self, row):
+        # the text of the row and the redvypr addresses of all its values (also if one row shows a packet)
+        text = ' '.join(self.table.item(row, c).text() for c in range(len(self.COLUMNS))
+                        if self.table.item(row, c) is not None)
+        first = self.table.item(row, 0)
+        extra = first.data(QtCore.Qt.ItemDataRole.UserRole) if first is not None else None
+        return text + (' ' + extra if extra else '')
+
+    def apply_filter(self, *_args):
+        words = self._words()
+        for row in range(self.table.rowCount()):
+            self.table.setRowHidden(row, bool(words) and not self._matches(words, self.row_text(row)))
+
     def add_packet(self, data):
         hwid = str(data.get('mac', '?'))
         ptype = data.get('packet_type', '?')
@@ -3617,15 +3757,17 @@ class LiveDataTab(QtWidgets.QWidget):
         self.summary.setText(f'{self.total} packets from {len({k[0] for k in self.last})} device(s), '
                              f'{lost} lost (gaps in packet_num_type)')
         if not self.pause.isChecked():
-            self.log.appendPlainText(f'{received} {device or hwid} {ptype} #{num if num is not None else "-"} '
-                                     f'{values}')
+            line = f'{received} {device or hwid} {ptype} #{num if num is not None else "-"} {values}'
+            if self._matches(self._words(), line + f' {hwid}'):
+                self.log.appendPlainText(line)
 
     def _row(self, rkey):
-        row = self.rows.get(rkey)
-        if row is None:
-            row = self.rows[rkey] = self.table.rowCount()
-            self.row_keys.append(rkey)
-            self.table.insertRow(row)
+        """Row of the key, a new one at the end if there is none (the table must not sort meanwhile)."""
+        item = self.rows.get(rkey)
+        if item is not None:
+            return self.table.row(item)
+        row = self.table.rowCount()
+        self.table.insertRow(row)
         return row
 
     def show_packet(self, key):
@@ -3637,26 +3779,34 @@ class LiveDataTab(QtWidgets.QWidget):
         if self.split.isChecked():
             rows = []
             for k, v in self.value_items(data):
-                unit = norlog_cbor.UNITS.get(k, '')
-                rows.append((key + (k,), self.address(data, k), f"{k} = {self.fmt_value(v)}"
-                                                                 f"{' ' + unit if unit else ''}"))
+                rows.append((key + (k,), self.address(data, k), [k, self.fmt_value(v), norlog_cbor.UNITS.get(k, '')]))
         else:
-            rows = [(key, self.address(data), ', '.join(f'{k}={self.fmt_value(v)}'
-                                                        for k, v in self.value_items(data)))]
-        for rkey, addr, values in rows:
-            row = self._row(rkey)
-            for col, text in enumerate(common + [addr, values]):
-                item = self.table.item(row, col)
-                if item is None:
-                    self.table.setItem(row, col, QtWidgets.QTableWidgetItem(text))
-                elif item.text() != text:
-                    item.setText(text)
+            rows = [(key, self.address(data), ['', ', '.join(f'{k}={self.fmt_value(v)}'
+                                                             for k, v in self.value_items(data)), ''])]
+        words = self._words()
+        addresses = ' '.join(self.address(data, k) for k, _v in self.value_items(data))
+        self.table.setSortingEnabled(False)         # items change in place: no resorting in between
+        try:
+            for rkey, addr, rest in rows:
+                row = self._row(rkey)
+                for col, text in enumerate(common + [addr] + rest):
+                    item = self.table.item(row, col)
+                    if item is None:
+                        item = _SortItem(text)
+                        self.table.setItem(row, col, item)
+                    elif item.text() != text:
+                        item.setText(text)
+                self.rows[rkey] = self.table.item(row, 0)
+                self.rows[rkey].setData(QtCore.Qt.ItemDataRole.UserRole, '' if self.split.isChecked() else addresses)
+                self.table.setRowHidden(row, bool(words) and not self._matches(words, self.row_text(row)))
+        finally:
+            self.table.setSortingEnabled(True)          # sorts by the column of the header again
 
     def split_changed(self, checked):
         self.widget.cfg.live_split = bool(checked)
         self.rows = {}
-        self.row_keys = []
         self.table.setRowCount(0)
+        self.update_columns()
         for key in self.last:
             self.show_packet(key)
         self.table.resizeColumnsToContents()
@@ -3666,10 +3816,11 @@ class LiveDataTab(QtWidgets.QWidget):
     def selected_lines(self):
         """Plot lines (plot_line()) of the numeric values of the selected rows."""
         lines = []
+        by_row = {self.table.row(item): rkey for rkey, item in self.rows.items()}
         for row in sorted({i.row() for i in self.table.selectedIndexes()}):
-            if row >= len(self.row_keys):
+            rkey = by_row.get(row)
+            if rkey is None:
                 continue
-            rkey = self.row_keys[row]
             p = self.last.get(rkey[:2])
             if p is None:
                 continue
@@ -3683,6 +3834,7 @@ class LiveDataTab(QtWidgets.QWidget):
         return lines
 
     def say(self, text):
+        self.summary.setText(text)
         self.log.appendPlainText(text)
 
     def context_menu(self, point):
@@ -3993,6 +4145,12 @@ class DatafilesTab(QtWidgets.QWidget):
         split.addWidget(self.tree)
         split.addWidget(self.table)
         split.setSizes([450, 750])
+        self.filter = QtWidgets.QLineEdit()
+        self.filter.setPlaceholderText('filter the packets: e.g. 003 AND hf0 OR ntc1 -batt')
+        self.filter.setClearButtonEnabled(True)
+        self.filter.setToolTip('Hides the other rows of the table on the right. ' + FILTER_TOOLTIP)
+        self.filter.textChanged.connect(self.apply_filter)
+        lay.addWidget(self.filter)
         vsplit = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         vsplit.addWidget(split)
         self.log = QtWidgets.QPlainTextEdit()
@@ -4397,6 +4555,14 @@ class DatafilesTab(QtWidgets.QWidget):
                     item.setToolTip('not a number: cannot be plotted')
                 self.table.setItem(row, col, item)
         self.table.resizeColumnsToContents()
+        self.apply_filter()
+
+    def apply_filter(self, *_args):
+        groups = parse_filter(self.filter.text())
+        for row in range(self.table.rowCount()):
+            text = ' '.join(self.table.item(row, c).text() for c in range(len(self.COLUMNS))
+                            if self.table.item(row, c) is not None)
+            self.table.setRowHidden(row, not filter_matches(groups, text))
 
     def selected_rows(self):
         return [self.table_rows[r] for r in sorted({i.row() for i in self.table.selectedIndexes()})
@@ -4757,12 +4923,13 @@ class AdcCalibrationDialog(QtWidgets.QDialog):
     - Polynomial (firmware >= 0.4.16): y = c0 + c1*x + ... + c5*x^5, x = value of the step
     - NTC (firmware >= 0.4.17), like redvypr's CalibrationNTC: R = x * R_ref,
       T = 1 / (c0 + c1*ln(R) + ...) - Toff
-    The coefficients are entered directly, set from a sensitivity (linear sensors, e.g.
-    heat flux sensors), fitted to reference points or loaded from a redvypr calibration file.
+    The kind chosen in the dropdown decides which parameters are shown: Linear (factor and offset, e.g. heat
+    flux sensors, stored as polynomial of order 1), Polynomial (coefficients) or NTC. Calibrations come from the
+    metadata ("From metadata ...") or a redvypr calibration file.
     """
 
     SCALES = {'V': 1.0, 'mV': 1e-3, 'µV': 1e-6}
-    KIND_LABELS = {'poly': 'Polynomial', 'ntc': 'NTC (Steinhart-Hart / Hoge, as redvypr CalibrationNTC)'}
+    KIND_LABELS = {'linear': 'Linear (factor, offset)', 'poly': 'Polynomial', 'ntc': 'NTC (Steinhart-Hart / Hoge, as redvypr CalibrationNTC)'}
 
     def __init__(self, parent, name, x_unit, cal=None, x_value=None, preset=None, board_scale=None,
                  catalog=None, slot_info=None):
@@ -4839,64 +5006,38 @@ class AdcCalibrationDialog(QtWidgets.QDialog):
             form.addWidget(self.board_scale_btn, 4 + (poly_calibration.ORDER_MAX + 2) // 2, 0, 1, 4)
             self.ntc_widgets.append(self.board_scale_btn)
         self.coeffs = []
+        self.coeff_widgets = []
         for i in range(poly_calibration.ORDER_MAX + 1):
             edit = QtWidgets.QLineEdit()
             if cal and i < len(cal.coeffs):
                 edit.setText(f'{cal.coeffs[i]:.12g}')
             edit.textChanged.connect(self.update_preview)
             self.coeffs.append(edit)
-            form.addWidget(QtWidgets.QLabel(f'c{i}'), 4 + i // 2, 2 * (i % 2))
+            label = QtWidgets.QLabel(f'c{i}')
+            self.coeff_widgets += [label, edit]
+            form.addWidget(label, 4 + i // 2, 2 * (i % 2))
             form.addWidget(edit, 4 + i // 2, 2 * (i % 2) + 1)
-        lay.addLayout(form)
-
-        self.sens_box = QtWidgets.QGroupBox('Linear from the sensitivity of the sensor')
-        row = QtWidgets.QHBoxLayout(self.sens_box)
-        self.sens = QtWidgets.QLineEdit()
-        self.sens.setPlaceholderText('e.g. 62.5')
-        self.sens_scale = QtWidgets.QComboBox()
-        self.sens_scale.addItems(list(self.SCALES) if x_unit == 'V' else [xu])
+        # linear: y = offset + factor * x, the factor in unit of y per unit of x
+        self.factor = QtWidgets.QLineEdit()
+        self.factor.setPlaceholderText('e.g. 71.364')
+        self.factor_scale = QtWidgets.QComboBox()
+        self.factor_scale.addItems(list(self.SCALES) if x_unit == 'V' else [xu])
         if x_unit == 'V':
-            self.sens_scale.setCurrentText('µV')     # typical for thermopiles / heat flux sensors
-        sens_btn = QtWidgets.QPushButton('Set c0, c1')
-        sens_btn.clicked.connect(self.set_from_sensitivity)
-        row.addWidget(QtWidgets.QLabel('Sensitivity'))
-        row.addWidget(self.sens)
-        row.addWidget(self.sens_scale)
-        row.addWidget(QtWidgets.QLabel('per unit of y'))
-        row.addWidget(sens_btn)
-        lay.addWidget(self.sens_box)
+            self.factor_scale.setCurrentText('mV')   # as calibration_HF_SI of heat flux sensors: W/m2 per mV
+        self.offset = QtWidgets.QLineEdit()
+        self.offset.setPlaceholderText('0')
+        self.factor.textChanged.connect(self.update_preview)
+        self.factor_scale.currentIndexChanged.connect(self.update_preview)
+        self.offset.textChanged.connect(self.update_preview)
+        self.lin_widgets = [QtWidgets.QLabel('Factor'), self.factor, QtWidgets.QLabel('y per'),
+                            self.factor_scale, QtWidgets.QLabel('Offset'), self.offset]
+        lin_grid = QtWidgets.QGridLayout()
+        for wdg, (r, c) in zip(self.lin_widgets, ((0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (1, 1))):
+            lin_grid.addWidget(wdg, r, c)
+        lin_grid.setColumnStretch(1, 1)
+        form.addLayout(lin_grid, 3, 0, 2, 4)
 
-        box = QtWidgets.QGroupBox('Fit to reference points')
-        grid = QtWidgets.QGridLayout(box)
-        self.points = QtWidgets.QTableWidget(0, 2)
-        self.points.setHorizontalHeaderLabels([f'x [{xu}]', 'y (reference)'])
-        self.points.horizontalHeader().setStretchLastSection(True)
-        self.points.setMinimumHeight(120)
-        add_btn = QtWidgets.QPushButton('Add point')
-        add_btn.clicked.connect(lambda: self.add_point(''))
-        cur_btn = QtWidgets.QPushButton('Add last measured x')
-        cur_btn.setEnabled(x_value is not None)
-        cur_btn.setToolTip('"Measure once" in the ADC tab updates the value')
-        cur_btn.clicked.connect(lambda: self.add_point(f'{x_value:.9g}' if x_value is not None else ''))
-        del_btn = QtWidgets.QPushButton('Remove')
-        del_btn.clicked.connect(lambda: [self.points.removeRow(r) for r in
-                                         sorted({i.row() for i in self.points.selectedIndexes()}, reverse=True)])
-        self.order = QtWidgets.QSpinBox()
-        self.order.setRange(1, poly_calibration.ORDER_MAX)
-        fit_btn = QtWidgets.QPushButton('Fit')
-        fit_btn.clicked.connect(self.do_fit)
-        self.fit_note = QtWidgets.QLabel('')
-        self.fit_note.setStyleSheet('color: gray;')
-        self.fit_note.setWordWrap(True)
-        grid.addWidget(self.points, 0, 0, 1, 6)
-        grid.addWidget(add_btn, 1, 0)
-        grid.addWidget(cur_btn, 1, 1)
-        grid.addWidget(del_btn, 1, 2)
-        grid.addWidget(QtWidgets.QLabel('Order'), 1, 3)
-        grid.addWidget(self.order, 1, 4)
-        grid.addWidget(fit_btn, 1, 5)
-        grid.addWidget(self.fit_note, 2, 0, 1, 6)
-        lay.addWidget(box)
+        lay.addLayout(form)
 
         row = QtWidgets.QHBoxLayout()
         meta_btn = QtWidgets.QPushButton('From metadata ...')
@@ -4928,42 +5069,81 @@ class AdcCalibrationDialog(QtWidgets.QDialog):
         buttons.addButton(QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
-        kind = cal.kind if cal else (preset.kind if preset else 'poly')
+        self._kind = None
+        kind = self._kind_of(cal) if cal else (preset.kind if preset else 'poly')
+        if cal is None and kind == 'poly':
+            kind = 'linear'                            # the usual case of a new calibration
         self.kind.setCurrentIndex(list(self.KIND_LABELS).index(kind) if kind in self.KIND_LABELS else 0)
         self.kind_changed()
+        if kind == 'linear':
+            self._coeffs_to_linear()
 
     def current_kind(self):
         return self.kind.currentData() or 'poly'
 
+    @staticmethod
+    def _kind_of(cal):
+        """Kind shown for a calibration of the device: a polynomial of order 1 is linear."""
+        if cal.kind == 'poly' and len(cal.coeffs) == 2 and cal.coeffs[1] != 0:
+            return 'linear'
+        return cal.kind
+
     def kind_changed(self, *_args):
-        ntc = self.current_kind() == 'ntc'
+        kind = self.current_kind()
+        if self._kind == 'linear' and kind != 'linear':
+            self._linear_to_coeffs()                  # keep the values when changing the kind
+        elif kind == 'linear' and self._kind not in (None, 'linear'):
+            self._coeffs_to_linear()
+        self._kind = kind
+        ntc = kind == 'ntc'
+        lin = kind == 'linear'
         for wdg in self.ntc_widgets:
             wdg.setVisible(ntc)
-        self.sens_box.setVisible(not ntc)
+        for wdg in self.lin_widgets:
+            wdg.setVisible(lin)
+        for wdg in self.coeff_widgets:
+            wdg.setVisible(not lin)
         self.formula.setText('T = 1 / (c0 + c1·ln R + c2·(ln R)² + c3·(ln R)³ ...) - Toff,  R = x · R_ref [Ohm]'
-                             if ntc else 'y = c0 + c1·x + c2·x² + ... + c5·x⁵')
-        self.order.setValue(3 if ntc else self.order.value())
-        self.fit_note.setText('NTC: x = R/R_ref of the step, y = reference temperature; order 3 = Steinhart-Hart '
-                              'with ln² term (redvypr default), needs at least 4 points' if ntc else
-                              'x = value of the step, y = reference')
+                             if ntc else 'y = offset + factor · x' if lin
+                             else 'y = c0 + c1·x + c2·x² + ... + c5·x⁵')
         if ntc and not self.unit.text():
             self.unit.setText('degC')
         self.update_preview()
 
-    def add_point(self, x_text):
-        r = self.points.rowCount()
-        self.points.insertRow(r)
-        self.points.setItem(r, 0, QtWidgets.QTableWidgetItem(x_text))
-        self.points.setItem(r, 1, QtWidgets.QTableWidgetItem(''))
-        self.points.setCurrentCell(r, 1)
-        self.points.editItem(self.points.item(r, 1))
+    def _linear_to_coeffs(self):
+        """Coefficients of the linear fields (offset, factor per V); unchanged if the fields are empty."""
+        try:
+            c = self._linear_coeffs()
+        except ValueError:
+            return
+        if c is not None:
+            self._set_coeffs(c)
+
+    def _linear_coeffs(self):
+        if not self.factor.text().strip():
+            return None
+        f = self._num(self.factor.text()) / self.SCALES.get(self.factor_scale.currentText(), 1.0)
+        offset = self._num(self.offset.text()) if self.offset.text().strip() else 0.0
+        return [offset, f]
+
+    def _coeffs_to_linear(self):
+        """Fills factor and offset from c0, c1 (empty if the coefficients are not linear)."""
+        try:
+            c = [self._num(e.text()) if e.text().strip() else 0.0 for e in self.coeffs]
+        except ValueError:
+            c = []
+        if len(c) > 1 and c[1] != 0 and not any(c[2:]):
+            self.factor.setText(f'{c[1] * self.SCALES.get(self.factor_scale.currentText(), 1.0):.12g}')
+            self.offset.setText(f'{c[0]:.12g}' if c[0] else '')
+        else:
+            self.factor.setText('')
+            self.offset.setText('')
 
     def _set_coeffs(self, coeffs):
         for i, edit in enumerate(self.coeffs):
             edit.setText(f'{coeffs[i]:.12g}' if i < len(coeffs) else '')
 
     def _set_calibration(self, cal):
-        self.kind.setCurrentIndex(list(self.KIND_LABELS).index(cal.kind))
         self.unit.setText(cal.unit)
         if cal.id:
             self.ident.setText(cal.id)
@@ -4971,6 +5151,12 @@ class AdcCalibrationDialog(QtWidgets.QDialog):
             self.scale.setText(f'{cal.scale:.12g}')
             self.toff.setText(f'{cal.toff:.12g}')
         self._set_coeffs(cal.coeffs)
+        kind = self._kind_of(cal)
+        self._kind = 'poly' if kind == 'linear' else kind        # coefficients are set: no transfer on the change
+        self.kind.setCurrentIndex(list(self.KIND_LABELS).index(kind))
+        self.kind_changed()
+        if kind == 'linear':
+            self._coeffs_to_linear()
 
     def _error(self, text):
         self.preview.setStyleSheet('color: #d64545;')
@@ -4980,39 +5166,18 @@ class AdcCalibrationDialog(QtWidgets.QDialog):
     def _num(text):
         return float(text.strip().replace(',', '.'))
 
-    def set_from_sensitivity(self):
-        try:
-            s = self._num(self.sens.text()) * self.SCALES.get(self.sens_scale.currentText(), 1.0)
-            cal = poly_calibration.linear_from_sensitivity(s, self.unit.text() or '?')
-        except (ValueError, poly_calibration.CalibrationError) as exc:
-            self._error(f'sensitivity: {exc}')
-            return
-        self._set_coeffs(cal.coeffs)
-
-    def do_fit(self):
-        pts = []
-        try:
-            for r in range(self.points.rowCount()):
-                x, y = (self.points.item(r, c).text().strip() if self.points.item(r, c) else '' for c in (0, 1))
-                if x or y:
-                    pts.append((self._num(x), self._num(y)))
-            if self.current_kind() == 'ntc':
-                cal, rms = poly_calibration.fit_ntc(pts, self.order.value(), scale=self._num(self.scale.text()),
-                                                    toff=self._num(self.toff.text()), unit=self.unit.text() or 'degC')
-            else:
-                cal, rms = poly_calibration.fit(pts, self.order.value(), self.unit.text() or '?')
-        except (ValueError, poly_calibration.CalibrationError) as exc:
-            self._error(f'fit: {exc}')
-            return
-        self._set_coeffs(cal.coeffs)
-        self.preview.setText(self.preview.text() + f'; fit: {len(pts)} points, rms residual {rms:.4g}')
-
     def current(self):
         """Calibration of the fields (coefficients up to the last one filled in)."""
-        texts = [e.text().strip().replace(',', '.') for e in self.coeffs]
-        n = max([i + 1 for i, t in enumerate(texts) if t] + [2])
-        coeffs = [float(t) if t else 0.0 for t in texts[:n]]
         kind = self.current_kind()
+        if kind == 'linear':
+            coeffs = self._linear_coeffs()
+            if coeffs is None:
+                raise poly_calibration.CalibrationError('enter the factor')
+            kind = 'poly'
+        else:
+            texts = [e.text().strip().replace(',', '.') for e in self.coeffs]
+            n = max([i + 1 for i, t in enumerate(texts) if t] + [2])
+            coeffs = [float(t) if t else 0.0 for t in texts[:n]]
         cal = poly_calibration.PolyCalibration(
             coeffs=coeffs, unit=self.unit.text().strip(), id=self.ident.text().strip(), date=int(time.time()),
             name=self.name, kind=kind, scale=self._num(self.scale.text()) if kind == 'ntc' else 1.0,
@@ -5039,9 +5204,9 @@ class AdcCalibrationDialog(QtWidgets.QDialog):
         if not fname:
             return
         cals = [c for c in (CalibrationList().read_calibration_file(fname) or [])
-                if getattr(c, 'calibration_type', '') in ('ntc', 'polynom', 'linearfactor', 'heatflow')]
+                if getattr(c, 'calibration_type', '') in ('ntc', 'polynom', 'linearfactor', 'heatflow', 'hf_sensor')]
         if not cals:
-            self._error(f'no usable calibration (ntc, polynom, linearfactor, heatflow) in {fname}')
+            self._error(f'no usable calibration (ntc, polynom, linearfactor, heatflow, hf_sensor) in {fname}')
             return
         cal = cals[0]
         if len(cals) > 1:
@@ -5092,7 +5257,7 @@ class AdcCalibrationDialog(QtWidgets.QDialog):
         info = self.slot_info
         dlg = calibration_picker.CalibrationPickerDialog(
             self, entries, types=info.get('types'), sn=info.get('sn'), itemtype=info.get('itemtype'),
-            output=info.get('output'), allowed_types=('ntc', 'polynom', 'linearfactor', 'heatflow'),
+            output=info.get('output'), allowed_types=('ntc', 'polynom', 'linearfactor', 'heatflow', 'hf_sensor'),
             title=f'Calibration for {self.name}',
             hint=(f"Slot {info['slot']}" + (f", sensor {info['sn']}" if info.get('sn') else '') if info.get('slot')
                   else 'No slot found for this channel in the items: no preselection.'))
@@ -5726,6 +5891,8 @@ class DeviceSettingsDialog(QtWidgets.QDialog):
         self.adc_table.itemChanged.connect(lambda _item: self.adc_changed())
         self.adc_table.cellDoubleClicked.connect(
             lambda r, c: self.adc_calibrate(r) if c == self.COL_CAL else None)
+        self.adc_table.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        self.adc_table.customContextMenuRequested.connect(self.adc_table_menu)
         tips = ['Channel name: 1-11 characters a-z A-Z 0-9 _, field name in the data',
                 'Positive input: AIN0-11, COM or internal: TEMP (chip temperature), AVDD, DVDD (supply), '
                 'OFS (inputs shorted)', 'Negative input: AIN0-11 or COM',
@@ -5735,7 +5902,8 @@ class DeviceSettingsDialog(QtWidgets.QDialog):
                 'Wait after switching (e.g. settling of the IDAC current or the bias)',
                 'Input that gets the bias voltage AVDD/2 (AIN0-5, firmware >= 0.4.16): common mode for floating '
                 'sensors measured with the PGA', 'Last measured value',
-                'Calibrated value (polynomial on the device, firmware >= 0.4.16); double click or "Calibration ..."',
+                'Calibrated value (calibration on the device, firmware >= 0.4.16); double click here or right click '
+                'the row: Calibration ...',
                 'Raw value (24 bit)']
         for i, tip in enumerate(tips):
             self.adc_table.horizontalHeaderItem(i).setToolTip(tip)
@@ -5811,11 +5979,7 @@ class DeviceSettingsDialog(QtWidgets.QDialog):
         measure_btn = QtWidgets.QPushButton('Measure once')
         measure_btn.setToolTip('Run the sequence stored on the device once and show the values (not stored)')
         measure_btn.clicked.connect(lambda: self.adc_command('read'))
-        cal_btn = QtWidgets.QPushButton('Calibration ...')
-        cal_btn.setToolTip('Polynomial calibration of the selected channel, stored and applied on the device '
-                           '(firmware >= 0.4.16)')
-        cal_btn.clicked.connect(lambda: self.adc_calibrate(self.adc_table.currentRow()))
-        for b_ in (read_btn, write_btn, measure_btn, cal_btn):
+        for b_ in (read_btn, write_btn, measure_btn):
             row.addWidget(b_)
         row.addStretch(1)
         lay.addLayout(row)
@@ -5828,7 +5992,7 @@ class DeviceSettingsDialog(QtWidgets.QDialog):
         self.adc_hint.setStyleSheet('color: gray;')
         lay.addWidget(self.adc_hint)
         lay.addStretch(1)
-        self.adc_run_widgets = [read_btn, write_btn, measure_btn, cal_btn]
+        self.adc_run_widgets = [read_btn, write_btn, measure_btn]
         self.adc_fill_setups(self.adc_sensor.currentText())
         self.adc_sensor_changed(self.adc_sensor.currentText())
         return w
@@ -6283,6 +6447,21 @@ class DeviceSettingsDialog(QtWidgets.QDialog):
                 scale = (value * factor, source)
                 info['output'] = dict(out, reference=dict(out['reference'], unit=unit))
         return info, scale
+
+    def adc_table_menu(self, point):
+        """Right click on a channel: its calibration (stored and applied on the device, firmware >= 0.4.16)."""
+        row = self.adc_table.rowAt(point.y())
+        if row < 0:
+            return
+        self.adc_table.selectRow(row)
+        item = self.adc_table.item(row, 0)
+        name = item.text() if item is not None and item.text() else f'channel {row + 1}'
+        menu = QtWidgets.QMenu(self)
+        act = menu.addAction(f'Calibration of {name} ...', lambda: self.adc_calibrate(row))
+        act.setEnabled(self.running and not self.adc_busy)
+        if not self.running:
+            act.setToolTip('the gateway device must be running')
+        menu.exec(self.adc_table.viewport().mapToGlobal(point))
 
     def adc_calibrate(self, row):
         if not 0 <= row < self.adc_table.rowCount():

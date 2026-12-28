@@ -4,7 +4,7 @@ import datetime
 import math
 
 import pytest
-from PyQt6 import QtWidgets
+from PyQt6 import QtCore, QtWidgets
 
 import redvypr
 from redvypr import items
@@ -161,3 +161,33 @@ def test_type_link_in_the_items_window_alone(window):
     assert iw.types_widget is not None and iw.types_widget.current == 'ntc_sensor'
     iw.types_widget.close()
     iw.close()
+
+
+def test_overview(window):
+    from redvypr.widgets import redvypr_metadata_overview as ov
+    r, w = window
+    assert w.tabs.currentWidget() is w.overview
+    counts = ov.count_metadata(r._copy_metadata())
+    assert counts['items'] == {'hf_sensor': 1, 'ntc_sensor': 1}
+    assert counts['calibrations'] == 3 and counts['generic'] == 1
+    assert w.overview.counts.topLevelItem(0).text(1) == '2'
+    assert w.overview.libraries.item(0, 0).text() == 'inventory.yaml'
+    assert w.overview.libraries.item(0, 3).text() == '0' and w.overview.hint.isHidden()
+    for _ in range(500):                                    # git state from its thread
+        QtWidgets.QApplication.processEvents()
+        if w.overview.git_done:
+            break
+        QtCore.QThread.msleep(10)
+    assert w.overview.libraries.item(0, 4).text() == 'not in git'
+    # unsaved: a changed and a removed item
+    r.add_item(items.Item(itemtype='ntc_sensor', id='N2'))
+    r.remove_item('ntc_sensor/N1')
+    w.overview.refresh()
+    assert int(w.overview.libraries.item(0, 3).text()) >= 2
+    # a click on a number opens the tab
+    top = w.overview.counts.topLevelItem(0)
+    w.overview._open_target(top.child(0))
+    assert w.tabs.currentWidget() is w.items and w.items.type_filter.currentData() == 'hf_sensor'
+    w.open_target('calibrations')
+    assert w.tabs.tabText(w.tabs.currentIndex()) == 'Calibrations'
+

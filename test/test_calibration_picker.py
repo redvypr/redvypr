@@ -93,7 +93,28 @@ def test_calibration_dialog_takes_a_heat_flux_calibration():
     ce = entries()[3]
     dlg = ng.AdcCalibrationDialog(None, 'adc_brd.hf0', 'V', None, 0.001, catalog=lambda: entries())
     assert dlg.take_redvypr_calibration(ce.calibration, 'library:inv', ask_scale=False)
-    assert dlg.current_kind() == 'poly' and dlg.unit.text() == 'W/m2'
+    assert dlg.current_kind() == 'linear' and dlg.unit.text() == 'W/m2'
+    assert abs(float(dlg.factor.text()) - 0.016) < 1e-9        # W/m2 per mV
     assert abs(float(dlg.coeffs[1].text()) - 16.0) < 1e-9          # 0.016 W m-2 mV-1 -> 16 W m-2 V-1
+    dlg.close()
+    assert qapp is not None
+
+
+def test_dialog_shows_only_the_parameters_of_the_kind():
+    qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    dlg = ng.AdcCalibrationDialog(None, 'adc_brd.hf0', 'V', None, 0.001)
+    assert dlg.current_kind() == 'linear'                    # new calibration of a V channel
+    assert not dlg.factor.isHidden() and dlg.coeffs[0].isHidden() and dlg.scale.isHidden()
+    assert not hasattr(dlg, 'points')                        # no fit to reference points
+    dlg.factor.setText('16')                                 # W/m2 per mV
+    dlg.unit.setText('W/m2')
+    cal = dlg.current()
+    assert cal.kind == 'poly' and abs(cal.coeffs[1] - 16000.0) < 1e-6 and cal.coeffs[0] == 0
+    dlg.offset.setText('0.5')
+    dlg.kind.setCurrentIndex(list(dlg.KIND_LABELS).index('poly'))       # values are taken over
+    assert not dlg.coeffs[0].isHidden() and dlg.factor.isHidden()
+    assert float(dlg.coeffs[0].text()) == 0.5 and abs(float(dlg.coeffs[1].text()) - 16000.0) < 1e-6
+    dlg.kind.setCurrentIndex(list(dlg.KIND_LABELS).index('ntc'))
+    assert not dlg.scale.isHidden() and dlg.factor.isHidden()
     dlg.close()
     assert qapp is not None

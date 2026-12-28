@@ -584,6 +584,7 @@ class dhf_flasher():
 
     def poll_serial_and_stay_in_bootloader(self, tsearch=20):
         tstart = time.time()
+        ds = None
         while True:
             if (time.time() - tstart) > tsearch:
                 return None
@@ -597,7 +598,7 @@ class dhf_flasher():
                         ds.status_firmware = 'bootmonitor' # Hardcode the firmware to bootmonitor
                     except:
                         logger.info("Could not create sensor object", exc_info=True)
-                if '$' in data and len(data) >= 17 and 'countdown' in data:
+                if ds is not None and '$' in data and len(data) >= 17 and 'countdown' in data:
                     try:
                         cmd = ds.create_stay_in_bootloader_command().encode('utf-8')
                         # cmd = ds.create_bootconfig_command()
@@ -605,7 +606,7 @@ class dhf_flasher():
                         self.serial_write(cmd)
                     except:
                         logger.info("Could not create bootcommand", exc_info=True)
-                if '$' in data and len(data) >= 17 and '?' in data: # In bootloader, ready for commands
+                if ds is not None and '$' in data and len(data) >= 17 and '?' in data: # In bootloader, ready for commands
                     return ds
             except:
                 time.sleep(0.05)
@@ -1157,6 +1158,7 @@ class dhf_flasher():
             return macobject
         else:
             # Set the bootflag to 0 and reset the device
+            self.flush_received()
             command = '${}!,bootflag 0\n'.format(macobject.macstr)
             self.logger.debug("Sending: {}".format(command))
             self.serial_write(command.encode('utf-8'))
@@ -1165,7 +1167,7 @@ class dhf_flasher():
             self.logger.debug("Sending: {}".format(command))
             self.serial_write(command.encode('utf-8'))
             time.sleep(0.2)
-            ntries = 3
+            ntries = 40  # The device needs some time to reboot into the bootloader
             while ntries > 0:
                 print('Waiting for response:{}'.format(ntries))
                 ntries -= 1
@@ -1191,8 +1193,9 @@ class dhf_flasher():
                                 ret = self.parse_string_from_device(d, macobj)
                                 if ret is not None:
                                     self.logger.debug('Got data from a valid mac:{}'.format(mac.macstr))
-                                    if macobj.self.status_firmware is not None:
-                                        self.logger.debug('Response from firmware with mac:{}'.format(mac.macstr))
+                                    if macobj.status_firmware == 'bootmonitor':
+                                        self.logger.debug('Response from bootmonitor with mac:{}'.format(mac.macstr))
+                                        self.devices_mac[macobj.macstr] = macobj
                                         return macobj
 
         return None  # Could not start bootmonitor
@@ -1301,90 +1304,357 @@ class dhf_flasher():
         self.serial_queue_status.put(infodata)
         return None
 
-    def writeFlash(self, macstr, hexdata, addr_check=True, comqueue=None, callback=None):
+    def flush_received(self):
         """
-        Writes the flash of a device with mac with the data stored in the hexdata list
+        Throw away everything that is waiting in the receive queue, so that old replies
+        (e.g. from other devices of a chain) are not mistaken as the answer to the next command
         """
+        n = 0
+        while True:
+            try:
+                self.serial_queue_received.get_nowait()
+                n += 1
+            except queue.Empty:
+                break
+        return n
+
+    @staticmethod
+    def _cancel_requested(comqueue):
+        if comqueue is None:
+            return False
+        try:
+            comqueue.get_nowait()
+            return True
+        except queue.Empty:
+            return False
+
+    def _send_and_wait_for_write_confirmation(self, mac, write_command, comqueue=None, nwait=200):
+        """
+        Sends one write command and waits for the confirmation of this device.
+        The device answers with 'w&' (written) and afterwards with a '?' prompt, replies of other
+        devices (chain!) are ignored by checking that the mac of the device is part of the reply.
+
+        Returns: 'ok', 'error', 'timeout' or 'cancel'
+        """
+        self.flush_received()
+        self.serial_write(write_command.encode('utf-8'))
+        flag_ok = False
+        flag_newcommand = False
+        errors = (b'!A<', b'!Addr:', b'Error w')
+        macb = mac.macstr.encode('utf-8')
+        for i in range(nwait):
+            if self._cancel_requested(comqueue):
+                self.logger.debug('Received cancel command')
+                return 'cancel'
+            try:
+                data = self.serial_readline()
+            except Exception:
+                time.sleep(0.02)
+                continue
+
+            # 'Error w' is sent without mac prefix, only the device in the bootmonitor can send it
+            if b'Error w' in data:
+                self.logger.warning('Device {} reported an error: {}'.format(mac.macstr, data))
+                return 'error'
+            if len(data) == 0 or macb not in data:
+                # Not from the device we are talking to
+                continue
+
+            self.logger.debug('Got response {}'.format(data))
+            if any(e in data for e in errors):
+                self.logger.warning('Device {} reported an error: {}'.format(mac.macstr, data))
+                return 'error'
+            if b'w&' in data:
+                flag_ok = True
+            if b'?' in data:
+                flag_newcommand = True
+
+            if flag_ok and flag_newcommand:
+                return 'ok'
+            elif flag_ok and (flag_newcommand is False):
+                # Written, ask for the prompt
+                prompt_command = mac.create_write_command('')
+                self.serial_write(prompt_command.encode('utf-8'))
+                infodata = {'status': 'write',
+                            'message': 'Waiting for confirmation of new command {}/{}'.format(i, nwait)}
+                self.serial_queue_status.put(infodata)
+                time.sleep(0.05)
+        return 'timeout'
+
+    def writeFlash(self, macstr, hexdata, addr_check=True, comqueue=None, callback=None, verify=False, nretry=3):
+        """
+        Writes the flash of a device with mac with the data stored in the hexdata list.
+        Every line is confirmed by the device, if the confirmation fails the same line is sent again
+        (writing the same line twice is harmless).
+        The callback is always called when finished, also in case of an error or a cancel.
+
+        Returns the mac object on success, None otherwise
+        """
+        try:
+            return self._writeFlash(macstr, hexdata, addr_check=addr_check, comqueue=comqueue, verify=verify,
+                                    nretry=nretry)
+        finally:
+            if callback is not None:
+                callback()
+
+    def _writeFlash(self, macstr, hexdata, addr_check=True, comqueue=None, verify=False, nretry=3):
         tstart = time.time()
         try:
             mac = self.devices_mac[macstr]
         except:
             raise ValueError("MAC {} not found".format(macstr))
 
+        # Remove empty lines and line endings
+        hexdata = [h.strip() for h in hexdata if len(h.strip()) > 0]
+
         for ihexd, hexd in enumerate(hexdata):
-            try:
-                com = comqueue.get_nowait()
-                self.logger.debug('Received cancel command')
-                return
-            except:
-                pass
-
             write_command = mac.create_write_command(hexd)
-            write_command = write_command.replace('\n','') + '\n'
+            write_command = write_command.replace('\n', '') + '\n'
             if addr_check is False:
-                write_command = write_command.replace(':','.').replace(';',',')
-            print('Write command',ihexd,len(hexdata),write_command)
-            if True:
-                self.serial_write(write_command.encode('utf-8'))
-                flag_ok = False
-                flag_newcommand = False
-                nwait = 500
-                for i in range(nwait):
-                    try:
-                        com = comqueue.get_nowait()
-                        self.logger.debug('Received cancel command')
-                        return
-                    except:
-                        pass
+                write_command = write_command.replace(':', '.').replace(';', ',')
+            self.logger.debug('Write command {}/{}: {}'.format(ihexd, len(hexdata), write_command))
+            result = None
+            for itry in range(nretry):
+                result = self._send_and_wait_for_write_confirmation(mac, write_command, comqueue=comqueue)
+                if result in ('ok', 'cancel'):
+                    break
+                infodata = {'status': 'write',
+                            'message': 'Retry {}/{} of line {} ({})'.format(itry + 1, nretry, ihexd, result)}
+                self.serial_queue_status.put(infodata)
 
-                    print('reading data')
-                    try:
-                        #data = self.serial_readline_timout(twait=1.0)
-                        data = self.serial_readline()
-                    except:
-                        time.sleep(0.02)
-                        continue
-
-                    if (len(data) > 0):
-                        print('Got response',data)
-                    if (len(data) > 0) and (b'w&' in data):  # if there is a proper response
-                        flag_ok = True
-                    if (len(data) > 0) and (b'?' in data):  # if there is a proper response
-                        flag_newcommand = True
-
-                    if flag_ok and flag_newcommand:
-                        break
-                    elif flag_ok and (flag_newcommand is False):
-                        write_command = mac.create_write_command('')
-                        self.serial_write(write_command.encode('utf-8'))
-                        infodata = {'status': 'write', 'written': ihexd, 'write_total': len(hexdata),
-                                    'message': 'Waiting for confirmation of new command {}/{}'.format(i,nwait)}
-                        self.serial_queue_status.put(infodata)
-                        time.sleep(0.05)
-                    elif i > 1:
-                        infodata = {'status': 'write','message': 'Waiting for response ({},{}) {}/{}'.format(flag_newcommand, flag_ok, i,nwait)}
-                        self.serial_queue_status.put(infodata)
-
-                if (flag_ok is False) and (flag_newcommand is False):
-                    message = 'Error, could not flash memory content'
-                    self.logger.warning(message)
-                    infodata = {'status': 'write', 'written': len(hexdata), 'write_total': len(hexdata),'message':message}
-                    self.serial_queue_status.put(infodata)
-                    return None
-                else:
-                    print('ok data', data)
-                    infodata = {'status': 'write', 'written': ihexd, 'write_total': len(hexdata)}
-                    self.serial_queue_status.put(infodata)
-                    time.sleep(0.001)
+            if result == 'cancel':
+                return None
+            if result != 'ok':
+                message = 'Error, could not flash memory content of {} (line {}, {})'.format(mac.macstr, ihexd, result)
+                self.logger.warning(message)
+                infodata = {'status': 'write', 'written': len(hexdata), 'write_total': len(hexdata),
+                            'message': message}
+                self.serial_queue_status.put(infodata)
+                return None
+            infodata = {'status': 'write', 'written': ihexd, 'write_total': len(hexdata)}
+            self.serial_queue_status.put(infodata)
+            time.sleep(0.001)
 
         tend = time.time()
         dt = tend - tstart
-        message = 'Flashed {} rows in {}'.format(len(hexdata),dt)
-        infodata = {'status': 'write', 'written': len(hexdata), 'write_total': len(hexdata),'message':message}
+        message = 'Flashed {} rows to {} in {:.1f}s'.format(len(hexdata), mac.macstr, dt)
+        infodata = {'status': 'write', 'written': len(hexdata), 'write_total': len(hexdata), 'message': message}
         self.serial_queue_status.put(infodata)
-        if callback is not None:
-            callback()
+
+        if verify:
+            if self.verifyFlash(macstr, hexdata, comqueue=comqueue) is not True:
+                return None
+
         return mac
+
+    @staticmethod
+    def hexlines_to_blocks(hexdata):
+        """
+        Converts the lines of a hex file (long hex format ';' or intel hex ':') into a list of
+        (address, bytes) tuples.
+        Lines which cannot be interpreted (e.g. other record types) are skipped
+        """
+        blocks = []
+        linear = 0
+        for line in hexdata:
+            line = line.strip()
+            if len(line) < 3:
+                continue
+            try:
+                if line[0] == ';':  # Long hex: ;CCAAAAAAAA00DDDD...
+                    count = int(line[1:3], 16)
+                    addr = int(line[3:11], 16)
+                    data = bytes.fromhex(line[13:13 + 2 * count])
+                    if len(data) == count:
+                        blocks.append((addr, data))
+                elif line[0] == ':':  # Intel hex :LLAAAATT DD.. CC
+                    count = int(line[1:3], 16)
+                    addr = int(line[3:7], 16)
+                    rectype = int(line[7:9], 16)
+                    data = bytes.fromhex(line[9:9 + 2 * count])
+                    if rectype == 0 and len(data) == count:
+                        blocks.append((linear + addr, data))
+                    elif rectype == 4 and len(data) == 2:
+                        linear = ((data[0] << 8) + data[1]) << 16
+            except ValueError:
+                continue
+        return blocks
+
+    def verifyFlash(self, macstr, hexdata, comqueue=None, nretry=3):
+        """
+        Reads back the memory areas that were written and compares them with the content of hexdata
+
+        Returns True if everything matches, False otherwise
+        """
+        try:
+            mac = self.devices_mac[macstr]
+        except:
+            raise ValueError("MAC {} not found".format(macstr))
+
+        blocks = self.hexlines_to_blocks(hexdata)
+        macb = mac.macstr.encode('utf-8')
+        for iblock, (addr, data) in enumerate(blocks):
+            if self._cancel_requested(comqueue):
+                return False
+            flag_match = False
+            for itry in range(nretry):
+                self.flush_received()
+                # Create the read command, the block is maximum 255 bytes, one command per block
+                command = "${:s}{:s}r{:02X}{:08X}0000\n".format(mac.macstr, mac.macsum_str, len(data), addr)
+                self.serial_write(command.encode('utf-8'))
+                reply = None
+                for i in range(100):
+                    try:
+                        rawdata = self.serial_readline()
+                    except Exception:
+                        time.sleep(0.02)
+                        continue
+                    if (macb in rawdata) and (b'r:' in rawdata):
+                        reply = rawdata
+                        break
+                if reply is None:
+                    continue
+                lhex = mac.mem2lhex(reply.decode('utf-8', errors='replace'))
+                try:
+                    readblocks = self.hexlines_to_blocks([lhex])
+                    if len(readblocks) == 1 and readblocks[0] == (addr, data):
+                        flag_match = True
+                        break
+                except Exception:
+                    self.logger.debug('Could not decode reply {}'.format(reply), exc_info=True)
+
+            if flag_match is False:
+                message = 'Verification of {} failed at address 0x{:X}'.format(mac.macstr, addr)
+                self.logger.warning(message)
+                self.serial_queue_status.put({'status': 'write', 'message': message})
+                return False
+            self.serial_queue_status.put({'status': 'read', 'read': iblock, 'read_total': len(blocks),
+                                          'message': 'Verifying {}'.format(mac.macstr)})
+
+        message = 'Verification of {} successful ({} blocks)'.format(mac.macstr, len(blocks))
+        self.logger.info(message)
+        self.serial_queue_status.put({'status': 'write', 'message': message})
+        return True
+
+    def ping_devices_stable(self, nmax=8, nstable=2):
+        """
+        Pings until the set of devices answering did not change for nstable consecutive pings
+        (devices at the end of a chain answer later than the first ones)
+        """
+        last = None
+        nsame = 0
+        for i in range(nmax):
+            self.flush_received()
+            devs = self.ping_devices()
+            current = set(devs.keys()) if devs is not None else set()
+            if len(current) > 0 and current == last:
+                nsame += 1
+                if nsame >= nstable - 1:
+                    return self.devices_mac
+            else:
+                nsame = 0
+            last = current
+        return self.devices_mac if len(self.devices_mac) > 0 else None
+
+    def chain_order(self):
+        """
+        Returns the macstrings of the known devices, the device farthest from the host first.
+        The depth is the number of devices a reply has passed (stored in mac.parents).
+        """
+        def depth(macstr):
+            parents = self.devices_mac[macstr].parents
+            return len(parents) if parents else 1
+
+        return sorted(self.devices_mac.keys(), key=depth, reverse=True)
+
+    def wait_for_firmware(self, mac, twait=30):
+        """
+        Pings the device until it answers from the firmware (not from the bootmonitor)
+        Returns the mac object if firmware was found, None otherwise
+        """
+        tstart = time.time()
+        while time.time() - tstart < twait:
+            self.flush_received()
+            self.serial_write("${:s}!,ping\n".format(mac.macstr).encode('utf-8'))
+            time.sleep(1.0)
+            data_recv = self.read_messages_for_parsing_devicemacs()
+            for d in data_recv:
+                for macobj in self.get_macobject_from_string(d):
+                    if macobj.macstr == mac.macstr and b'pong' in d:
+                        ret = self.parse_string_from_device(d, macobj)
+                        if ret is not None and ret.status_firmware == 'firmware':
+                            self.devices_mac[ret.macstr] = ret
+                            return ret
+        return None
+
+    def flash_chain(self, hexdata, macstrs=None, comqueue=None, verify=True, start_application=True):
+        """
+        Flashes all devices of a chain with the same firmware.
+        The device farthest from the host is flashed first, because a device in the bootmonitor does
+        not forward data. The devices closer to the host keep running the firmware and forward
+        the communication until it is their turn.
+
+        Returns a dictionary {macstr: True/False}
+        """
+        funcname = '.flash_chain():'
+        results = {}
+
+        def status(message):
+            self.logger.info(message)
+            self.serial_queue_status.put({'status': 'write', 'message': message})
+
+        # Stop sampling, otherwise data packets are competing with the flash communication
+        self.serial_write(b"$*!,stopsample\n")
+        time.sleep(0.5)
+        if self.ping_devices_stable() is None:
+            status('No devices found')
+            return results
+
+        if macstrs is None:
+            macstrs = self.chain_order()
+        else:
+            order = self.chain_order()
+            macstrs = [m for m in order if m in macstrs]
+        status('Flashing order (farthest first): {}'.format(macstrs))
+
+        for imac, macstr in enumerate(macstrs):
+            if self._cancel_requested(comqueue):
+                status('Cancelled')
+                break
+            status('Device {}/{}: {}'.format(imac + 1, len(macstrs), macstr))
+            # The devices behind were restarted and are sampling again, stop them
+            self.serial_write(b"$*!,stopsample\n")
+            time.sleep(0.5)
+            mac = self.devices_mac[macstr]
+            if mac.status_firmware != 'bootmonitor':
+                mac = self.startBootmonitor(mac)
+            if mac is None:
+                status('Could not start the bootmonitor of {}'.format(macstr))
+                results[macstr] = False
+                break  # Devices closer to the host cannot be reached reliably, do not go on
+
+            ret = self.writeFlash(macstr, hexdata, comqueue=comqueue, verify=verify)
+            if ret is None:
+                status('Flashing of {} failed'.format(macstr))
+                results[macstr] = False
+                break
+
+            if start_application:
+                # Boot the application and wait until it is alive
+                for command in (mac.create_bootflag_command(1),):
+                    self.serial_write(command.encode('utf-8'))
+                    time.sleep(0.3)
+                self.sendReset(mac)
+                fw = self.wait_for_firmware(mac)
+                if fw is None:
+                    status('Device {} did not start the firmware'.format(macstr))
+                    results[macstr] = False
+                    break
+                status('Device {} is running firmware {}'.format(macstr, fw.version))
+            results[macstr] = True
+
+        status('Result: {}'.format(results))
+        return results
 
     def readFlash(self, macstr, addr_start=None, addr_stop=None, filename=None, comqueue=None):
         """
@@ -1638,7 +1908,7 @@ class dhf_flasher():
         """
         d = datastr
         mac = macobject
-        if (b'TAR_S' in d) or (b'TAR,' in d):  # Firmware, sampling
+        if (b'TAR_S' in d) or (b'TAR,' in d) or (b',TARC,' in d):  # Firmware, sampling
             mac.status_firmware = 'firmware, sampling'
             return mac
         elif b'pong' in d:  # Firmware, thats a good start
@@ -1652,13 +1922,16 @@ class dhf_flasher():
             except:
                 logger.debug('Could not decode pong {}'.format(dc), exc_info=True)
                 return None
-            if len(dparts) >= 6:
+            if len(dparts) >= 5:
                 mac.version = dparts[2]
                 mac.brdid = dparts[4]
                 mac.status = dparts[0]
                 mac.bootloader_version = None
                 mac.status_firmware = 'firmware'
-                mac.flagsample = int(dparts[6])
+                try:
+                    mac.flagsample = int(dparts[6])
+                except (IndexError, ValueError):
+                    mac.flagsample = None  # older firmware without flagsample
                 self.logger.debug(
                     'Successfully response from {} with mac:{} with version {}'.format(
                         mac.status, mac.macstr, mac.version))
@@ -1677,6 +1950,7 @@ class dhf_flasher():
 
             if len(dparts) == 2:  #['0B', '?']
                 mac.status_firmware = 'bootmonitor'
+                return mac
             elif len(dparts) == 8:
                 # HEXBOOT Version
                 # ['0B', 'VER1.11', 'HEXBOOT', 'VER', '1.11', 'BRDID', 'TARV2.1', '?']

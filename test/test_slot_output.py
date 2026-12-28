@@ -86,6 +86,6 @@ def test_channel_slot_without_a_sensor():
     s = tic.setup_storage()
     owner, slot, spec = items.channel_slot(s, "hf1 @ i:'adc_brd' and di:'AA'", at_time=T1)
     assert owner.ref == 'breakout_board_v01/BO-3' and slot == 'hf1'
-    assert spec['calibration']['types'] == ['heatflow', 'linearfactor', 'polynom']
+    assert spec['calibration']['types'] == ['hf_sensor', 'heatflow', 'linearfactor', 'polynom']
     assert items.channel_slot(s, "temp @ i:'adc_brd' and di:'AA'", at_time=T1)[0] is None
     assert items.channel_slot(s, "hf1 @ i:'adc_brd' and di:'ZZ'", at_time=T1)[0] is None

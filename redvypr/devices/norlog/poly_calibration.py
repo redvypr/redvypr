@@ -184,7 +184,8 @@ def from_redvypr(cal, scale=None, unit=None, id=None):
       channel already delivers Ohm
     - CalibrationPoly: polynomial (coefficients reversed)
     - CalibrationLinearFactor: y = coeff * x
-    - CalibrationHeatFlow: y = coeff * x[mV] (coeff in W m-2 mV-1), x of the norlog in V
+    - CalibrationHeatFlow, HfCalibration (hf_sensor, calibration_HF_SI): y = coeff * x[mV]
+      (coeff in W m-2 mV-1), x of the norlog in V
     scale: only for 'ntc' (default 1). unit/id: default from the model (unit, calibration_id or sn).
     """
     ctype = getattr(cal, "calibration_type", "")
@@ -203,9 +204,12 @@ def from_redvypr(cal, scale=None, unit=None, id=None):
             coeffs.append(0.0)
     elif ctype == "linearfactor":
         coeffs = [0.0, float(cal.coeff)]
-    elif ctype == "heatflow":
-        coeffs = [0.0, float(cal.coeff) * 1000.0]      # W m-2 mV-1 -> W m-2 V-1
-        model_unit = "W/m2" if model_unit in ("", "NA", "W m-2 mV-1") else model_unit
+    elif ctype in ("heatflow", "hf_sensor"):
+        coef = cal.calibration_HF_SI if ctype == "hf_sensor" else cal.coeff
+        if coef is None:
+            raise CalibrationError("the heat flux calibration has no calibration_HF_SI")
+        coeffs = [0.0, float(coef) * 1000.0]           # W m-2 mV-1 -> W m-2 V-1
+        model_unit = "W/m2" if model_unit in ("", "NA", "W m-2", "W m-2 mV-1") else model_unit
     else:
         raise CalibrationError(f"calibration type '{ctype}' can not be used on the norlog")
     if model_unit in ("", "NA"):

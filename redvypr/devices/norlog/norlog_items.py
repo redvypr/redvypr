@@ -41,12 +41,12 @@ class BreakoutBoardV01(items.Item):
     # R_ref = the field R1 of the board (nominal if it is not set)
     SLOTS: typing.ClassVar[dict] = {
         'hf0': {'accepts': ['hf_sensor'], 'label': 'heat flux 0 (J2 1/2)',
-                'calibration': {'types': ['heatflow', 'linearfactor', 'polynom']}, 'output': {'unit': 'V'}},
+                'calibration': {'types': ['hf_sensor', 'heatflow', 'linearfactor', 'polynom']}, 'output': {'unit': 'V'}},
         'ntc0': {'accepts': ['ntc_sensor'], 'label': 'NTC 0 (J2 3/4)',
                  'calibration': {'types': ['ntc']},
                  'output': {'unit': '1', 'reference': {'field': 'R1', 'nominal': 10000}}},
         'hf1': {'accepts': ['hf_sensor'], 'label': 'heat flux 1 (J2 5/6)',
-                'calibration': {'types': ['heatflow', 'linearfactor', 'polynom']}, 'output': {'unit': 'V'}},
+                'calibration': {'types': ['hf_sensor', 'heatflow', 'linearfactor', 'polynom']}, 'output': {'unit': 'V'}},
         'ntc1': {'accepts': ['ntc_sensor'], 'label': 'NTC 1 (J2 7/8)',
                  'calibration': {'types': ['ntc']},
                  'output': {'unit': '1', 'reference': {'field': 'R1', 'nominal': 10000}}},

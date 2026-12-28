@@ -88,7 +88,7 @@ def test_items_and_metadata_window_load_with_progress(app, directory_library, tm
     r = redvypr.Redvypr(hostname='progress3')
     w = iw.RedvyprItemsWidget(redvypr_instance=r)
     assert w.load_library(directory_library) == 12
-    assert ' items loaded from ' in w.status.text() and w.status.text().endswith(' s')
+    assert ' items loaded from ' in w.status.text() and ' s, attachments: ' in w.status.text()
     assert len(r.list_items()) == 12
     w.close()
     r2 = redvypr.Redvypr(hostname='progress4')

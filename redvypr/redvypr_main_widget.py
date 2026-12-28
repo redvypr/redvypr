@@ -588,8 +588,8 @@ class redvyprWidget(QtWidgets.QWidget):
 
     def open_metadata_window(self, tab=None):
         """
-        Opens the Metadata window (tabs Generic, Items, Item types, Calibrations), one per
-        redvypr window; tab: the tab to show.
+        Opens the Metadata window (tabs Overview, Generic, Items, Item types, Calibrations),
+        one per redvypr window; tab: the tab to show (default Overview).
         """
         from redvypr.widgets.redvypr_metadata_window import RedvyprMetadataWindow
         win = getattr(self, 'metadata_window', None)
@@ -599,8 +599,7 @@ class redvyprWidget(QtWidgets.QWidget):
             self.metadata_window = win
         else:
             win.refresh()
-        if tab:
-            win.show_tab(tab)
+        win.show_tab(tab or 'Overview')
         win.show()
         win.raise_()
         return win
@@ -1457,6 +1456,7 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
 
     def confirm_unsaved_libraries(self) -> bool:
         """Asks what to do with unsaved changes of the libraries; False: do not close."""
+        from redvypr.widgets.load_progress import LoadProgress
         instance = self.redvypr_widget.redvypr
         unsaved = instance.library_unsaved()
         if not unsaved:
@@ -1472,7 +1472,8 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
         if answer != box.StandardButton.Save:
             return False
         try:
-            instance.save_metadata_libraries()
+            with LoadProgress(self, 'Saving libraries', cancel=False) as progress:
+                instance.save_metadata_libraries(progress=progress)
         except Exception as e:
             box.warning(self, 'Unsaved libraries', f'Not saved, redvypr stays open: {e}')
             return False

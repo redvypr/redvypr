@@ -1143,6 +1143,12 @@ class HexflashWidget(QtWidgets.QWidget):
         self.write_button.clicked.connect(self.write_clicked)
         self.flash_buttons_enable.append(self.write_button)
 
+        self.write_chain_button = QtWidgets.QPushButton('Flash all devices (chain)')
+        self.write_chain_button.setToolTip('Flashes all devices that answer, the device farthest from the host first. '
+                                           'Each device is verified by reading it back and restarted.')
+        self.write_chain_button.clicked.connect(self.write_chain_clicked)
+        self.flash_buttons_enable.append(self.write_chain_button)
+
         self.query_button = QtWidgets.QPushButton('Query devices')
         self.query_button.clicked.connect(self.ping_devices)
 
@@ -1160,6 +1166,7 @@ class HexflashWidget(QtWidgets.QWidget):
         self.layout.addWidget(self.read_address_range, 3, 1, 1, -1)
         self.layout.addWidget(self.write_button, 4, 1)
         self.layout.addWidget(self.write_filename, 4, 2)
+        self.layout.addWidget(self.write_chain_button, 5, 1)
         self.mac_sensor = None
 
         for b in self.command_buttons_enable:
@@ -1226,6 +1233,36 @@ class HexflashWidget(QtWidgets.QWidget):
         self.writethread = False
         self.write_button.setEnabled(True)
 
+    def write_chain_clicked(self):
+        """
+        Flashes all devices of a chain with the file, farthest device first
+        """
+        self.logger.debug('Write chain clicked')
+        filename = self.filename_write_edit.text()
+        if self.dhffl is None or len(filename) == 0:
+            self.logger.warning('Open the serial port and choose a file first')
+            return
+
+        with open(filename) as f:
+            hexdata = [l.strip() for l in f.readlines() if len(l.strip()) > 0]
+
+        comqueue = self.__comqueue
+        flasher = self.dhffl
+
+        def flash_all():
+            try:
+                flasher.flash_chain(hexdata, comqueue=comqueue, verify=True)
+            except Exception:
+                self.logger.exception('Flashing the chain failed')
+            finally:
+                self.write_callback()
+                self.write_chain_button.setEnabled(True)
+
+        self.write_button.setEnabled(False)
+        self.write_chain_button.setEnabled(False)
+        self.logger.info('Starting chain write thread')
+        threading.Thread(target=flash_all).start()
+
     def write_clicked(self):
         self.logger.debug('Write clicked')
         filename = self.filename_write_edit.text()
@@ -1243,8 +1280,9 @@ class HexflashWidget(QtWidgets.QWidget):
             f = open(filename)
             hexdata = []
             for l in f.readlines():
-                l.replace('\n','')
-                hexdata.append(l)
+                l = l.strip()
+                if len(l) > 0:
+                    hexdata.append(l)
 
             self.__data_write = hexdata
             self.__data_written = []

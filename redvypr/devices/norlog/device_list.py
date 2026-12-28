@@ -297,6 +297,7 @@ def build_device_list(status, gateway_port="", serial_rx_age_s=None, data_source
         if rid is not None:
             rloc_by_router_id[rid] = norm_rloc16(r.get("RLOC16"))
     leader_id = status.get("leader_router_id")
+    router_by_rloc = {norm_rloc16(r.get("RLOC16")): r for r in status.get("routers", []) if r.get("RLOC16")}
     for r in status.get("routers", []):
         ext = r.get("Extended MAC", "")
         if not ext or is_own(ext, r.get("RLOC16")):
@@ -343,7 +344,17 @@ def build_device_list(status, gateway_port="", serial_rx_age_s=None, data_source
             if age > DATA_SOURCE_TIMEOUT_S:
                 continue
             e = entry("", rloc)
-            e["link"] = "data only"
+            router = router_by_rloc.get(rloc)
+            if router is not None:
+                # A router of the router table without Extended MAC (no direct link to the gateway, the
+                # table lists the Extended MAC only of neighbors): reached over other routers
+                e["link"] = "multi-hop"
+                e["thread_role"] = "leader" if _int(router.get("ID")) == leader_id else "router"
+                e["path_cost"] = _int(router.get("Path Cost"))
+                nh = _int(router.get("Next Hop"))
+                e["next_hop"] = rloc_by_router_id.get(nh) if nh not in (None, 63) else None
+            else:
+                e["link"] = "data only"
             by_rloc[rloc] = e
         e["packets"] = info.get("packets", 0)
         e["last_data_s"] = age

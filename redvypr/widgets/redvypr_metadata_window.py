@@ -27,11 +27,11 @@ from redvypr.widgets.load_progress import LoadProgress
 
 logger = logging.getLogger('redvypr.widgets.metadata_window')
 
-TABS = ('Generic', 'Items', 'Item types', 'Calibrations')
+TABS = ('Overview', 'Generic', 'Items', 'Item types', 'Calibrations')
 
 
 class RedvyprMetadataWindow(QtWidgets.QWidget):
-    """Metadata of a redvypr instance: tabs Generic, Items, Item types, Calibrations."""
+    """Metadata of a redvypr instance: tabs Overview, Generic, Items, Item types, Calibrations."""
 
     def __init__(self, redvypr_instance, parent=None, tab: typing.Optional[str] = None):
         super().__init__(parent)
@@ -105,8 +105,13 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
         self.items.type_requested.connect(self.show_type)
         self.items.tree.itemSelectionChanged.connect(self._item_selected)
         self.calibrations = self._make_calibrations_tab()
+        from redvypr.widgets.redvypr_metadata_overview import RedvyprMetadataOverview
+        self.generic_tab = generic_tab
+        self.overview = RedvyprMetadataOverview(redvypr_instance=self.redvypr)
+        self.overview.target_requested.connect(self.open_target)
+        self.overview.load_requested.connect(lambda folder: self.load_library(folder=folder))
         self.tabs = QtWidgets.QTabWidget()
-        for widget, name in ((generic_tab, 'Generic'), (self.items, 'Items'), (self.types, 'Item types'),
+        for widget, name in ((self.overview, 'Overview'), (generic_tab, 'Generic'), (self.items, 'Items'), (self.types, 'Item types'),
                              (self.calibrations, 'Calibrations')):
             self.tabs.addTab(widget, name)
         self.tabs.currentChanged.connect(self._tab_changed)
@@ -120,6 +125,8 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
         lay.addWidget(self.status)
         if tab:
             self.show_tab(tab)
+        else:
+            self.overview.refresh()
         self.update_status()
 
     def _make_calibrations_tab(self):
@@ -142,6 +149,17 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
                 self.tabs.setCurrentIndex(i)
                 return self.tabs.widget(i)
         raise ValueError(f'no tab {name!r}, one of {TABS}')
+
+    def open_target(self, target: str, itemtype=None):
+        """A number of the overview was clicked."""
+        if target == 'items':
+            if itemtype is None:
+                self.show_tab('Items')
+                self.items.type_filter.setCurrentIndex(0)
+            else:
+                self.show_items_of_type(itemtype)
+        else:
+            self.show_tab({'itemtypes': 'Item types', 'calibrations': 'Calibrations', 'generic': 'Generic'}[target])
 
     def show_item(self, ref: str):
         """Shows an item in the tab Items."""
@@ -194,7 +212,7 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
                 w.refresh()
             except Exception:
                 logger.debug('refresh of a tab failed', exc_info=True)
-        if w is self.tabs.widget(0):
+        if w is self.generic_tab:
             self.generic.refresh_and_clear_filters()
 
     def _item_selected(self):
@@ -266,14 +284,11 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
         show_unsaved(self.btn_save, self.redvypr)
 
     def save_libraries(self):
-        try:
-            saved = self.redvypr.save_metadata_libraries()
-        except Exception as e:
-            self.status.setText(f'not saved: {e}')
-            return None
-        self.show_unsaved()
-        self.update_status('saved: ' + ', '.join(f'{os.path.basename(os.path.normpath(p))} ({n})'
-                                                 for p, n in saved.items()))
+        from redvypr.widgets.redvypr_items_widget import save_with_progress
+        saved, message = save_with_progress(self, self.redvypr, self.btn_save)
+        self.update_status(message)
+        if self.tabs.currentWidget() is self.overview:
+            self.overview.refresh()
         return saved
 
     def open_git(self, prefer=None):
@@ -322,7 +337,7 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
 
     # --- view ---
     def refresh(self):
-        for w in (self.items, self.types, self.calibrations):
+        for w in (self.overview, self.items, self.types, self.calibrations):
             if hasattr(w, 'refresh'):
                 try:
                     w.refresh()

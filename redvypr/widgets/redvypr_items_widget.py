@@ -7,6 +7,7 @@ parent/slot and item library files. Design: doc/source/design_items.rst.
 import datetime
 import json
 import logging
+import time
 import re
 import os
 import types
@@ -336,15 +337,48 @@ class AssignSensorDialog(QtWidgets.QDialog):
 def show_unsaved(button: QtWidgets.QPushButton, redvypr_instance):
     """'Save libraries (n)', highlighted, while there are changes not saved into a library."""
     unsaved = redvypr_instance.library_unsaved()
+    if not unsaved and time.monotonic() < (button.property('saved_until') or 0):
+        if button.text() != SAVED_TEXT:
+            button.setText(SAVED_TEXT)
+            button.setStyleSheet('QPushButton {background-color: #2e7d32; color: white; font-weight: bold;}')
+        return
     text = f'Save libraries ({len(unsaved)})' if unsaved else 'Save libraries'
     if button.property('tip') is None:
         button.setProperty('tip', button.toolTip())
-    if button.text() != text:
+    if button.text() != text or (not unsaved and button.styleSheet()):
         button.setText(text)
         button.setStyleSheet('QPushButton {background-color: #e8a33d; color: black; font-weight: bold;}'
                              if unsaved else '')
     more = f'\n... and {len(unsaved) - 15} more' if len(unsaved) > 15 else ''
     button.setToolTip('Not saved:\n' + '\n'.join(unsaved[:15]) + more if unsaved else button.property('tip'))
+
+
+SAVED_TEXT = 'Saved \u2713'
+
+
+def save_with_progress(parent, redvypr_instance, button: typing.Optional[QtWidgets.QPushButton] = None):
+    """
+    Saves the libraries with a progress dialog; button shows 'Saved' for some seconds.
+    Returns (saved, message for a status line); an error is shown in a message box and
+    returns (None, message).
+    """
+    try:
+        with LoadProgress(parent, 'Saving libraries', cancel=False) as progress:
+            saved = redvypr_instance.save_metadata_libraries(progress=progress)
+    except Exception as e:
+        logger.warning('libraries not saved', exc_info=True)
+        QtWidgets.QMessageBox.critical(parent, 'Saving libraries', f'The libraries are not saved: {e}')
+        return None, f'libraries not saved: {e}'
+    stats = redvypr_instance.last_save.values()
+    written = sum(s.get('written', 0) for s in stats)
+    removed = sum(s.get('removed', 0) for s in redvypr_instance.last_save.values())
+    names = ', '.join(f'{os.path.basename(os.path.normpath(p))}{"/" if os.path.isdir(p) else ""} ({n})'
+                      for p, n in saved.items())
+    if button is not None:
+        button.setProperty('saved_until', time.monotonic() + 3)
+        show_unsaved(button, redvypr_instance)
+    return saved, (f'{datetime.datetime.now():%H:%M} saved: {written} file{"s" if written != 1 else ""} written, '
+                   f'{removed} removed; {names}')
 
 
 class RedvyprItemsWidget(QtWidgets.QWidget):
@@ -1426,9 +1460,5 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         """Saves every loaded library file; without one asks for a file name."""
         if not self.redvypr.metadata_libraries:
             return self.save_library()
-        try:
-            saved = self.redvypr.save_metadata_libraries()
-        except Exception as e:
-            self.set_status(f'libraries not saved: {e}', error=True)
-            return
-        self.set_status('saved: ' + ', '.join(f'{os.path.basename(p)} ({n})' for p, n in saved.items()))
+        saved, message = save_with_progress(self, self.redvypr, self.btn_save_lib)
+        self.set_status(message, error=saved is None)

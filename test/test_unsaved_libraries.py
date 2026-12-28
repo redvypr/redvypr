@@ -61,7 +61,7 @@ def test_close_asks(tmp_path, monkeypatch):
     r = redvypr.Redvypr(hostname='closeask')
     r.load_metadata_library(library(tmp_path))
 
-    class Window:
+    class Window(QtWidgets.QWidget):
         redvypr_widget = type('W', (), {'redvypr': r})()
 
     box = QtWidgets.QMessageBox
@@ -77,3 +77,29 @@ def test_close_asks(tmp_path, monkeypatch):
     assert answer(box.StandardButton.Discard) and r.library_unsaved()
     assert answer(box.StandardButton.Save) and not r.library_unsaved() and len(asked) == 3
     assert app is not None
+
+
+def test_save_with_progress(tmp_path, monkeypatch):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    r = redvypr.Redvypr(hostname='savestatus')
+    r.load_metadata_library(library(tmp_path))
+    r.add_item(items.Item(itemtype='item', id='new'))
+    button = QtWidgets.QPushButton('Save libraries')
+    steps = []
+    r.save_metadata_libraries(progress=lambda *a: steps.append(a))
+    assert steps[0][0] == 'Collecting the entries' and steps[-1] == ('Writing library', 1, 2)
+    assert list(r.last_save.values()) == [{'written': 1, 'removed': 0}]
+    r.remove_item('item/new')
+    saved, message = iw.save_with_progress(None, r, button)
+    assert saved and '0 files written, 1 removed; library/ (1)' in message
+    assert button.text() == iw.SAVED_TEXT
+    r.add_item(items.Item(itemtype='item', id='other'))         # a change ends "Saved"
+    iw.show_unsaved(button, r)
+    assert button.text() == 'Save libraries (1)'
+    # an error: message box
+    shown = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, 'critical', lambda *a: shown.append(a[2]))
+    monkeypatch.setattr(r, 'save_metadata_libraries', lambda progress=None: 1 / 0)
+    assert iw.save_with_progress(None, r, button)[0] is None and 'not saved' in shown[0]
+    assert app is not None
+

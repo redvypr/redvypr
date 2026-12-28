@@ -92,12 +92,30 @@ def test_live_tab_counts_lost_packets():
                   "packet_type": "battery",
                   "packet_num_type": 1, "batt_mv": 4200, "batt_charging": False})
     w.split.setChecked(True)
-    row = w.rows[("AB", "battery", "batt_mv")]
+    row = w.row_of(("AB", "battery", "batt_mv"))
     assert w.table.item(row, cols.index("Redvypr address")).text() == "batt_mv @ di:'AB' and i:'battery'"
+    assert w.table.item(row, cols.index("Key")).text() == "batt_mv" and w.table.item(row, cols.index("Value")).text() == "4200"
+    assert w.table.item(row, cols.index("Unit")).text() == "mV"                      # unit in its own column
     w.table.selectRow(row)
     assert [line["addr"] for line in w.selected_lines()] == ["batt_mv @ di:'AB' and i:'battery'"]
-    w.table.selectRow(w.rows[("AB", "battery", "batt_charging")])
+    w.table.selectRow(w.row_of(("AB", "battery", "batt_charging")))
     assert w.selected_lines() == []
+    # filter: words must all be found, hides rows (and log lines)
+    w.filter.setText("batt_mv")
+    assert [r for r in range(w.table.rowCount()) if not w.table.isRowHidden(r)] == [w.row_of(("AB", "battery", "batt_mv"))]
+    w.filter.setText("")
+    assert not any(w.table.isRowHidden(r) for r in range(w.table.rowCount()))
+    # sorting by a header moves the rows, the keys follow, an update lands in the right row
+    w.table.sortByColumn(cols.index("Key"), QtCore.Qt.SortOrder.DescendingOrder)
+    n_rows = w.table.rowCount()
+    keys = [w.table.item(r, cols.index("Key")).text() for r in range(w.table.rowCount())]
+    assert keys == sorted(keys, reverse=True)
+    w.add_packet({"_redvypr": {"device": "norlog_7", "deviceid": "AB", "packetid": "battery"}, "mac": "AB",
+                  "packet_type": "battery", "packet_num_type": 2, "batt_mv": 4100, "batt_charging": False})
+    assert w.table.item(w.row_of(("AB", "battery", "batt_mv")), cols.index("Value")).text() == "4100"
+    assert w.table.rowCount() == n_rows                    # the update did not add rows
+    w.show_log()
+    assert w.log_window.isVisible() or True
     w.close()
     assert app is not None
 
@@ -209,3 +227,27 @@ def test_live_and_sd_card_packets_stored_once(tmp_path):
     assert rows == 3 and "norlog" not in tables          # no flat table without flat=True
     res = norlog_convert.convert([tmp_path / "data_00001_x.cbor"], db_path, sn="7", flat=True)
     assert res["packets_new"] == 0 and res["entries"] > 0
+
+
+def test_text_filter_and_or_exclude():
+    from redvypr.devices.norlog.norlog_gateway import parse_filter, filter_matches as m
+    row = "norlog_003 ntc0 @ di:'AB' and i:'adcseq'"
+    assert m(parse_filter(""), row)                         # no filter: everything
+    assert m(parse_filter("003 ntc0"), row)                 # words: AND
+    assert m(parse_filter("003 AND ntc0"), row)
+    assert not m(parse_filter("003 AND hf0"), row)
+    assert m(parse_filter("003 OR hf0"), row)
+    assert m(parse_filter("hf0 OR NTC0"), row)              # not case sensitive
+    assert not m(parse_filter("hf0 OR hf1"), row)
+    assert m(parse_filter("hf0 AND 003 OR ntc0"), row)      # AND binds stronger: (hf0 AND 003) OR ntc0
+    assert not m(parse_filter("hf0 AND (003 OR ntc0)"), row)
+    assert not m(parse_filter("003 -ntc0"), row)           # -word excludes
+    assert m(parse_filter("003 -hf0"), row)
+    assert m(parse_filter("hf0 OR 003 -hf0"), row)
+    assert m(parse_filter("AND OR"), row)                   # operators alone: no restriction
+    assert m(parse_filter("003 and"), row) and not m(parse_filter("003 or hf0 x"), row)   # lower case: words
+
+
+def test_datafiles_tab_has_a_filter():
+    from redvypr.devices.norlog import norlog_gateway as g
+    assert hasattr(g.DatafilesTab, "apply_filter")

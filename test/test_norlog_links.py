@@ -267,3 +267,21 @@ def test_update_ports_opens_and_closes(monkeypatch):
     gw.config.ports[0].connect = False
     gw.update_ports(force_scan=True)
     assert gw.ports == {}
+
+
+def test_router_without_extended_mac_is_multi_hop_not_data_only():
+    import time
+    from redvypr.devices.norlog import device_list as dl
+    status = {'extaddr': 'aa', 'rloc16': '7000', 'state': 'router',
+              'routers': [{'ID': '28', 'RLOC16': '7000', 'Extended MAC': 'aa', 'Link': '0', 'Path Cost': '0'},
+                          {'ID': '60', 'RLOC16': 'f000', 'Extended MAC': '0000000000000000', 'Link': '0',
+                           'Path Cost': '2', 'Next Hop': '32'},
+                          {'ID': '32', 'RLOC16': '8000', 'Extended MAC': 'bb', 'Link': '1', 'Path Cost': '1'}],
+              'leader_router_id': 32}
+    now = time.time()
+    devs = dl.build_device_list(status, 'COM16', 0.5, data_sources={'0xf000': {'last_seen': now, 'packets': 3},
+                                                                    '0x1234': {'last_seen': now, 'packets': 1}}, now=now)
+    by = {d['rloc16']: d for d in devs}
+    assert by['0xf000']['link'] == 'multi-hop' and by['0xf000']['thread_role'] == 'router'
+    assert by['0xf000']['path_cost'] == 2 and by['0xf000']['next_hop'] == '0x8000'
+    assert by['0x1234']['link'] == 'data only'             # not in the router table

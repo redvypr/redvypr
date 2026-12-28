@@ -164,3 +164,14 @@ def test_decode_calibrated_values():
 if __name__ == "__main__":
     import sys
     sys.exit(pytest.main(["-v", __file__]))
+
+
+def test_from_redvypr_hf_sensor_calibration():
+    import datetime
+    from redvypr.devices.sensors.calibration.sensor_and_calibration_definitions import HfCalibration
+    utc = datetime.timezone.utc
+    c = HfCalibration(calibration_date=datetime.datetime(2025, 5, 12, tzinfo=utc),
+                      date_produced=datetime.datetime(2025, 1, 1, tzinfo=utc),
+                      calibration_HF_SI=71.364, manufacturer_sn='1158')
+    p = pc.from_redvypr(c)
+    assert p.coeffs == [0.0, 71364.0] and p.unit == 'W/m2' and p.id == '1158'     # W m-2 mV-1 -> W m-2 V-1

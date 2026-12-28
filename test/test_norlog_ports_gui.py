@@ -72,6 +72,13 @@ def test_offline_ports_and_migration(widget):
     # not all ports: COM1 (no norlog) hidden
     w.show_all_ports.setChecked(False)
     assert tree_rows(w) == [(0, "COM5"), (0, "COM7")]
+    # checkbox at the left of a port: connect / disconnect
+    item = w.devices_table.topLevelItem(1)
+    assert item.text(0) == "COM7" and item.checkState(0) == QtCore.Qt.CheckState.Unchecked
+    item.setCheckState(0, QtCore.Qt.CheckState.Checked)
+    assert w.port_config("COM7").connect is True
+    w.devices_table.topLevelItem(1).setCheckState(0, QtCore.Qt.CheckState.Unchecked)
+    assert w.port_config("COM7").connect is False
     # connect COM7 with role node: stored with its USB serial number
     w.port_connect("COM7", True)
     w.port_set_role("COM7", "node")

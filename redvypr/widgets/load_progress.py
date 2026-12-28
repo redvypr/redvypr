@@ -21,7 +21,10 @@ from redvypr.metadata_sources import LoadCancelled
 class LoadProgress:
     """Callback ``progress(text, done=0, total=0)`` with a progress dialog (context manager)."""
 
-    def __init__(self, parent=None, title: str = 'Loading', delay: float = 0.3, interval: float = 0.05):
+    def __init__(self, parent=None, title: str = 'Loading', delay: float = 0.3, interval: float = 0.05,
+                 cancel: bool = True):
+        """cancel False: no Cancel button, the callback never raises (e.g. while writing files)."""
+        self.cancel = cancel
         self.delay = delay
         self.interval = interval
         self.start = time.monotonic()
@@ -29,6 +32,8 @@ class LoadProgress:
         self._text = None
         self.dialog = QtWidgets.QProgressDialog('', 'Cancel', 0, 0, parent)
         self.dialog.setWindowTitle(title)
+        if not cancel:
+            self.dialog.setCancelButton(None)
         self.dialog.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
         self.dialog.setMinimumWidth(460)
         self.dialog.setAutoClose(False)
@@ -58,7 +63,7 @@ class LoadProgress:
         self.dialog.setMaximum(max(total, 0))
         self.dialog.setValue(min(done, total) if total else 0)
         QtWidgets.QApplication.processEvents()
-        if self.dialog.wasCanceled():
+        if self.cancel and self.dialog.wasCanceled():
             raise LoadCancelled()
 
     def close(self):

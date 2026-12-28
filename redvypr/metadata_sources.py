@@ -693,25 +693,31 @@ def load_metadata_library(path: str, type_paths=None, progress=None) -> dict:
     return tag_storage(storage, f'library:{library_name(path)}', force=True)
 
 
-def save_metadata_library(path: str, storage: dict, addresses=None) -> int:
+def save_metadata_library(path: str, storage: dict, addresses=None, progress=None, stats=None) -> int:
     """
     Writes the library entries of a storage (items and calibrations) into a library
     file (storage format, without hostinfo and source), YAML or SQLite by the suffix
     (see load_metadata_library(); in an SQLite file only these addresses are replaced).
     addresses: only these (e.g. from assign_library_entries()), default all.
+    progress: callable(text, done, total) for a directory library. stats: dict in which
+    the numbers of files 'written' (changed) and 'removed' are added.
     Returns the number of addresses written.
     """
+    stats = {} if stats is None else stats
+    stats.setdefault('written', 0)
+    stats.setdefault('removed', 0)
     sections = _library_sections(storage, addresses)
     n = sum(len(v) for v in sections.values())
     if is_directory_library(path):
-        return _save_directory_library(path, sections)
+        return _save_directory_library(path, sections, progress=progress, stats=stats)
     if is_sqlite_library(path):
         out = {}
         for part in sections.values():
             out.update(part)
         _write_sqlite_items(path, out)
+        stats['written'] += 1
         return n
-    _write_text_if_changed(path, library_text(sections))
+    stats['written'] += bool(_write_text_if_changed(path, library_text(sections)))
     return n
 
 
@@ -786,7 +792,7 @@ def _write_text(path: str, text: str):
     os.replace(tmp, path)
 
 
-def _save_directory_library(path: str, sections: dict) -> int:
+def _save_directory_library(path: str, sections: dict, progress=None, stats=None) -> int:
     """
     Writes a directory library: one file per address; only changed files are written, files
     of addresses no longer in the library are removed (and their empty directories).
@@ -804,11 +810,16 @@ def _save_directory_library(path: str, sections: dict) -> int:
             files.setdefault(rel, {k: {} for k in LIBRARY_KINDS})[kind][addr] = entries
     n = 0
     written = set()
-    for rel, secs in files.items():
+    label = f'Writing {os.path.basename(path)}'
+    for i, (rel, secs) in enumerate(files.items()):
+        if progress is not None:
+            progress(label, i, len(files))
         target = os.path.join(path, rel)
         written.add(os.path.normcase(os.path.abspath(target)))
         n += sum(len(v) for v in secs.values())
-        _write_text_if_changed(target, library_text(secs))
+        changed = _write_text_if_changed(target, library_text(secs))
+        if stats is not None:
+            stats['written'] += bool(changed)
     # files of addresses that are gone (only library files: they start with the header)
     for f in directory_library_files(path):
         if os.path.normcase(os.path.abspath(f)) in written:
@@ -820,6 +831,8 @@ def _save_directory_library(path: str, sections: dict) -> int:
             continue
         if first == LIBRARY_HEADER:
             os.remove(f)
+            if stats is not None:
+                stats['removed'] += 1
             d = os.path.dirname(f)
             while os.path.normcase(os.path.abspath(d)) != os.path.normcase(os.path.abspath(path)) and \
                     os.path.isdir(d) and not os.listdir(d):

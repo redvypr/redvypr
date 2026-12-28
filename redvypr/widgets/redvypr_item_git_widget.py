@@ -330,7 +330,8 @@ class RedvyprItemGitWidget(QtWidgets.QWidget):
             return None
         self._busy(True)
         try:
-            res = self.redvypr.item_git_commit(message, prefer=self.prefer)
+            with LoadProgress(self, 'Saving libraries', cancel=False) as progress:
+                res = self.redvypr.item_git_commit(message, prefer=self.prefer, progress=progress)
         except ritem_git.GitError as e:
             self.set_status(f'not committed: {e}', error=True)
             return None

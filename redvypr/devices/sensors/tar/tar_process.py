@@ -3,6 +3,7 @@ import datetime
 import pytz
 import logging
 import queue
+import collections
 from PyQt6 import QtWidgets, QtCore, QtGui
 import qtawesome
 import time
@@ -18,6 +19,7 @@ import redvypr.devices.sensors.generic_sensor.sensor_definitions as sensor_defin
 import redvypr.devices.sensors.calibration.calibration_models as calibration_models
 from redvypr.device import RedvyprDevice, RedvyprDeviceParameter
 from redvypr.devices.sensors.tar import nmea_mac64_utils
+from redvypr.devices.sensors.tar import tar_cbor
 from redvypr.redvypr_datadict import create_redvypr_dict as redvypr_create_datadict, RedvyprDatadict
 from redvypr.metadata import add_metadata2datapacket
 
@@ -451,6 +453,7 @@ class TarProcessor():
         self.packetbuffer = {}
         self.metadata = {} # metadata per MAC
         self.np_lastpublished = -1000
+        self._cbor_seen = collections.OrderedDict()  # (mac, np) of the samples that were received as CBOR packet
         self.csv_save_data = {}
         self.sensors_datasizes = {}
         self.np_last = -1000
@@ -517,6 +520,28 @@ class TarProcessor():
 
 
     def process_rawdata(self, binary_data, t=None):
+        """
+        Processes one line of the tar. TARC lines (CBOR packet, see tar_cbor.py) are converted back
+        into the text packets (R, T, IM, dn) which are then processed like every other text packet.
+        """
+        if tar_cbor.is_tarc_line(binary_data):
+            packets = {'merged_packets': [], 'merged_tar_chain': [], 'metadata': None}
+            try:
+                lines = tar_cbor.tarc_to_text_lines(binary_data)
+            except ValueError as e:
+                logger.warning(f"Invalid TARC packet ({e}): {binary_data[:80]}")
+                return packets
+            for line in lines:
+                p = self._process_text(line, t, source_cbor=True)
+                packets['merged_packets'].extend(p['merged_packets'])
+                packets['merged_tar_chain'].extend(p['merged_tar_chain'])
+                if p['metadata'] is not None:
+                    packets['metadata'] = p['metadata']
+            return packets
+
+        return self._process_text(binary_data, t, source_cbor=False)
+
+    def _process_text(self, binary_data, t=None, source_cbor=False):
         packets = {'merged_packets':[],'merged_tar_chain':[],'metadata':None}
         #print(f"\nProcessing rawdata:{binary_data}")
         for sensor, datatype in zip(self.sensors, self.datatypes):
@@ -543,6 +568,21 @@ class TarProcessor():
                     #print(f'Found datapacket of sensor {sensor.name}\nDatatype:{datatype}\n')
                     #print(f'Processed datapacket:{data_packet_processed}')
                     mac = data_packet_processed['mac']
+                    # A sample can be received as CBOR packet and as text packets (the firmware sends the text
+                    # packets only with every n-th sample), process each sample only once
+                    try:
+                        np_packet = data_packet_processed['np_dsample']
+                    except Exception:
+                        np_packet = None
+                    if np_packet is None:
+                        np_packet = data_packet_processed['np_local']
+                    key_seen = (mac, np_packet)
+                    if source_cbor:
+                        self._cbor_seen[key_seen] = True
+                        while len(self._cbor_seen) > 512:
+                            self._cbor_seen.popitem(last=False)
+                    elif key_seen in self._cbor_seen:
+                        continue
                     if mac not in self.tar_devices.keys():
                         self.tar_devices[mac] = TarDevice(mac=mac)
 
