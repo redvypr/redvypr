@@ -147,6 +147,9 @@ class RedvyprAddress:
 
     - metadata: ``d:cam``, ``i:'test'``, ``i:42``, lists ``i:[a,b,3]``, existence ``d?:``,
       regular expressions ``i:~/^ch\\d+$/i``
+    - ``d:cam`` also matches packets without a device, with ``d:=cam`` (``d:=[a,b]``) the
+      packet must have the entry. Between two addresses there is no difference: an entry
+      missing in an address is unknown.
     - packet content: ``data > 2``, ``payload['x'] <= 1.5``, ``td == dt(2000-01-01)``,
       existence ``lon?:``
     - combined with ``and``, ``or``, ``not`` and parentheses
@@ -435,6 +438,10 @@ class RedvyprAddress:
             return self._py_node(node)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             fname = node.func.id
+            if fname == "_must" and len(node.args) == 1:
+                leaf = self._to_node(node.args[0])
+                if leaf[0] in ("eqm", "inm"):
+                    return leaf[:4] + (True,)       # fifth entry: the field must exist
             if fname == "_exists" and len(node.args) == 1:
                 arg = node.args[0]
                 key = arg.value if isinstance(arg, ast.Constant) else getattr(arg, "id", None)
@@ -520,7 +527,7 @@ class RedvyprAddress:
             key, pat, flags = m.group(2), m.group(3).replace("\\/", "/"), m.group(4) or ""
             return f"_regex({self.PREFIX_MAP.get(key, key)}, {repr(pat)}, {repr(flags)})"
 
-        rhs = safe_sub(rf'\b({prefix_group}):~/((?:\\.|[^/\\])*)/([a-zA-Z]*)', repl_pref_regex, rhs)
+        rhs = safe_sub(rf'\b({prefix_group}):=?~/((?:\\.|[^/\\])*)/([a-zA-Z]*)', repl_pref_regex, rhs)
 
         # 1. dt("ISO") literal conversion
         def repl_dt(m):
@@ -538,19 +545,24 @@ class RedvyprAddress:
 
         # 3. Prefixes (metadata keys -> __dunder__ names)
         def repl_pref_list(m):
-            key, content = m.group(2), m.group(3)
-            return f"{self.PREFIX_MAP.get(key, key)} in {self._list_to_python(content)}"
+            key, must, content = m.group(2), m.group(3), m.group(4)
+            text = f"{self.PREFIX_MAP.get(key, key)} in {self._list_to_python(content)}"
+            return f"_must({text})" if must else text
 
-        rhs = safe_sub(rf'\b({prefix_group}):\[({_LIST_ELEMENT}(?:,{_LIST_ELEMENT})*)\]', repl_pref_list, rhs)
+        rhs = safe_sub(rf'\b({prefix_group}):(=?)\[({_LIST_ELEMENT}(?:,{_LIST_ELEMENT})*)\]', repl_pref_list, rhs)
 
         def repl_pref_eq(m):
-            key, val = m.group(2), m.group(3)
+            key, must, val = m.group(2), m.group(3), m.group(4)
+            if val.startswith("="):
+                raise ValueError(f"Invalid address filter {s!r}: no value after {key}:=, a value "
+                                 f"that begins with = must be quoted")
             py_val = self._literal_to_python(val)
             if py_val == '' or py_val is None:
                 return 'True'
-            return f"{self.PREFIX_MAP.get(key, key)} == {py_val}"
+            text = f"{self.PREFIX_MAP.get(key, key)} == {py_val}"
+            return f"_must({text})" if must else text
 
-        rhs = safe_sub(rf'\b({prefix_group}):((".*?"|\'.*?\'|[^\s()]+))', repl_pref_eq, rhs)
+        rhs = safe_sub(rf'\b({prefix_group}):(=?)((".*?"|\'.*?\'|[^\s()]+))', repl_pref_eq, rhs)
         try:
             return ast.parse(rhs, mode="eval")
         except SyntaxError as e:
@@ -610,26 +622,31 @@ class RedvyprAddress:
             return self._path_get(pkt, operand[1])
         return operand[1]
 
-    def _eval(self, node, pkt, rv, soft):
+    def _eval(self, node, pkt, rv, soft, must):
+        """soft/must: result for a missing field of "d:cam"/"d:=cam"."""
         kind = node[0]
         if kind == "eqm":
             val = self._meta_get(rv, node[2])
-            return soft if val is _MISSING else val == node[3]
+            if val is _MISSING:
+                return must if len(node) > 4 else soft
+            return val == node[3]
         if kind == "and":
             for c in node[1]:
-                if not self._eval(c, pkt, rv, soft):
+                if not self._eval(c, pkt, rv, soft, must):
                     return False
             return True
         if kind == "or":
             for c in node[1]:
-                if self._eval(c, pkt, rv, soft):
+                if self._eval(c, pkt, rv, soft, must):
                     return True
             return False
         if kind == "not":
-            return not self._eval(node[1], pkt, rv, soft)
+            return not self._eval(node[1], pkt, rv, soft, must)
         if kind == "inm":
             val = self._meta_get(rv, node[2])
-            return soft if val is _MISSING else val in node[3]
+            if val is _MISSING:
+                return must if len(node) > 4 else soft
+            return val in node[3]
         if kind == "cmp":
             operands, ops = node[1], node[2]
             left = self._value(operands[0], pkt, rv)
@@ -683,19 +700,26 @@ class RedvyprAddress:
             return soft
 
     def matches_packetfilter(self, packet, soft_missing=True):
-        """True if the filter (right side) matches the packet (or the dict of an address)."""
+        """True if the filter (right side) matches the packet or address."""
+        return self._matches_filter(packet, soft_missing, False)
+
+    def _matches_filter(self, packet, soft_missing, is_address):
+        """is_address: packet is the dict of an address, its missing entries are unknown."""
         rhs = self._rhs
         if rhs is None:
             return True
         if isinstance(packet, RedvyprAddress):
             packet = packet._redvypr_dict(True)
+            is_address = True
         elif not isinstance(packet, dict):
             packet = packet.to_redvypr_dict() if hasattr(packet, "to_redvypr_dict") else packet
         rv = packet.get("_redvypr") or {}
         if rhs[0] == "eqm":
             val = self._meta_get(rv, rhs[2])
-            return soft_missing if val is _MISSING else val == rhs[3]
-        return bool(self._eval(rhs, packet, rv, soft_missing))
+            if val is _MISSING:
+                return soft_missing if (is_address or len(rhs) == 4) else False
+            return val == rhs[3]
+        return bool(self._eval(rhs, packet, rv, soft_missing, soft_missing if is_address else False))
 
     # ------------------------------------------------------------------
     # Matching & LHS
@@ -779,7 +803,8 @@ class RedvyprAddress:
             packet = RedvyprAddress(packet).to_redvypr_dict()
         if self.left_expr is None and self._rhs is None:
             return packet
-        if self._rhs is not None and not self.matches_packetfilter(packet, soft_missing=soft_missing):
+        if self._rhs is not None and not self._matches_filter(packet, soft_missing,
+                                                                 redvypr_address is not None):
             if strict:
                 raise FilterNoMatch("Packet did not match filter")
             return None
@@ -847,8 +872,11 @@ class RedvyprAddress:
         self._remove(internal)
         self._append(("eqm", internal, self.INTERNAL_TO_PATH[internal], value))
 
-    def add_filter(self, key, op, value=None, flags=""):
-        """Adds a filter (and): op in 'eq', 'in', 'regex', 'exists'."""
+    def add_filter(self, key, op, value=None, flags="", must_exist=False):
+        """
+        Adds a filter (and): op in 'eq', 'in', 'regex', 'exists'. must_exist True: as "d:=cam",
+        packets without the entry do not match ('eq' and 'in' of metadata only).
+        """
         internal = self._internal(key)
         meta = internal in self.INTERNAL_TO_PATH
         operand = ("m", internal, self.INTERNAL_TO_PATH[internal]) if meta else ("p", (internal,), internal)
@@ -869,6 +897,10 @@ class RedvyprAddress:
             leaf = ("ex", operand, "soft")
         else:
             raise ValueError(f"Unsupported operation '{op}'")
+        if must_exist:
+            if leaf[0] not in ("eqm", "inm"):
+                raise ValueError("must_exist is only for 'eq' and 'in' of metadata entries")
+            leaf += (True,)
         self._append(leaf)
 
     @staticmethod
@@ -1103,9 +1135,9 @@ class RedvyprAddress:
         if kind == "not":
             return f"not {self._node_str(node[1], 'not')}"
         if kind == "eqm":
-            return f"{self.INTERNAL_TO_PREFIX[node[1]]}:{node[3]!r}"
+            return f"{self.INTERNAL_TO_PREFIX[node[1]]}:{'=' if len(node) > 4 else ''}{node[3]!r}"
         if kind == "inm":
-            return f"{self.INTERNAL_TO_PREFIX[node[1]]}:{list(node[3])!r}"
+            return f"{self.INTERNAL_TO_PREFIX[node[1]]}:{'=' if len(node) > 4 else ''}{list(node[3])!r}"
         if kind == "cmp":
             pieces = [self._operand_str(node[1][0])]
             for op, operand in zip(node[2], node[1][1:]):
@@ -1262,7 +1294,7 @@ class RedvyprAddress:
         if kind == "not":
             return kind, self._sorted_node(node[1])
         if kind == "inm":
-            return kind, node[1], node[2], tuple(sorted(node[3], key=repr))
+            return (kind, node[1], node[2], tuple(sorted(node[3], key=repr))) + node[4:]
         if kind == "re":
             return node[:4] + ("".join(sorted(node[4])),)
         return node
@@ -1290,6 +1322,26 @@ class RedvyprAddress:
             result = left or "@"
         self._cache["key"] = result
         return result
+
+    @property
+    def is_exact(self) -> bool:
+        """
+        True if the address is an ID: a datakey and/or metadata entries with one fixed value
+        each, joined by and ("x[0] @ d:cam and i:img"). False for everything that selects:
+        or, not, lists, regular expressions, d:=cam, d?:, comparisons of data, calculations or
+        slices as datakey, "!", two values for one entry, and for the empty address.
+
+        It is not checked if the entries are sufficient to be unique, this depends on the data.
+        """
+        if self.left_expr and self._left_path is None and self._left_const is None:
+            return False
+        if self._rhs is None:
+            return bool(self.left_expr)
+        rhs = self._sorted_node(self._rhs)          # without repeated entries
+        nodes = rhs[1] if rhs[0] == "and" else (rhs,)
+        if not all(n[0] == "eqm" and len(n) == 4 and isinstance(n[3], (str, int, float)) for n in nodes):
+            return False
+        return len({n[1] for n in nodes}) == len(nodes)
 
     def __eq__(self, other):
         """
