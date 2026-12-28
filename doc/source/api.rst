@@ -1,10 +1,6 @@
 API
----
+===
 
-.. toctree::
-
-redvypr API
-___________
 .. autosummary::
    :toctree: _autosummary
    :recursive:
@@ -12,11 +8,3 @@ ___________
    redvypr.redvypr_address
    redvypr.metadata
    redvypr.redvypr_datadict
-
-
-   
-   
-   
-   
-   
-   

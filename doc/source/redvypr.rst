@@ -1,7 +1,7 @@
 .. _python: https://www.python.org
 
-Welcome to redvypr
-==================
+Overview
+========
 
 .. image:: figures/logo_v03.1.png
   :width: 250
@@ -17,17 +17,13 @@ redvypr stands for: Realtime data viewer and processor (in Python)
 Introduction
 ------------
 
-Sampling data does always require the similar tasks.
+Sampling data always requires similar tasks:
 
 - Reading data from sensors
 - Saving the data
 - Processing the raw data into meaningful units
-- Adding metainformation to the dataset, for example:
-    - time
-    - location
-    - experiment
-    - responsible person(s)
-    - project name
+- Adding metainformation to the dataset, for example time, location, experiment,
+  responsible person(s) or project name
 - Plotting data for a quicklook
 - Do a first dataanalysis
 
@@ -60,6 +56,7 @@ of threads and multiprocesses allows to work with data received from
 various sensors at different times and frequencies (asynchrone).
 
 Redvypr was designed with the following goals in mind:
+
 - Runs on small embedded systems
 - Designed to work offline and standalone, an internet connection is not necessary
 - Allows to work with asynchronously received data from multiple sensors
@@ -77,7 +74,7 @@ with redvypr. By solely using python it gives the user the flexibility
 to use the almost infinite number of python packages to read and
 process their data.
 
-Each devices runs in an own thread or an own process, which allows to
+Each device runs in an own thread or an own process, which allows to
 do multiprocessing. Time or computationally intensive tasks are not
 blocking the whole process, an example is the netCDF logger, that can
 write on-the-fly compressed data provided by different sensors
@@ -85,7 +82,7 @@ write on-the-fly compressed data provided by different sensors
 
 
 
-What it is not?
+What is it not?
 ---------------
 
 Redvypr provides the infrastructure for sensor but does not provide
@@ -97,13 +94,3 @@ well above 100 Hz and need to be processed at the same
 frequency. Despite this, redvypr is principally capable to buffer the
 data and transport larger packets, avoiding a data loss. This data can
 then be processed on lower frequencies by downstream devices.
-
-
-
-
-
-
-    
-
-
-

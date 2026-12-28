@@ -40,10 +40,10 @@ release = redvypr_version
 # Peter: from here https://pypi.org/project/sphinx-autopackagesummary/
 #extensions = ['sphinx.ext.napoleon','sphinx.ext.autosectionlabel','sphinx.ext.autosummary', 'sphinx_autopackagesummary','sphinx.ext.autodoc',]
 extensions = ['sphinx.ext.napoleon',
-              'sphinx.ext.autosectionlabel',
               'sphinx.ext.autosummary',
               'sphinx.ext.viewcode',
-              'sphinx.ext.autodoc']
+              'sphinx.ext.autodoc',
+              'myst_parser']  # the changelog is Markdown
               #'sphinxcontrib.autodoc_pydantic',]
 
 
@@ -76,8 +76,7 @@ templates_path = ['_templates']
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
 # This pattern also affects html_static_path and html_extra_path.
-# device.rst and examples.rst have no content yet
-exclude_patterns = ['*~', 'device.rst', 'examples.rst']
+exclude_patterns = ['*~']
 
 
 # -- Options for HTML output -------------------------------------------------

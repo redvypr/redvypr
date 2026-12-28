@@ -25,7 +25,8 @@ redvypr changelog
   `add_filter(..., must_exist=True)`. Older versions do not understand `:=`, update all instances of a network first.
 - `RedvyprAddress`: `is_id` (only fixed values joined by `and`), `key()` (sorted text for dictionaries) and
   `of_packet()` (fast, shared address of a packet).
-- Documentation: the chapter about addresses describes the current syntax.
+- Documentation: ordered into user guide, developer guide, reference and internals; the chapter about addresses
+  describes the current syntax, outdated parts removed.
 - Slots of an item type can declare `calibration: {types: [...]}` (suggestion) and `output: {unit, reference: {field, nominal}}`
   (what the slot delivers to the calibration: V, or the ratio with R_ref = R1 of the board). The standard NTC calibration
   (input Ohm) works with it; units that do not fit are reported.
@@ -1233,6 +1234,6 @@ redvypr changelog
 - Project initialization.
 
 
-# Notes
+## Notes
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).

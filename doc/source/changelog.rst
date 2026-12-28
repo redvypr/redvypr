@@ -1,5 +1,2 @@
-Changelog
----------
-
-.. literalinclude:: ../../redvypr/CHANGELOG.md
-   :language: markdown
+.. include:: ../../redvypr/CHANGELOG.md
+   :parser: myst_parser.sphinx_

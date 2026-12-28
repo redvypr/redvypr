@@ -1,9 +1,14 @@
 .. _design_items:
 
-Design note: items (sensors, boards, parts) in the metadata
-===========================================================
+Items: design note
+==================
 
-Status 2026-11-08, not implemented yet. Goal: information about physical
+.. note::
+
+   Internal working note for developers. The items are implemented (see `Steps`_), planned are the
+   item index (`Performance: item index (planned)`_) and the `Open points`_.
+
+Goal: information about physical
 things (a logger, an add-on board, a sensor, a cable, a housing) is kept in
 the redvypr metadata, with history. The state of a measurement setup at any
 time (which sensor was on which channel) is derived from these metadata, not

@@ -1,27 +1,42 @@
-.. redvypr documentation master file, created by
-   sphinx-quickstart on Thu Oct 14 21:11:15 2021.
-   You can adapt this file completely to your liking, but it should at least
-   contain the root `toctree` directive.
+redvypr
+=======
 
-Welcome to redvypr's documentation!
-===================================
+redvypr (REaltime Data Viewer and PRocessor in PYthon) connects sensors and devices, and plots,
+processes, redistributes and saves their data.
 
 .. toctree::
    :maxdepth: 2
-   :caption: Contents:
+   :caption: Getting started
 
-   redvypr.rst
-   installation.rst
-   design.rst
-   config.rst
-   metadata.rst
-   design_items.rst
-   api.rst
-   changelog.rst
+   redvypr
+   installation
 
-Indices and tables
-==================
+.. toctree::
+   :maxdepth: 2
+   :caption: User guide
+
+   data_packets
+   addresses
+   metadata
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Developer guide
+
+   config
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Reference
+
+   api
+   changelog
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Internals
+
+   design_items
 
 * :ref:`genindex`
 * :ref:`modindex`
-* :ref:`search`
