@@ -31,6 +31,9 @@ redvypr changelog
 - Removed: calibrations within a sensor of generic_sensor (`calibrations`, `autofindcalibration` and
   "Blank Sensor"), they did not work any more. Use the calibration assignments of the device.
 - `device.get_metadata()` raised an error.
+- generic_sensor: with the sensor `S4LB` the device did not start.
+- generic_sensor: `NMEA0183_RMC` gave the longitude with the wrong sign (east was negative). A sensor
+  saved in a configuration keeps the old formula, add it again.
 
 ## [0.9.24] - 2026-12-28
 

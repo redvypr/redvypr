@@ -127,21 +127,13 @@ class BinarySensor(Sensor):
             metadata_address = RedvyprAddress(device=device, packetid=packetid)
             data_packet = add_metadata2datapacket(data_packet, address=metadata_address,
                                                   metadict=metadata)
-        for key_input in self.calibrations_raw.keys():
+        for key_input, calibration in self.calibrations_raw.items():
             flag_metadata = True
-
-            calibration = self.calibrations_raw[key_input]
-            unit = calibration.unit
-            unit_input = calibration.unit_input
-            key_result = calibration.parameter_result
-            if (key_input is not None) and (unit_input is not None):
-                metadata_address = RedvyprAddress(device=device, datakey=key_input)
-                data_packet = add_metadata2datapacket(data_packet, address=metadata_address, metadata=unit_input)
-                #data_packet = add_metadata2datapacket(data_packet, key_input, metadata=unit_input)
-            if (key_result is not None) and (unit is not None):
-                metadata_address = RedvyprAddress(device=device, datakey=key_result)
-                data_packet = add_metadata2datapacket(data_packet, address=metadata_address, metadata=unit)
-
+            # The key that holds the result, see binary_process
+            key_result = calibration.datakey_result or key_input
+            metadata = {key_result: {'unit': calibration.unit}}
+            data_packet = add_metadata2datapacket(data_packet, address=RedvyprAddress(device=device, packetid=packetid),
+                                                  metadict=metadata)
 
         if flag_metadata:
             return data_packet
@@ -317,9 +309,9 @@ s4l_binary_format = {'counter32': '<L','adc16':'<h'}
 Vref = 3.0 # Reference voltage in V
 coeff_fac = Vref/2**15
 coeff_fac_counter = 1/1024
-calibration_adc16 = CalibrationLinearFactor(parameter_result='adc(V)', coeff=coeff_fac,
+calibration_adc16 = CalibrationLinearFactor(coeff=coeff_fac,
                                             unit='V', unit_input='counts')
-calibration_counter32 = CalibrationLinearFactor(parameter_result='counter(s)', coeff=coeff_fac_counter,
+calibration_counter32 = CalibrationLinearFactor(coeff=coeff_fac_counter,
                                                 unit='s', unit_input='counts')
 calibrations_raw = {'adc16':calibration_adc16,'counter32':calibration_counter32}
 S4LB = BinarySensor(name='S4LB', regex_split=s4l_split, binary_format=s4l_binary_format,
@@ -339,7 +331,7 @@ nmea_rmc_test1 = b'$GPRMC,162614.22,A,5230.5900,N,01322.3900,E,10.0,90.0,131006,
 nmea_rmc_test2 = b'$GPRMC,090413,V,,,,,,,310724,,,N*46\r\n'
 nmea_rmc_packetid_format = 'RMC_{packetid_rawdata}_{publisher_rawdata}_{devid}'
 latevalstr = '(float(data_packet["latstr"][0:2])+float(data_packet["latstr"][2:])/60)*(float(data_packet["NS"]=="N")-float(data_packet["NS"]=="S"))'
-lonevalstr = '(float(data_packet["lonstr"][0:3])+float(data_packet["lonstr"][3:])/60)*(float(data_packet["EW"]=="W")-float(data_packet["EW"]=="E"))'
+lonevalstr = '(float(data_packet["lonstr"][0:3])+float(data_packet["lonstr"][3:])/60)*(float(data_packet["EW"]=="E")-float(data_packet["EW"]=="W"))'
 timeevalstr = 'dateutil.parser.parse(data_packet["date"] + " " + data_packet["time"] + "UTC",yearfirst=False).timestamp()'
 nmea_calibration_python_str = {'lat':latevalstr,'lon':lonevalstr,'t':timeevalstr}
 NMEARMC = BinarySensor(name='NMEA0183_RMC', regex_split=nmea_rmc_split,
