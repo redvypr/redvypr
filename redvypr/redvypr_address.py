@@ -148,7 +148,9 @@ class RedvyprAddress:
     - metadata: ``d:cam``, ``i:'test'``, ``i:42``, lists ``i:[a,b,3]``, existence ``d?:``,
       regular expressions ``i:~/^ch\\d+$/i``
     - ``d:cam`` also matches packets without a device, with ``d:=cam`` (``d:=[a,b]``) the
-      packet must have the entry. Between two addresses there is no difference: an entry
+      packet must have the entry
+    - comparisons of the packet content (``data > 2``) and regular expressions always need the
+      value: ``temp > 5`` does not match packets without ``temp``. Between two addresses there is no difference: an entry
       missing in an address is unknown.
     - packet content: ``data > 2``, ``payload['x'] <= 1.5``, ``td == dt(2000-01-01)``,
       existence ``lon?:``
@@ -623,7 +625,11 @@ class RedvyprAddress:
         return operand[1]
 
     def _eval(self, node, pkt, rv, soft, must):
-        """soft/must: result for a missing field of "d:cam"/"d:=cam"."""
+        """
+        Results for a missing field: soft for "d:cam", must for "d:=cam" and for the packet
+        content ("temp > 5"). must is False for a packet, for an address (where the field is
+        unknown, not missing) it is the same as soft.
+        """
         kind = node[0]
         if kind == "eqm":
             val = self._meta_get(rv, node[2])
@@ -650,10 +656,12 @@ class RedvyprAddress:
         if kind == "cmp":
             operands, ops = node[1], node[2]
             left = self._value(operands[0], pkt, rv)
+            if left is _MISSING:
+                return soft if operands[0][0] == "m" else must
             for op, operand in zip(ops, operands[1:]):
                 right = self._value(operand, pkt, rv)
-                if left is _MISSING or right is _MISSING:
-                    return soft
+                if right is _MISSING:
+                    return soft if operand[0] == "m" else must
                 try:
                     if not _OP_FUNC[op](left, right):
                         return False
@@ -676,17 +684,18 @@ class RedvyprAddress:
             return node[2].search(str(val)) is not None
         if kind == "truthy":
             val = self._value(node[1], pkt, rv)
-            return soft if val is _MISSING else bool(val)
+            if val is _MISSING:
+                return soft if node[1][0] == "m" else must
+            return bool(val)
         if kind == "true":
             return True
         if kind == "py":
-            return self._eval_py(node, pkt, rv, soft)
+            return self._eval_py(node, pkt, rv, soft, must)
         raise ValueError(f"unknown filter node {kind!r}")
 
-    def _eval_py(self, node, pkt, rv, soft):
+    def _eval_py(self, node, pkt, rv, soft, must):
         """Fallback filter expression: eval() with the packet content and the metadata fields."""
-        placeholder = SoftPlaceholder(soft)
-        locals_map = {name: placeholder for name in node[3]}
+        locals_map = {name: SoftPlaceholder(soft if name in self.INTERNAL_TO_PATH else must) for name in node[3]}
         locals_map.update({k: v for k, v in pkt.items() if k != "_redvypr"})
         for internal, path in self._META_ORDER:
             val = self._meta_get(rv, path)
@@ -696,8 +705,12 @@ class RedvyprAddress:
                            "True": True, "False": False, "None": None, "packet": pkt})
         try:
             return bool(eval(node[1], {"__builtins__": {}}, locals_map))
+        except (KeyError, IndexError):          # e.g. payload['x'] * 2 > 5 without 'x'
+            return must
         except Exception:
-            return soft
+            missing = any(isinstance(locals_map[name], SoftPlaceholder) and name not in self.INTERNAL_TO_PATH
+                          for name in node[3])
+            return must if missing else soft
 
     def matches_packetfilter(self, packet, soft_missing=True):
         """True if the filter (right side) matches the packet or address."""
@@ -713,6 +726,8 @@ class RedvyprAddress:
             is_address = True
         elif not isinstance(packet, dict):
             packet = packet.to_redvypr_dict() if hasattr(packet, "to_redvypr_dict") else packet
+        elif type(packet) is not dict:
+            packet = dict(packet)       # a RedvyprDatadict returns None for a missing key
         rv = packet.get("_redvypr") or {}
         if rhs[0] == "eqm":
             val = self._meta_get(rv, rhs[2])
@@ -741,20 +756,23 @@ class RedvyprAddress:
         packet : dict or RedvyprAddress
             The data packet or address to test against.
         soft_missing : bool
-            If True, a filter field missing in the target counts as a match.
+            If True, a metadata field ("d:cam") missing in the target counts as a match. It has no
+            effect on fields a packet must have ("d:=cam", "temp > 5").
         """
+        if isinstance(packet, dict) and type(packet) is not dict:
+            packet = dict(packet)           # a RedvyprDatadict returns None for a missing key
         if not self.matches_packetfilter(packet, soft_missing=soft_missing):
             return False
 
         if self.left_expr == "!":
             try:
-                self.__call__(packet, strict=True)
+                self.__call__(packet, strict=True, soft_missing=soft_missing)
                 return True
             except (KeyError, FilterNoMatch):
                 return False
 
         try:
-            self.__call__(packet)
+            self.__call__(packet, soft_missing=soft_missing)
             return True
         except Exception:
             # A packet without the data of the datakey does not match
@@ -777,7 +795,7 @@ class RedvyprAddress:
             If True, raise an exception if the filter does not match (FilterNoMatch) or the
             datakey is missing (KeyError); otherwise return None.
         soft_missing : bool, optional
-            If True, filter fields missing in the packet count as a match.
+            If True, metadata fields ("d:cam") missing in the packet count as a match, see matches().
 
         Returns
         -------

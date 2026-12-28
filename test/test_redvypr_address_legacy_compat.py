@@ -46,6 +46,10 @@ def _packets():
 
 
 PACKETS = _packets()
+# Compared packet content of ADDRESSES. Intended change: a packet without it does not match (before: a match)
+COMPARED = {"@ data2 == 10": "data2", "@d:cam and data2 != 3": "data2", "@ 1 < x < 5": "x",
+            "data[0] @ td==dt(2000-01-01)": "td",
+            "data[0]@td_utc>=dt('1999-12-05T10:48:04.762994+00:00')": "td_utc"}
 FORMATS = [None, "k,i", "d,i", "k,d,i", "i,p,d,h,u,a,di,s,si", "k,i,h,d,p,di,si,s", "u,a,h,d,i", "k"]
 
 
@@ -67,6 +71,10 @@ def test_same_as_legacy(addr):
         assert new.to_redvypr_dict(include) == old.to_redvypr_dict(include)
     assert _safe(new.get_datakeyentries) == _safe(old.get_datakeyentries)
     for i, pkt in enumerate(PACKETS):
+        if addr in COMPARED and COMPARED[addr] not in pkt:
+            assert not new.matches_packetfilter(pkt) and not new.matches(pkt), i
+            assert new(pkt, strict=False) is None, i
+            continue
         assert _safe(lambda: new.matches_packetfilter(pkt)) == _safe(lambda: old.matches_packetfilter(pkt)), i
         assert _safe(lambda: new(pkt, strict=False)) == _safe(lambda: old(pkt, strict=False)), i
         assert _safe(lambda: new(pkt)) == _safe(lambda: old(pkt)), i
