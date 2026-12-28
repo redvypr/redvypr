@@ -31,6 +31,8 @@ redvypr changelog
 - generic_sensor: `Sensor` and `BinarySensor` are one class; `binary_format`, `str_format`,
   `datakey_metadata` and `calibrations_raw` are one list `fields`. Old configurations are read,
   a polynomial in `calibrations_raw` is not. Configurations saved now cannot be read by older versions.
+- generic_sensor: `calibration_python_str` removed, a configuration could run any Python code. The
+  field types `nmea_coordinate` and `nmea_time` replace it for NMEA, other expressions are ignored.
 - Removed: calibrations within a sensor of generic_sensor (`calibrations`, `autofindcalibration` and
   "Blank Sensor"), they did not work any more. Use the calibration assignments of the device.
 - `device.get_metadata()` raised an error.

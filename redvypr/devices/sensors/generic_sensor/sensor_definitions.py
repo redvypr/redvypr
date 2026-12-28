@@ -3,7 +3,6 @@ Sensor definitions
 """
 import typing
 import datetime
-import dateutil
 import pydantic
 import struct
 import re
@@ -32,6 +31,37 @@ def array(byte_string):
 TEXT_TYPES = {'str': decode_utf8, 'int': int, 'float': float, 'array': array}
 
 
+def nmea_coordinate(value: str, hemisphere: str) -> float:
+    """(d)ddmm.mmmm and N, S, E or W -> degrees, north and east positive."""
+    sign = {'N': 1, 'E': 1, 'S': -1, 'W': -1}[hemisphere]
+    minutes = (value.index('.') if '.' in value else len(value)) - 2
+    return sign * (float(value[:minutes]) + float(value[minutes:]) / 60)
+
+
+def nmea_time(date: str, time_of_day: str) -> float:
+    """ddmmyy and hhmmss(.ss) in UTC -> unix time."""
+    fmt = '%d%m%y %H%M%S.%f' if '.' in time_of_day else '%d%m%y %H%M%S'
+    t = datetime.datetime.strptime(date + ' ' + time_of_day, fmt)
+    return t.replace(tzinfo=datetime.timezone.utc).timestamp()
+
+
+#: Types of fields that are computed from other fields (source)
+COMPUTED_TYPES = {'nmea_coordinate': nmea_coordinate, 'nmea_time': nmea_time}
+
+#: Python expressions of older configurations (calibration_python_str) and the fields that replace them
+_OLD_LAT = ('(float(data_packet["latstr"][0:2])+float(data_packet["latstr"][2:])/60)'
+            '*(float(data_packet["NS"]=="N")-float(data_packet["NS"]=="S"))')
+_OLD_LON = '(float(data_packet["lonstr"][0:3])+float(data_packet["lonstr"][3:])/60)'
+_OLD_EXPRESSIONS = {
+    _OLD_LAT: ('nmea_coordinate', ['latstr', 'NS']),
+    _OLD_LON + '*(float(data_packet["EW"]=="E")-float(data_packet["EW"]=="W"))': ('nmea_coordinate', ['lonstr', 'EW']),
+    # this one had the wrong sign
+    _OLD_LON + '*(float(data_packet["EW"]=="W")-float(data_packet["EW"]=="E"))': ('nmea_coordinate', ['lonstr', 'EW']),
+    'dateutil.parser.parse(data_packet["date"] + " " + data_packet["time"] + "UTC",yearfirst=False).timestamp()':
+        ('nmea_time', ['date', 'time']),
+}
+
+
 
 class FieldDefinition(pydantic.BaseModel):
     """
@@ -43,8 +73,10 @@ class FieldDefinition(pydantic.BaseModel):
 
     type: typing.Optional[str] = pydantic.Field(
         default=None, description='str, int, float, array or a struct format for binary data, e.g. "<h" '
-                                  '(https://docs.python.org/3/library/struct.html). Without a type the entry '
-                                  'only describes a computed value')
+                                  '(https://docs.python.org/3/library/struct.html), or nmea_coordinate / '
+                                  'nmea_time computed from source')
+    source: typing.Optional[typing.List[str]] = pydantic.Field(
+        default=None, description='Fields a computed value is made of: [value, N/S/E/W] or [date, time]')
     unit: typing.Optional[str] = pydantic.Field(default=None, description='Unit of the value, after scale')
     description: typing.Optional[str] = pydantic.Field(default=None)
     scale: typing.Optional[float] = pydantic.Field(default=None, description='Fixed factor of the raw value')
@@ -58,7 +90,10 @@ class FieldDefinition(pydantic.BaseModel):
 
     @pydantic.model_validator(mode='after')
     def _check(self):
-        if self.type is not None:
+        if self.type in COMPUTED_TYPES:
+            if self.source is None or len(self.source) != 2:
+                raise ValueError('Type "{}" needs two entries in source'.format(self.type))
+        elif self.type is not None:
             if self.type.lower() in TEXT_TYPES:
                 self.type = self.type.lower()
             else:
@@ -91,7 +126,7 @@ class FieldDefinition(pydantic.BaseModel):
 
     def metadata(self, name) -> dict:
         """{datakey: metadata} of this field"""
-        info = {k: v for k, v in self.model_dump().items() if k not in ('type', 'unit', 'scale', 'result')}
+        info = {k: v for k, v in self.model_dump().items() if k not in ('type', 'source', 'unit', 'scale', 'result')}
         out = {name: info}
         if self.unit is not None:
             # The unit belongs to the scaled value
@@ -101,8 +136,9 @@ class FieldDefinition(pydantic.BaseModel):
 
 def _fields_of_old_configuration(data: dict) -> dict:
     """
-    Sensors described the values in binary_format, str_format, datakey_metadata and
-    calibrations_raw: translates these entries into fields.
+    Sensors described the values in binary_format, str_format, datakey_metadata,
+    calibrations_raw and calibration_python_str: translates these entries into fields.
+    Python expressions are not evaluated any more, only the known NMEA ones are replaced.
     """
     fields = {}
     for key in ('binary_format', 'str_format'):
@@ -126,6 +162,16 @@ def _fields_of_old_configuration(data: dict) -> dict:
         if result and result != name:
             field['result'] = result
     fields.update(data.get('fields') or {})
+    for name, expression in (data.pop('calibration_python_str', None) or {}).items():
+        known = _OLD_EXPRESSIONS.get(str(expression).split('\n')[0])
+        if known is None:
+            logger.warning('Sensor "{}": the Python expression of "{}" is not supported any more and is '
+                           'ignored.'.format(data.get('name'), name))
+            continue
+        field = fields.get(name) or {}
+        if isinstance(field, pydantic.BaseModel):
+            field = field.model_dump()
+        fields[name] = dict(field, type=known[0], source=list(known[1]))
     return fields
 
 
@@ -146,7 +192,6 @@ class Sensor(pydantic.BaseModel):
     packetid_format: typing.Optional[str] = pydantic.Field(default=None,description='Format of the packetid of the datapacket')
     device_format: typing.Optional[str] = pydantic.Field(default=None,
                                                            description='Format of the device of the datapacket')
-    calibration_python_str: typing.Optional[dict] = pydantic.Field(default=None, description='A python str that is evaluated and processes the raw data')
 
     @pydantic.model_validator(mode='before')
     @classmethod
@@ -157,7 +202,8 @@ class Sensor(pydantic.BaseModel):
         if data.get('calibrations'):
             logger.warning('Sensor "{}": calibrations within a sensor are not supported any more and are '
                            'ignored, use the calibration assignments of the device.'.format(data.get('name')))
-        if any(k in data for k in ('binary_format', 'str_format', 'datakey_metadata', 'calibrations_raw')):
+        if any(k in data for k in ('binary_format', 'str_format', 'datakey_metadata', 'calibrations_raw',
+                                  'calibration_python_str')):
             data['fields'] = _fields_of_old_configuration(data)
         return data
 
@@ -234,23 +280,17 @@ class Sensor(pydantic.BaseModel):
             redict = rematch.groupdict()
             for keyname, raw in redict.items():
                 field = self.fields.get(keyname)
-                if field is not None and field.type is not None:
+                if field is not None and field.type is not None and field.type not in COMPUTED_TYPES:
                     data_packet[keyname] = field.convert(raw)
                     flag_data = True
 
-            if self.calibration_python_str is not None:
-                logger.debug('Found a python calibration eval str, applying')
-                for keyname_eval in self.calibration_python_str:
-                    evalcommand = self.calibration_python_str[keyname_eval]
-                    evalcommand = evalcommand.split('\n')[0]
-                    evalstr_full = 'data_packet[keyname_eval]=' + evalcommand
-                    #print('Evalstr full',evalstr_full)
+            # Values computed from other values
+            for keyname, field in self.fields.items():
+                if field.type in COMPUTED_TYPES:
                     try:
-                        exec(evalstr_full)
-                    except:
-                        logger.info('Could not evaluate command',exc_info=True)
-                    #print('Data packet',data_packet)
-
+                        data_packet[keyname] = COMPUTED_TYPES[field.type](*(data_packet[k] for k in field.source))
+                    except Exception:
+                        logger.debug('Could not compute "{}"'.format(keyname), exc_info=True)
 
             # Fixed factors
             for keyname, field in self.fields.items():
@@ -329,23 +369,19 @@ nmea_rmc_split = b'\$(?P<devid>[A-Z]+)RMC,(?P<time>[0-9.]+),(?P<status>[A-Z]+),(
 nmea_rmc_fields = {'devid': 'str', 'time': {'type': 'str', 'unit': 'HHMMSS', 'description': 'GNSS in UTC'},
                    'date': 'str', 'latstr': 'str', 'lonstr': 'str', 'NS': 'str', 'EW': 'str',
                    'speed': 'float', 'course': 'float',
-                   # computed, see calibration_python_str
-                   'lat': {'unit': 'degN'}, 'lon': {'unit': 'degE'}}
+                   'lat': {'type': 'nmea_coordinate', 'source': ['latstr', 'NS'], 'unit': 'degN'},
+                   'lon': {'type': 'nmea_coordinate', 'source': ['lonstr', 'EW'], 'unit': 'degE'},
+                   't': {'type': 'nmea_time', 'source': ['date', 'time']}}
 nmea_rmc_test1 = b'$GPRMC,162614.22,A,5230.5900,N,01322.3900,E,10.0,90.0,131006,1.2,E,A*13\r\n'
 #nmea_rmc_test2 = b'$GPRMC,090413.788,V,,,,,,,310724,,,N*46\r\n'
 nmea_rmc_test2 = b'$GPRMC,090413,V,,,,,,,310724,,,N*46\r\n'
 nmea_rmc_packetid_format = 'RMC_{packetid_rawdata}_{publisher_rawdata}_{devid}'
-latevalstr = '(float(data_packet["latstr"][0:2])+float(data_packet["latstr"][2:])/60)*(float(data_packet["NS"]=="N")-float(data_packet["NS"]=="S"))'
-lonevalstr = '(float(data_packet["lonstr"][0:3])+float(data_packet["lonstr"][3:])/60)*(float(data_packet["EW"]=="E")-float(data_packet["EW"]=="W"))'
-timeevalstr = 'dateutil.parser.parse(data_packet["date"] + " " + data_packet["time"] + "UTC",yearfirst=False).timestamp()'
-nmea_calibration_python_str = {'lat':latevalstr,'lon':lonevalstr,'t':timeevalstr}
 NMEARMC = Sensor(name='NMEA0183_RMC', regex_split=nmea_rmc_split,
                        fields=nmea_rmc_fields,
                        description=nmea_rmc_description,
                        example_data=nmea_rmc_test1,
                        datastream=RedvyprAddress('data@'),
-                       packetid_format=nmea_rmc_packetid_format,
-                       calibration_python_str=nmea_calibration_python_str)
+                       packetid_format=nmea_rmc_packetid_format)
 
 
 # TAR (temperature array)

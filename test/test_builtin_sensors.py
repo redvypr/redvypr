@@ -154,3 +154,30 @@ def test_configuration_round_trip():
 def test_wrong_field(field):
     with pytest.raises(ValueError):
         sd.Sensor(fields={'x': field})
+
+
+def old_nmea_configuration(expressions):
+    fields = {k: v for k, v in sd.nmea_rmc_fields.items() if k != 't'}
+    fields.update(lat={'unit': 'degN'}, lon={'unit': 'degE'})
+    return dict(name='NMEA0183_RMC', regex_split=sd.nmea_rmc_split, datastream='data@', fields=fields,
+                packetid_format=sd.nmea_rmc_packetid_format, calibration_python_str=expressions)
+
+
+def test_old_nmea_configuration():
+    """The former expressions are replaced by computed fields, the wrong sign of the longitude included."""
+    expressions = {name: expression for expression, name in zip(sd._OLD_EXPRESSIONS, ['lat', 'x', 'lon', 't'])
+                   if name != 'x'}
+    sensor = sd.Sensor.model_validate(old_nmea_configuration(expressions))
+    assert sensor.fields == sd.NMEARMC.fields
+
+
+def test_other_python_expressions_are_not_run(caplog):
+    sensor = sd.Sensor.model_validate(old_nmea_configuration({'x': 'open("evaluated", "w")'}))
+    packet = sensor.datapacket_process(raw_packet(sd.nmea_rmc_test1))[0]
+    assert 'x' not in packet and 'not supported' in caplog.text
+
+
+def test_nmea_without_position():
+    packet = sensor_of('NMEA0183_RMC').datapacket_process(raw_packet(sd.nmea_rmc_test2))[0]
+    assert 'lat' not in packet and 'lon' not in packet
+    assert packet['t'] == datetime.datetime(2024, 7, 31, 9, 4, 13, tzinfo=datetime.timezone.utc).timestamp()
