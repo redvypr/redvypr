@@ -363,6 +363,8 @@ The device subscribes the filters, converts every matching packet (calibration o
 valid at the packet time, or by uuid) and publishes it with the results. The calibrations come
 from the metadata libraries of the instance (``Device.thread_start()`` hands the ones the
 assignments name to the thread) and from the calibrations of the configuration.
+The assignments also apply to the packets of the device's own sensors (e.g. ``np @ d:'tar_b2'``),
+before they are published: one packet with the converted data, at the time of the raw data.
 
 **Configuration and items are compatible.** The assignments of a configuration are metadata:
 one entry per filter address, key ``calibration_assignment`` (value: sn, type, uuid, result,

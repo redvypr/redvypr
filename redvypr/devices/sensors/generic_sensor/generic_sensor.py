@@ -21,6 +21,7 @@ import qtawesome
 
 import redvypr.metadata
 from redvypr.redvypr_datadict import check_for_command
+from redvypr.packet_statistic import treat_datadict
 from  redvypr.redvypr_datadict import create_redvypr_dict as redvypr_create_datadict
 #import redvypr.config as redvypr_config
 from redvypr.redvypr_address import RedvyprAddress
@@ -74,6 +75,22 @@ class DeviceCustomConfig(pydantic.BaseModel):
 
 
 
+def apply_to_sensor_packet(assignments, packet, calibrations, device_info, at_time=None):
+    """
+    Applies the calibration assignments to a packet of a sensor of this device, which the device
+    does not receive itself. The filters are compared with the packet as it will be published,
+    publisher and host included. Returns the converted packet, or the packet itself.
+    """
+    view = copy.deepcopy(dict(packet))
+    treat_datadict(view, device_info['device'], copy.deepcopy(device_info['hostinfo']), 0, time.time())
+    converted, applied = cass.apply_assignments(assignments, view, calibrations, at_time=at_time)
+    if not applied:
+        return packet
+    # redvypr adds publisher, host etc. when the packet is published
+    converted['_redvypr'] = copy.deepcopy(packet['_redvypr'])
+    return converted
+
+
 def start(device_info, config = None, dataqueue = None, datainqueue = None, statusqueue = None):
     funcname = __name__ + '.start():'
     logger.debug(funcname)
@@ -124,6 +141,14 @@ def start(device_info, config = None, dataqueue = None, datainqueue = None, stat
                 if type(sensordata) is list: # List means that there was a valid packet
                     for data_packet in sensordata:
                         #print('Publishing data_packet',data_packet)
+                        if config.calibration_assignments:
+                            try:
+                                # The calibration valid at the time of the raw data
+                                data_packet = apply_to_sensor_packet(
+                                    config.calibration_assignments, data_packet, assignment_calibrations,
+                                    device_info, at_time=data.get('_redvypr', {}).get('t'))
+                            except Exception:
+                                logger.info('Could not apply the calibration assignments', exc_info=True)
                         dataqueue.put(data_packet)
 
 
