@@ -1,15 +1,10 @@
 Design
 ======
 
-.. _design_addressing:
-Addressing data packets and content with RedvyprAddress
--------------------------------------------------------
-
-
 Dataflow and addressing
 -----------------------
 
-Each redvypr instance has a hostinfo dictionary the is created with ``create_hostinfo(hostname=...)``::
+Each redvypr instance has a hostinfo dictionary that is created with ``create_hostinfo(hostname=...)``::
 
     import redvypr
     hostinfo = redvypr.create_hostinfo(hostname='someredvypr')
@@ -19,8 +14,8 @@ Each redvypr instance has a hostinfo dictionary the is created with ``create_hos
 
 gives as result::
 
-   Hostinfo {'hostname': 'someredvypr', 'tstart': 1723380212.3953316, 'addr': '192.168.178.157', 'uuid': '118902019882015-126'}
-   Hostinfo redvypr {'hostname': 'otherredvypr', 'tstart': 1723380212.3956072, 'addr': '192.168.178.157', 'uuid': '118902019882015-250'}
+   Hostinfo {'host': 'someredvypr', 'tstart': 1723380212.3953316, 'addr': '192.168.178.157', 'uuid': '118902019882015-126'}
+   Hostinfo redvypr {'host': 'otherredvypr', 'tstart': 1723380212.3956072, 'addr': '192.168.178.157', 'uuid': '118902019882015-250'}
 
    
 Devices added to redvypr have a unique `name`, if more than one device of the same kind is added, redvypr automatically changes the name if necessary::
@@ -33,10 +28,12 @@ Devices added to redvypr have a unique `name`, if more than one device of the sa
    r.add_device('redvypr.devices.test.test_device')
    print('Device 0 name',r.devices[0]['device'].name)
    print('Device 1 name',r.devices[1]['device'].name)
+
 yields::
 
    Device 0 name test_device
    Device 1 name test_device_1
+
 This information is the base to identify a datapacket. In the following a number is published by a device, typically in the `start()` function::
 
 
@@ -47,7 +44,7 @@ This information is the base to identify a datapacket. In the following a number
    r1 = r.add_device('redvypr.devices.test.test_device_bare')
    # Add a receiving device
    r2 = r.add_device('redvypr.devices.test.test_device_receive')
-   r2.subscribe_address('*')
+   r2.subscribe_address('@')   # all packets
    # Clean the queue first
    print('Cleaning the queue')
    while True:
@@ -63,16 +60,18 @@ This information is the base to identify a datapacket. In the following a number
    print('Wait for the data to be received by the second device')
    data = r2.datainqueue.get(block=True)
    print('Got data from r1\n',data)
+
 The last statement shows a dictionary of the form::
 
    Got data from r1
    {'data': 3.1415, '_redvypr': {'tag': {'118902019882015-047': 1}, 'device': 'test_device_bare',
-    'packetid': 'test_device_bare', 'host': {'hostname': 'otherredvypr', 'tstart': 1723435291.4256065,
+    'packetid': 'test_device_bare', 'host': {'host': 'otherredvypr', 'tstart': 1723435291.4256065,
      'addr': '192.168.178.157', 'uuid': '118902019882015-047'},
-     'localhost': {'hostname': 'otherredvypr', 'tstart': 1723435291.4256065, 'addr': '192.168.178.157',
+     'localhost': {'host': 'otherredvypr', 'tstart': 1723435291.4256065, 'addr': '192.168.178.157',
      'uuid': '118902019882015-047'}, 'publisher': 'test_device_bare', 't': 1723435292.030152,
      'devicemodulename': 'redvypr.devices.test.test_device_bare', 'numpacket': 5},
      't': 1723435292.030152}
+
 Out of a simple number a dictionary was created, which are called datapackets. Creating and dealing with datapackets
 is one of the major tasks of redvypr.
 A redvypr packet can be received and sent by another redvypr instance::
@@ -84,7 +83,7 @@ A redvypr packet can be received and sent by another redvypr instance::
    r1 = r.add_device('redvypr.devices.test.test_device_bare')
    # Add a receiving device
    r2 = r.add_device('redvypr.devices.test.test_device_receive')
-   r2.subscribe_address('*')
+   r2.subscribe_address('@')   # all packets
    # Clean the queue first
    print('Cleaning the queue')
    while True:
@@ -97,9 +96,9 @@ A redvypr packet can be received and sent by another redvypr instance::
 
    print('Sending some important data')
    data = {'data': 3.1415, '_redvypr': {'tag': {'118902019882015-047': 1}, 'device': 'test_device_bare',
-    'packetid': 'test_device_bare', 'host': {'hostname': 'otherredvypr', 'tstart': 1723435291.4256065,
+    'packetid': 'test_device_bare', 'host': {'host': 'otherredvypr', 'tstart': 1723435291.4256065,
      'addr': '192.168.178.157', 'uuid': '118902019882015-047'},
-     'localhost': {'hostname': 'otherredvypr', 'tstart': 1723435291.4256065, 'addr': '192.168.178.157',
+     'localhost': {'host': 'otherredvypr', 'tstart': 1723435291.4256065, 'addr': '192.168.178.157',
      'uuid': '118902019882015-047'}, 'publisher': 'test_device_bare', 't': 1723435292.030152,
      'devicemodulename': 'redvypr.devices.test.test_device_bare', 'numpacket': 5}, 't': 1723435292.030152}
    r1.dataqueue.put(data)
@@ -112,82 +111,278 @@ The result is a very similar datapacket, with a new entry called `localhost`::
 
    {'data': 3.1415, '_redvypr': {'tag': {'118902019882015-047': 1, '118902019882015-197': 1},
    'device': 'test_device_bare', 'packetid': 'test_device_bare',
-   'host': {'hostname': 'otherredvypr', 'tstart': 1723435291.4256065, 'addr': '192.168.178.157',
+   'host': {'host': 'otherredvypr', 'tstart': 1723435291.4256065, 'addr': '192.168.178.157',
    'uuid': '118902019882015-047'},
-   'localhost': {'hostname': 'veryotherredvypr', 'tstart': 1723437492.1021655, 'addr': '192.168.178.157',
+   'localhost': {'host': 'veryotherredvypr', 'tstart': 1723437492.1021655, 'addr': '192.168.178.157',
    'uuid': '118902019882015-197'}, 'publisher': 'test_device_bare', 't': 1723435292.030152,
    'devicemodulename': 'redvypr.devices.test.test_device_bare', 'numpacket': 5},
    't': 1723435292.030152}
-Addressing the data within Python is easy if the data packet isfor example in the variable called `data`::
+
+Addressing the data within Python is easy if the data packet is for example in the variable called `data`::
 
    pi = data['data']
-RedvyprAddress
---------------
 
-But how to address a certain data packet from a certain redvypr instance? This is done with a RedvyprAddress::
-
-   from redvypr.redvypr_address import RedvyprAddress
-   raddr = RedvyprAddress('*')
+But how to address a certain data packet from a certain redvypr instance? This is done with a
+:ref:`RedvyprAddress <design_addressing>`.
 
 
-They allow to filter datapackets based on for example the redvypr host, the sending device, available datakeys or the packetid.
-The `address entries` for filtering datapackets are formatted by a slash ``/`` the entryname a ``:`` and the value, for example
-for the hostname::
+.. _design_addressing:
 
-  raddr1 = RedvyprAddress('/h:someredvypr')
-  raddr2 = RedvyprAddress('/h:someotherredvypr')
-Now a datapacket can be checked using the ``in`` keyword::
+Addressing with RedvyprAddress
+------------------------------
 
-  print('data in raddr1',data in raddr1)
-  print('data in raddr2',data in raddr2)
+A ``RedvyprAddress`` names or selects data: a datastream, a device, a redvypr host or
+all packets that fulfil a condition. It is used for the subscriptions of devices, for
+metadata and to get data out of a packet. An address can always be written as text::
 
-gives::
+   datakey @ filter
 
-  data in raddr1 True
-  data in raddr2 False
+Both parts are optional:
+
+.. code-block:: none
+
+   temp @ d:cam and i:img     datakey "temp" in the packets "img" of the device "cam"
+   temp                       datakey "temp" in any packet
+   @d:cam                     all packets of the device "cam"
+   @                          all packets
+
+The examples below use this packet, a shortened version of the packets above:
+
+   >>> from redvypr.redvypr_address import RedvyprAddress
+   >>> data = {'temp': 12.5, 'pos': [54.1, 12.1], 'adc': {'ch0': 3},
+   ...         '_redvypr': {'device': 'cam', 'packetid': 'img', 'host': {'host': 'someredvypr'}}}
+
+``matches()`` tests if a packet belongs to an address:
+
+   >>> RedvyprAddress('@h:someredvypr').matches(data)
+   True
+   >>> RedvyprAddress('@h:someotherredvypr').matches(data)
+   False
+   >>> RedvyprAddress('hum @ d:cam').matches(data)      # the packet has no "hum"
+   False
+
+Calling the address returns the data, or the whole packet if the address has no datakey.
+If the packet does not match, an exception is raised, with ``strict=False`` the result is ``None``:
+
+   >>> RedvyprAddress('temp @ d:cam')(data)
+   12.5
+   >>> print(RedvyprAddress('temp @ d:gps')(data, strict=False))
+   None
+
+The address of a packet is created with the packet itself:
+
+   >>> RedvyprAddress(data).to_address_string('i,d')
+   "@d:'cam' and i:'img'"
 
 
-Below a table of all address entries.
+Datakey
+^^^^^^^
 
-.. table:: Truth table for "not"
+The left side can be a datakey, or an expression that reads a part of the data:
+
+   >>> RedvyprAddress('pos[0]')(data)
+   54.1
+   >>> RedvyprAddress('pos[::-1]')(data)
+   [12.1, 54.1]
+   >>> RedvyprAddress("adc['ch0']")(data)
+   3
+
+A datakey that is not a Python name, for example with a blank, is quoted:
+
+   >>> RedvyprAddress("'my key' @ d:cam")({'my key': 1, '_redvypr': {'device': 'cam'}})
+   1
+
+
+Metadata fields
+^^^^^^^^^^^^^^^
+
+The filter tests the fields that redvypr adds to each packet (in ``_redvypr``):
+
+.. table:: Fields of an address
    :widths: auto
 
-   ===================  =============  =======
-   Address entry short  Address entry  Example
-   ===================  =============  =======
-   k                    datakey        /k:data
-   h                    hostname       /h:redvypr
-   i                    packetid       /i:GPS_01
-   a                    address        /a:192.168.178.1
-   d                    device         /d:serial
-   p                    publisher      /p:network_device
-   ===================  =============  =======
+   =====  ==============  ===================================================  =====================
+   Short  Long name       Meaning                                              Example
+   =====  ==============  ===================================================  =====================
+   d      device          name of the device                                   ``@d:cam``
+   di     deviceid        unique id of the device, e.g. a serial number        ``@di:A1B2C3``
+   p      publisher       publisher of the packet                              ``@p:network_device``
+   i      packetid        id of the packet                                     ``@i:GPS_01``
+   s      sensor          name of the sensor                                   ``@s:ctd``
+   si     sensorid        unique id of the sensor                              ``@si:SN1234``
+   h      host            hostname of the redvypr that created the packet      ``@h:someredvypr``
+   a      addr            IP address of that redvypr                           ``@a:192.168.178.1``
+   u      uuid            uuid of that redvypr, new with each start            ``@u:118902-126``
+   hl     host_local      hostname of the redvypr that distributes the packet  ``@hl:someredvypr``
+   al     addr_local      IP address of the distributing redvypr               ``@al:192.168.178.1``
+   ul     uuid_local      uuid of the distributing redvypr                     ``@ul:118902-126``
+   =====  ==============  ===================================================  =====================
 
-Address entries can be combined. If an entry is not specified it is implicitly assumed that anything is allowed.
-This can also be specified with the wildcard (\*) symbol. A good example is a RedvyprAddress that has not all entries defined,
-for example the datakey only::
+The following forms are possible:
 
-   r = RedvyprAddress('/k:data')
-   rstr_full = r.get_str()
-   print(rstr_full)
+.. table:: Conditions for metadata fields
+   :widths: auto
 
-gives::
+   ====================  ===========================================  =======================
+   Address               Matches if the device is                     Packet without a device
+   ====================  ===========================================  =======================
+   ``@d:cam``            cam                                          matches
+   ``@d:[cam,gps]``      cam or gps                                   matches
+   ``@d:=cam``           cam                                          does not match
+   ``@d:=[cam,gps]``     cam or gps                                   does not match
+   ``@d:~/^cam\d+$/i``   fits the regular expression                  does not match
+   ``@d?:``              anything, the field only has to exist        does not match
+   ====================  ===========================================  =======================
 
-   '/u:*/a:*/h:*/d:*/p:*/i:*/k:data/'
+``d:cam`` accepts packets without the field, because nothing contradicts the address.
+``d:=cam`` insists on the field:
 
-Here all missing address entries are replaced by the wildcard symbol.
+   >>> nodevice = {'temp': 12.5, '_redvypr': {'packetid': 'img'}}
+   >>> RedvyprAddress('@d:cam').matches(nodevice)
+   True
+   >>> RedvyprAddress('@d:=cam').matches(nodevice)
+   False
 
-Regular Expressions
-___________________
-Sometimes the filtering of datapackets is based on a pattern and not on a specific expression.
-For example the packetids of datapackets could be ``GPS_device1``, ``GPS_device2`` and ``GPS_device10``.
-To address all GPS devices RedvyprAddresses supports `regular expressions <https://docs.python.org/3/library/re.html#module-re>`_.
-Regular expressions have to within curly brackets ``{REGULAR EXPRESSION}``, for example::
-``raddr = RedvyprAddress('/d:{.*}')`` is equivalent to the wildcard version ``raddr = RedvyprAddress('/d:*')``. Using
-regular expressions it is easy to filter all GPS devices::
+Values with blanks, brackets or a leading ``=`` are quoted: ``@d:'my camera'``. A number
+without quotes is a number: ``@i:42`` is the packetid 42, ``@i:'42'`` is the text.
 
-   rGPS = RedvyprAddress('/k:{GPS_.*}')
+.. note::
 
+   Older versions of redvypr do not know ``:=``. They read ``d:=cam`` as a device with the name
+   ``=cam`` and find nothing, without an error message. Use it in a network of several redvypr
+   instances only after all of them are updated.
+
+
+Regular expressions
+^^^^^^^^^^^^^^^^^^^
+
+Sometimes the filtering of datapackets is based on a pattern and not on a specific value.
+For example the packetids could be ``GPS_device1``, ``GPS_device2`` and ``GPS_device10``. A
+`regular expression <https://docs.python.org/3/library/re.html#module-re>`_ is written as
+``~/expression/``, flags such as ``i`` (ignore the case) follow the last slash. The
+expression can match anywhere in the text, ``^`` and ``$`` stand for its begin and end:
+
+   >>> gps = RedvyprAddress(r'@i:~/^gps_device\d+$/i')
+   >>> gps.matches({'_redvypr': {'packetid': 'GPS_device10'}})
+   True
+   >>> gps.matches({'_redvypr': {'packetid': 'GPS_deviceX'}})
+   False
+
+
+Comparing data
+^^^^^^^^^^^^^^
+
+The content of the packet can be compared as well, with ``==``, ``!=``, ``<``, ``<=``, ``>``,
+``>=`` and ``in``:
+
+   >>> RedvyprAddress('@temp > 5').matches(data)
+   True
+   >>> RedvyprAddress('@10 < temp < 12').matches(data)
+   False
+   >>> RedvyprAddress("@adc['ch0'] in [1, 2]").matches(data)
+   False
+
+A packet without the value does not match. ``temp?:`` tests if a datakey exists, this allows
+to accept these packets explicitly:
+
+   >>> RedvyprAddress('@hum > 5').matches(data)
+   False
+   >>> RedvyprAddress('@hum > 5 or not hum?:').matches(data)
+   True
+
+If the value exists but cannot be compared (e.g. a text with ``> 5``), the condition is
+ignored and the packet matches.
+
+
+Combining conditions
+^^^^^^^^^^^^^^^^^^^^
+
+Conditions are combined with ``and``, ``or``, ``not`` and parentheses:
+
+   >>> RedvyprAddress('@(d:cam or d:gps) and temp > 5').matches(data)
+   True
+   >>> RedvyprAddress('@not d:cam').matches(data)
+   False
+
+``not`` reverses the result, also for packets without the field: ``not d:cam`` does not match
+a packet without a device, ``not d:=cam`` and ``not temp > 5`` match packets without the value.
+
+
+Comparing addresses with each other
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``matches()`` also takes an address. A field that is missing in the other address is unknown
+and not a contradiction, this also applies to ``:=`` and to data:
+
+   >>> RedvyprAddress('@d:=cam').matches(RedvyprAddress('@h:someredvypr'))
+   True
+   >>> RedvyprAddress('@d:=cam').matches(RedvyprAddress('@d:gps'))
+   False
+
+``==`` tests if two addresses are the same. The order and the way of writing do not matter:
+
+   >>> RedvyprAddress('temp @ d:cam and i:img') == RedvyprAddress("temp@i:'img' and d:'cam'")
+   True
+
+
+.. _design_address_id:
+
+Addresses as unique IDs
+^^^^^^^^^^^^^^^^^^^^^^^
+
+An address that consists only of a datakey and of ``field:value`` joined by ``and`` names
+something, it is an ID. Everything else (``or``, ``not``, lists, regular expressions, ``:=``,
+comparisons) selects data. ``is_id`` tells the difference:
+
+   >>> RedvyprAddress('temp @ d:cam and i:img').is_id
+   True
+   >>> RedvyprAddress('@d:cam or d:gps').is_id
+   False
+   >>> RedvyprAddress('@d:=cam').is_id
+   False
+
+redvypr does not check if the fields are sufficient to be unique, this depends on the data.
+Useful combinations are for example
+
+.. code-block:: none
+
+   temp @ i:img and di:A1B2C3      a datastream
+   @d:cam and h:someredvypr        a device
+   @h:someredvypr                  a redvypr host
+
+A device name is only unique within one redvypr instance, a ``deviceid`` stays the same if the
+device is renamed or connected to another computer.
+
+An address can be changed after its creation and is therefore not allowed as a key of a
+dictionary or in a set. ``key()`` returns a text that is the same for equal addresses:
+
+   >>> a = RedvyprAddress('temp @ i:img and d:cam')
+   >>> a.key()
+   "temp @ d:'cam' and i:'img'"
+   >>> last_values = {a.key(): 12.5}
+   >>> last_values[RedvyprAddress('temp @ d:cam and i:img').key()]
+   12.5
+
+
+Changing and formatting addresses
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+   >>> a = RedvyprAddress('temp @ d:cam')
+   >>> a.add_filter('i', 'eq', 'img')
+   >>> a.add_filter('s', 'in', ['ctd', 'adcp'], must_exist=True)
+   >>> a.delete_filter('d')
+   >>> a
+   temp @ i:'img' and s:=['ctd', 'adcp']
+
+``to_address_string()`` returns the address as text, optionally with selected fields only
+(``k`` is the datakey):
+
+   >>> a.to_address_string('k,i')
+   "temp @ i:'img'"
+
+Code that needs the address of each packet, e.g. for a statistic, uses
+``RedvyprAddress.of_packet(data)``. It is faster than ``RedvyprAddress(data)`` as packets with
+the same fields share one address. This address cannot be changed.
 
 
 Redvypr datapackets
@@ -312,8 +507,10 @@ Datakeys
 ^^^^^^^^
 
 Datakeys can have all characters that are supported by Python as dictionary keys
-except a number of keys that are used by redvypr to distinguish between datakeys, redvypr hostnames,
-IP adresses and UUIDs, these **non usable** characters are: "**@**", "**:**", "**/**", "**?**".
+except a number of characters that have a meaning in a :ref:`RedvyprAddress <design_addressing>`. These
+**non usable** characters are: "**@**", "**:**", "**/**", "**?**".
+Simple names (letters, digits and underscores, no digit at the begin) are recommended, all others
+have to be quoted in an address.
 redvypr uses as well a number of standard keys that cannot be used as they are added automatically:
 
 - _redvypr: Information added/modified by redvypr about the datapacket and optionally about the datakeys
@@ -342,9 +539,8 @@ Datapacket filtering and naming conventions
 
 A device receives datapackets from other subscribed devices with their "datain"-queue.
 To distinguish which datapacket the device needs to process it is necessary
-to define a nomenclature to uniquely the device and datakey to be processed.
-
-:py:mod:`redvypr.data_packets`
+to uniquely name the device and datakey to be processed. This is done with a
+:ref:`RedvyprAddress <design_addressing>`, see also :ref:`design_address_id`.
 
 
 

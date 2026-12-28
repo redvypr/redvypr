@@ -1,4 +1,5 @@
 Changelog
 ---------
 
-.. include:: ../../redvypr/CHANGELOG
+.. literalinclude:: ../../redvypr/CHANGELOG.md
+   :language: markdown

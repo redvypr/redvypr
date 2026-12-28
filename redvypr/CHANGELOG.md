@@ -7,10 +7,22 @@ redvypr changelog
 ## [unreleased] -
 
 ### Changed
+- `RedvyprAddress`, comparisons of data: `@temp>5` does not match packets without `temp` any more.
+  `@temp>5 or not temp?:` gives the previous behaviour.
+- `RedvyprAddress`: `==` compares the content (order and quotes do not matter). Addresses cannot be used as key of a
+  dictionary or in a set any more, use the text `address.key()`.
+- `RedvyprAddress`: `data in address` does not exist any more, use `address.matches(data)`.
+- A metadata value that begins with `=` must be quoted in an address: `d:'=x'`.
+- Faster distribution of packets to the subscribed devices.
 - The slot of an item is stored together with its parent in one entry: `parent: {item: <ref>, slot: <slot>}`
   (plain reference without slot). `Item.parent`/`Item.slot` are unchanged; a slot without a parent is refused.
 
 ### Added
+- `RedvyprAddress`: `d:=cam`, `d:=[a,b]`: the packet must have the entry (`d:cam` also matches packets without it);
+  `add_filter(..., must_exist=True)`. Older versions do not understand `:=`, update all instances of a network first.
+- `RedvyprAddress`: `is_id` (only fixed values joined by `and`), `key()` (sorted text for dictionaries) and
+  `of_packet()` (fast, shared address of a packet).
+- Documentation: the chapter about addresses describes the current syntax.
 - Slots of an item type can declare `calibration: {types: [...]}` (suggestion) and `output: {unit, reference: {field, nominal}}`
   (what the slot delivers to the calibration: V, or the ratio with R_ref = R1 of the board). The standard NTC calibration
   (input Ohm) works with it; units that do not fit are reported.
