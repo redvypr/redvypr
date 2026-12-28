@@ -8,11 +8,6 @@ from docutils import nodes
 from docutils.statemachine import StringList
 from sphinx.util.docutils import SphinxDirective
 
-GROUPS = {'interface': 'Interfaces', 'network': 'Network', 'fileio': 'Files', 'db': 'Databases',
-          'plot': 'Display', 'processing': 'Processing', 'sensors': 'Sensors', 'measurement': 'Measurements',
-          'norlog': 'norlog', 'test': 'Test'}
-
-
 def find_devices():
     """{group: [(name, description)]}"""
     import redvypr.devices
@@ -34,10 +29,12 @@ def find_devices():
 
 class RedvyprDevices(SphinxDirective):
     def run(self):
+        from redvypr.device import DEVICE_CATEGORIES
+        order = list(DEVICE_CATEGORIES)
         groups = find_devices()
         lines = []
-        for group in sorted(groups, key=lambda g: (list(GROUPS) + [g]).index(g)):
-            lines += [f'.. list-table:: {GROUPS.get(group, group)}', '   :header-rows: 1', '   :widths: 30 70', '',
+        for group in sorted(groups, key=lambda g: (order + [g]).index(g)):
+            lines += [f'.. list-table:: {DEVICE_CATEGORIES.get(group, group)}', '   :header-rows: 1', '   :widths: 30 70', '',
                       '   * - Device', '     - Description']
             for name, description in sorted(groups[group], key=lambda d: d[0].lower()):
                 lines += [f'   * - {name}', f'     - {description}']

@@ -8,6 +8,8 @@ redvypr changelog
 
 ### Added
 - Devices can have a readable name (`display_name`), which is shown in "Add Device".
+- "Add Device": flat table (Device, Category, Module, Description) or tree, with a text filter;
+  double click or Enter adds the device.
 ### Changed
 - Devices renamed: XYPlotDevice -> xy_plot, TablePlotDevice -> table, PcolorPlotDevice -> pcolor_plot,
   plot -> dashboard, rawdatadisp -> rawdata_display, csvwriter -> csv_writer, xlsxwriter -> xlsx_writer,
@@ -19,6 +21,8 @@ redvypr changelog
   This translation will be removed in a later release, save your configurations again.
 ### Fixed
 - "Add Device" showed no description for most devices.
+- "Add Device": "Add" without a selected device raised an error.
+- "Add Device": the option "Thread" is removed, devices added with it did not start.
 
 ## [0.9.24] - 2026-12-28
 

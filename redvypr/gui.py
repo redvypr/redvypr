@@ -357,9 +357,8 @@ class redvyprAddDeviceWidget(QtWidgets.QWidget):
         else:
             self.redvypr_device_scan = device.RedvyprDeviceScan()
 
-        # Update the devicetree
+        self.create_filter_widget()
         self.create_tree_widget()
-        self.update_tree_widget()
         self.create_deviceinfo_widget()
         # Create widgets for adding/removing devices
         self.addbtn = QtWidgets.QPushButton('Add')
@@ -368,11 +367,9 @@ class redvyprAddDeviceWidget(QtWidgets.QWidget):
         self.devname = QtWidgets.QLineEdit()
         self.mp_label = QtWidgets.QLabel('Multiprocessing options')
         self.mp_qthread = QtWidgets.QRadioButton('QThread')
-        self.mp_thread = QtWidgets.QRadioButton('Thread')
         self.mp_multi = QtWidgets.QRadioButton('Multiprocessing')
         self.mp_group = QtWidgets.QButtonGroup()
         self.mp_group.addButton(self.mp_qthread)
-        self.mp_group.addButton(self.mp_thread)
         self.mp_group.addButton(self.mp_multi)
         self.mp_qthread.setChecked(True)
 
@@ -390,21 +387,42 @@ class redvyprAddDeviceWidget(QtWidgets.QWidget):
         else:
             self.logwidget.addItem('NA')
 
+        filter_layout = QtWidgets.QHBoxLayout()
+        filter_layout.addWidget(self.filter_edit, 1)
+        filter_layout.addWidget(self.table_button)
+        filter_layout.addWidget(self.tree_button)
+
         thread_layout = QtWidgets.QHBoxLayout()
         thread_layout.addWidget(self.mp_qthread)
         thread_layout.addWidget(self.mp_multi)
-        thread_layout.addWidget(self.mp_thread)
         self.layout = QtWidgets.QFormLayout(self)
+        self.layout.addRow(filter_layout)
         self.layout.addRow(self.devicetree)
         self.layout.addRow(self.deviceinfo)
         self.layout.addRow(self.log_label,self.logwidget)
         self.layout.addRow(self.mp_label,thread_layout)
-        #self.layout.addRow(self.mp_thread, self.mp_multi)
         self.layout.addRow(self.devnamelabel, self.devname)
         self.layout.addRow(self.addbtn)
 
         self.setWindowIcon(QtGui.QIcon(_icon_file))
         self.setWindowTitle("redvypr add device")
+        self.update_tree_widget()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.filter_edit.setFocus()
+
+    def create_filter_widget(self):
+        """The filter and the switch between the flat table and the tree."""
+        self.filter_edit = QtWidgets.QLineEdit()
+        self.filter_edit.setPlaceholderText('Filter, e.g. "plot" or "raw writer"')
+        self.filter_edit.setClearButtonEnabled(True)
+        self.filter_edit.textChanged.connect(self.apply_filter)
+        self.filter_edit.returnPressed.connect(self.add_device_click)
+        self.table_button = QtWidgets.QRadioButton('Table')
+        self.tree_button = QtWidgets.QRadioButton('Tree')
+        self.table_button.setChecked(True)
+        self.table_button.toggled.connect(lambda _: self.update_tree_widget())
 
     def create_deviceinfo_widget(self):
         """
@@ -420,92 +438,135 @@ class redvyprAddDeviceWidget(QtWidgets.QWidget):
         self.deviceinfo_layout.addRow(QtWidgets.QLabel('Name'),self.__devices_info_sourcelabel2)
         self.deviceinfo_layout.addRow(QtWidgets.QLabel('Source'),self.__devices_info_sourcelabel4)
         self.deviceinfo_layout.addRow(QtWidgets.QLabel('Description'),self.__devices_info_sourcelabel6)
+        self.__devices_info_sourcelabel6.setWordWrap(True)
 
     def create_tree_widget(self):
         """
-        Creates the QtreeWidget with the
+        Creates the QTreeWidget, used as flat table and as tree
+
         Returns:
 
         """
         self.devicetree = QtWidgets.QTreeWidget()  # All dataproviding devices
-        self.devicetree.setColumnCount(1)
-        #self.devicetree.setHeaderHidden(True)
-        self.devicetree.setHeaderLabels(['Device'])
+        self.devicetree.setColumnCount(4)
+        self.devicetree.setHeaderLabels(['Device', 'Category', 'Module', 'Description'])
         self.devicetree.currentItemChanged.connect(self.__item_changed__)
-        self.devicetree.itemDoubleClicked.connect(self.__apply_item__)
+        self.devicetree.itemActivated.connect(self.__apply_item__)  # double click or Enter
         self.devicetree.setSortingEnabled(True)
+        self.devicetree.sortByColumn(0, QtCore.Qt.AscendingOrder)
+
+    def __device_item(self, devdict):
+        """A row of the table/tree for a device."""
+        module_name = devdict['name']
+        short_name = module_name.split('.')[-1]
+        name = getattr(devdict['module'], 'display_name', None) or short_name
+        category = device.device_category(module_name)
+        description = device.device_description(devdict['module'])
+        itm = QtWidgets.QTreeWidgetItem([name, category, short_name, description])
+        itm.setToolTip(3, description)
+        itm.devdict = devdict  # Add device information
+        # The filter searches the module path too: "plot" finds all devices of devices/plot
+        path = module_name.removeprefix('redvypr.devices.')
+        itm.filter_text = ' '.join([name, category, path, description]).lower()
+        return itm
 
     def update_tree_widget(self):
+        """Fills the widget as flat table or as tree, depending on the chosen mode."""
+        current = self.devicetree.currentItem()
+        selected = current.devdict['name'] if current is not None and current.devdict else None
+        flat = self.table_button.isChecked()
         self.devicetree.clear()
+        self.devicetree.setRootIsDecorated(not flat)
         root = self.devicetree.invisibleRootItem()
-        #moduleroot = QtWidgets.QTreeWidgetItem(['modules', ''])
-        #root.addChild(moduleroot)
-        def update_recursive(moddict,parentitem):
-            try:
-                keys = moddict.keys()
-            except:
-                keys = None
 
-            if(keys is None):
+        def update_recursive(moddict, parentitem):
+            if not isinstance(moddict, dict):
                 return
-            else:
-                for k in moddict.keys():
-                    if(k == '__devices__'): # List of devices in the module
-                        for devdict in moddict[k]:
-                            devicename = devdict['name']
-                            #print('devdict',devdict)
-                            # remove trailing modules separated by '.'
-                            devicename = devicename.split('.')[-1]
-                            devicename = getattr(devdict['module'], 'display_name', None) or devicename
-                            itm = QtWidgets.QTreeWidgetItem([devicename, ''])
-                            itm.devdict = devdict # Add device information
-                            parentitem.addChild(itm)
-                    else:
-                        # remove trailing modules separated by '.'
-                        if '/' in k: # Check if its a path or a module file
-                            ktxt = k
-                        else:
-                            ktxt = k.split('.')[-1]
+            for k in moddict.keys():
+                if k == '__devices__':  # List of devices in the module
+                    for devdict in moddict[k]:
+                        parentitem.addChild(self.__device_item(devdict))
+                else:
+                    # remove trailing modules separated by '.', but not of paths
+                    itm = QtWidgets.QTreeWidgetItem([k if '/' in k else k.split('.')[-1]])
+                    itm.devdict = None  # Not a device
+                    parentitem.addChild(itm)
+                    update_recursive(moddict[k], itm)
 
-                        itm = QtWidgets.QTreeWidgetItem([ktxt, ''])
-                        itm.devdict = None # Not a device
-                        parentitem.addChild(itm)
-                        update_recursive(moddict[k],itm)
-
-        #update_recursive(self.redvypr_device_scan.redvypr_devices['modules'],moduleroot)
-        update_recursive(self.redvypr_device_scan.redvypr_devices, root)
-
+        if flat:
+            for devdict in self.redvypr_device_scan.redvypr_devices_flat:
+                root.addChild(self.__device_item(devdict))
+        else:
+            update_recursive(self.redvypr_device_scan.redvypr_devices, root)
 
         self.devicetree.expandAll()
-        self.devicetree.resizeColumnToContents(0)
-        self.devicetree.sortByColumn(0, QtCore.Qt.AscendingOrder)
+        for column in range(3):
+            self.devicetree.resizeColumnToContents(column)
+        if selected is not None:
+            for itm in self.__device_items():
+                if itm.devdict['name'] == selected:
+                    self.devicetree.setCurrentItem(itm)
+                    break
+        self.apply_filter()
+
+    def __device_items(self, parent=None):
+        """All rows that are devices, in the order they are shown."""
+        parent = self.devicetree.invisibleRootItem() if parent is None else parent
+        for i in range(parent.childCount()):
+            child = parent.child(i)
+            if child.devdict is not None:
+                yield child
+            yield from self.__device_items(child)
+
+    def apply_filter(self, *args):
+        """Shows the devices that contain all words of the filter, hides empty groups."""
+        words = self.filter_edit.text().lower().split()
+
+        def filter_item(itm):
+            visible_child = False
+            for i in range(itm.childCount()):
+                visible_child = filter_item(itm.child(i)) or visible_child
+            match = itm.devdict is not None and all(word in itm.filter_text for word in words)
+            itm.setHidden(not (match or visible_child))
+            return match or visible_child
+
+        root = self.devicetree.invisibleRootItem()
+        for i in range(root.childCount()):
+            filter_item(root.child(i))
+
+        # Keep a visible device selected, so that Enter adds what one sees
+        current = self.devicetree.currentItem()
+        if current is None or current.isHidden() or (words and current.devdict is None):
+            first = next((itm for itm in self.__device_items() if not itm.isHidden()), None) if words else None
+            self.devicetree.setCurrentItem(first)
+            if first is None:
+                self.devicetree.clearSelection()
+        self.__item_changed__(self.devicetree.currentItem(), None)
 
     def __item_changed__(self, new, old):
         logger.debug('Item changed')
-        if new.devdict is not None:
+        if new is not None and new.devdict is not None:
             self.__update_device_info__(new.devdict)
-            self.addbtn.setEnabled(True)
+            if hasattr(self, 'addbtn'):
+                self.addbtn.setEnabled(True)
         else:
-            self.addbtn.setEnabled(False)
+            self.__update_device_info__(None)
+            if hasattr(self, 'addbtn'):
+                self.addbtn.setEnabled(False)
 
-    def __apply_item__(self):
-        logger.debug('Apply')
+    def __apply_item__(self, item, column=0):
+        if item.devdict is not None:
+            self.add_device_click()
 
     def __update_device_info__(self,devdict):
         """ Populates the self.__devices_info widget with the info of the module
         """
-        infotxt = devdict['name']
-        self.__devices_info_sourcelabel2.setText(infotxt)
-        infotxt2 = devdict['file']
-        self.__devices_info_sourcelabel4.setText(infotxt2)
-        desctxt = getattr(devdict['module'], 'description', None)
-        if not desctxt:  # most devices describe themselves in their base configuration
-            try:
-                desctxt = devdict['module'].DeviceBaseConfig().description
-            except Exception:
-                desctxt = ''
-
-        self.__devices_info_sourcelabel6.setText(desctxt)
+        name = devdict['name'] if devdict else ''
+        source = devdict['file'] if devdict else ''
+        description = device.device_description(devdict['module']) if devdict else ''
+        self.__devices_info_sourcelabel2.setText(name)
+        self.__devices_info_sourcelabel4.setText(source)
+        self.__devices_info_sourcelabel6.setText(description)
 
     def __device_name(self):
         devicemodulename = self.__devices_list.currentItem().text()
@@ -518,16 +579,11 @@ class redvyprAddDeviceWidget(QtWidgets.QWidget):
         """
         funcname = __name__ + 'add_device_click():'
         logger.debug(funcname)
-        getSelected = self.devicetree.selectedItems()
-        if getSelected:
-            item = getSelected[0]
-
-        if item.devdict is not None:
+        item = self.devicetree.currentItem()
+        if item is not None and not item.isHidden() and item.devdict is not None:
             devicemodulename = item.devdict['name']
             device_parameter = RedvyprDeviceParameter()
-            if self.mp_thread.isChecked():
-                device_parameter.multiprocess = 'thread'
-            elif self.mp_qthread.isChecked():
+            if self.mp_qthread.isChecked():
                 device_parameter.multiprocess = 'qthread'
             elif self.mp_multi.isChecked():
                 device_parameter.multiprocess = 'multiprocess'

@@ -125,6 +125,31 @@ def device_start_standard(device_info, config=None, dataqueue=None, datainqueue=
 logging.basicConfig(stream=sys.stderr)
 
 
+#: Categories of the devices that come with redvypr: {folder in redvypr.devices: label}
+DEVICE_CATEGORIES = {'interface': 'Interfaces', 'network': 'Network', 'fileio': 'Files', 'db': 'Databases',
+                     'plot': 'Display', 'processing': 'Processing', 'sensors': 'Sensors',
+                     'measurement': 'Measurements', 'norlog': 'norlog', 'test': 'Test'}
+
+
+def device_category(module_name):
+    """Category of a device module, 'User' for devices that do not come with redvypr."""
+    path = module_name.split('.')
+    if path[:2] == ['redvypr', 'devices'] and len(path) > 2:
+        return DEVICE_CATEGORIES.get(path[2], path[2])
+    return 'User'
+
+
+def device_description(module):
+    """Description of a device module, '' if it has none."""
+    description = getattr(module, 'description', None)
+    if not description:  # most devices describe themselves in their base configuration
+        try:
+            description = module.DeviceBaseConfig().description
+        except Exception:
+            description = ''
+    return str(description)
+
+
 class RedvyprDeviceScan():
     """
     Searches for redvypr devices
