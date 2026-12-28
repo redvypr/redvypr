@@ -86,9 +86,24 @@ exclude_patterns = ['*~']
 # The theme to use for HTML and HTML Help pages.  See the documentation for
 # a list of builtin themes.
 #
-html_theme = 'alabaster'
+html_theme = 'furo'
+html_title = f'redvypr {version}'
+html_favicon = '_static/favicon.png'
+# The red of the logo as the accent color, lighter in dark mode
+html_theme_options = {
+    'light_logo': 'logo_light.png',
+    'dark_logo': 'logo_dark.png',  # same logo with light lettering
+    'sidebar_hide_name': True,  # the logo contains the name
+    'light_css_variables': {'color-brand-primary': '#aa0000',
+                            'color-brand-content': '#aa0000',
+                            'color-brand-visited': '#aa0000'},
+    'dark_css_variables': {'color-brand-primary': '#ff6b6b',
+                           'color-brand-content': '#ff6b6b',
+                           'color-brand-visited': '#ff6b6b'},
+}
 
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
-html_static_path = []
+html_static_path = ['_static']
+html_css_files = ['custom.css']

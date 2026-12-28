@@ -3,15 +3,11 @@
 Overview
 ========
 
-.. image:: figures/logo_v03.1.png
-  :width: 250
-  :alt: redvypr Logo
-
 redvypr stands for: Realtime data viewer and processor (in Python)
 
-.. image:: figures/redvypr_v02.png
-  :width: 1200
-  :alt: Artistic view of redvyprs general structure
+.. image:: figures/redvypr_schema_v04.png
+  :width: 100%
+  :alt: Structure of redvypr: devices exchange data packets through the main data distribute thread
 
 
 Introduction

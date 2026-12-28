@@ -1,0 +1,9 @@
+/* The structure schema has a white background: round it so it looks intended in dark mode */
+img[src$="redvypr_schema_v04.png"] {
+    border-radius: 8px;
+}
+
+/* Smaller logo, so the navigation starts higher up */
+.sidebar-logo {
+    max-width: 140px;
+}
