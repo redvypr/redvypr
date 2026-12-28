@@ -160,7 +160,7 @@ def do_data_statistics(data, statdict, address_data=None):
     registered data patterns.
     """
     if address_data is None:
-        raddr = RedvyprAddress(data)
+        raddr = RedvyprAddress.of_packet(data)
     else:
         raddr = address_data
 

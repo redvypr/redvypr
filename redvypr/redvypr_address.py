@@ -81,6 +81,14 @@ _OP_FUNC = {sym: f for sym, f in _CMP_OPS.values()}
 _PARSE_CACHE = {}
 _PARSE_CACHE_MAX = 20000
 
+# Parsed datakeys: left_expr -> (path, code, constant, ast)
+_LEFT_CACHE = {}
+_LEFT_CACHE_MAX = 20000
+
+# Shared addresses of packet headers, see RedvyprAddress.of_packet()
+_PACKET_CACHE = {}
+_PACKET_CACHE_MAX = 20000
+
 
 def _parse_cache_put(key, value):
     if len(_PARSE_CACHE) >= _PARSE_CACHE_MAX:
@@ -191,6 +199,7 @@ class RedvyprAddress:
                  datakey: Optional[str] = None,
                  hostinfo: Optional[dict] = None,
                  **kwargs):
+        self._locked = False              # True: shared address, see of_packet()
         self.left_expr: Optional[str] = None
         self._rhs = None                  # filter tree (tuples), None = no filter
         self.strict_no_datakey = False
@@ -238,6 +247,49 @@ class RedvyprAddress:
     # Construction helpers
     # ------------------------------------------------------------------
     @classmethod
+    def of_packet(cls, packet: dict) -> "RedvyprAddress":
+        """
+        The address of a packet, as RedvyprAddress(packet), but the same object for all packets
+        with the same header entries. This is much faster for the packets of a datastream, as
+        the address and its texts are created only once.
+
+        The address is shared and can therefore not be changed (TypeError). RedvyprAddress(address)
+        gives a copy that can be changed.
+        """
+        rv = packet.get("_redvypr")
+        if not isinstance(rv, dict):
+            return cls(packet)
+        host = rv.get("host")
+        local = rv.get("localhost")
+        if not isinstance(host, dict):
+            host = {}
+        if not isinstance(local, dict):
+            local = {}
+        get, hget, lget = rv.get, host.get, local.get
+        # All entries of META_CONFIG
+        values = (get("device"), get("deviceid"), get("publisher"), get("packetid"), get("sensor"),
+                  get("sensorid"), hget("uuid"), hget("addr"), hget("host"),
+                  lget("uuid"), lget("addr"), lget("host"))
+        # The types too: 1, 1.0 and True are equal but have different texts
+        key = (values, tuple(map(type, values)))
+        try:
+            address = _PACKET_CACHE.get(key)
+        except TypeError:                 # not hashable, e.g. a list as packetid
+            return cls(packet)
+        if address is None:
+            address = cls(packet)
+            address._locked = True
+            if len(_PACKET_CACHE) >= _PACKET_CACHE_MAX:
+                _PACKET_CACHE.clear()
+            _PACKET_CACHE[key] = address
+        return address
+
+    def _check_locked(self):
+        if self._locked:
+            raise TypeError(f"The address {self} is shared by many packets and can not be changed, "
+                            "change a copy: RedvyprAddress(address)")
+
+    @classmethod
     def _rhs_from_header(cls, rv):
         leaves = []
         for internal, path in cls._META_ORDER:
@@ -276,12 +328,22 @@ class RedvyprAddress:
                 self._use_bracket_style = True
 
     def _compile_left(self):
-        """Left side: a key/index path (fast) or a compiled Python expression."""
+        """Left side: a key/index path (fast) or a compiled Python expression, cached."""
+        self._cache = {}
+        cached = _LEFT_CACHE.get(self.left_expr) if self.left_expr else (None, None, None, None)
+        if cached is None:
+            self._parse_left()
+            if len(_LEFT_CACHE) >= _LEFT_CACHE_MAX:
+                _LEFT_CACHE.clear()
+            _LEFT_CACHE[self.left_expr] = (self._left_path, self._left_code, self._left_const, self._lhs_ast)
+        else:
+            self._left_path, self._left_code, self._left_const, self._lhs_ast = cached
+
+    def _parse_left(self):
         self._left_path = None
         self._left_code = None
         self._left_const = None
         self._lhs_ast = None
-        self._cache = {}
         if not self.left_expr or self.left_expr == "!":
             return
         try:
@@ -772,6 +834,7 @@ class RedvyprAddress:
         return self.PREFIX_MAP.get(key, self.LONGFORM_MAP.get(key, key))
 
     def _append(self, leaf):
+        self._check_locked()
         if self._rhs is None:
             self._rhs = leaf
         elif self._rhs[0] == "and":
@@ -826,6 +889,8 @@ class RedvyprAddress:
         return None
 
     def _remove(self, internal):
+        self._check_locked()
+
         def walk(node):
             if node[0] in ("and", "or"):
                 children = tuple(c for c in (walk(v) for v in node[1]) if c is not None)
@@ -869,6 +934,7 @@ class RedvyprAddress:
     def add_datakey(self, datakey: str, overwrite: bool = True):
         if "@" in datakey:
             raise ValueError("datakey must not contain '@'.")
+        self._check_locked()
         if self.left_expr is None or overwrite:
             self.left_expr = datakey
             self._bracket_style = None
@@ -877,6 +943,7 @@ class RedvyprAddress:
         self._compile_left()
 
     def delete_datakey(self):
+        self._check_locked()
         self.left_expr = None
         self._bracket_style = None
         self._use_bracket_style = False

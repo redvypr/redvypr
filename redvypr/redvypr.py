@@ -148,19 +148,22 @@ def create_hostinfo(hostname='redvypr'):
 def send_packets_to_devices(devicedict, devices, data_packets_fan_out, logger_dist, hostinfo):
     funcname = __name__ + '.send_packets_to_devices()'
     device = devicedict['device']
+    # The same for all devices: address of the packets and how often they have been here already
+    packets = []
+    for data_packet in data_packets_fan_out:
+        try:
+            numtag_packet = data_packet['_redvypr']['tag'][hostinfo['uuid']]
+        except:
+            numtag_packet = 0
+        packets.append((data_packet, str(redvypr_address.RedvyprAddress.of_packet(data_packet)), numtag_packet))
+
     for devicedict_sub in devices:
         devicesub = devicedict_sub['device']
         if (devicesub == device):  # Not to itself
             continue
 
-        for data_packet in data_packets_fan_out:
-            raddr = redvypr_address.RedvyprAddress(data_packet)
-            devicename_stat = str(raddr)
+        for data_packet, devicename_stat, numtag_packet in packets:
             for addr in devicesub.subscribed_addresses:  # Loop over all subscribed redvypr_addresses
-                try:
-                    numtag_packet = data_packet['_redvypr']['tag'][hostinfo['uuid']]
-                except:
-                    numtag_packet = 0
                 # This is the main functionality for distribution, comparing a datapacket with a
                 # print('Testing packet',redvypr_address.RedvyprAddress(data_packet),numtag_packet,(data_packet in addr))
                 if addr.matches_packetfilter(data_packet) and (
@@ -317,8 +320,7 @@ def distribute_data(devices, hostinfo, deviceinfo_all, infoqueue, redvyprqueue, 
                     # Add additional information, if not present yet
                     redvypr_packet_statistic.treat_datadict(data, device.name, hostinfo, numpacket, tread,devicedict['devicemodulename'])
                     # Get the devicename
-                    raddr = redvypr_address.RedvyprAddress(data)
-                    devicename_stat = str(raddr)
+                    raddr = redvypr_address.RedvyprAddress.of_packet(data)
                     numtag = data['_redvypr']['tag'][hostinfo['uuid']]
                     #print("Processing",data)
                     if numtag < 2:  # Check if data packet fits with addr and its not recirculated again
