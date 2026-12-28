@@ -28,6 +28,9 @@ redvypr changelog
 - file_reader: clear message if there is no file to read, missing files are skipped.
 - generic_sensor: the display of a sensor raised errors, the TAR sensor lost its temperature data.
 - generic_sensor: the calibration assignments also apply to the data of the device's own sensors.
+- generic_sensor: `Sensor` and `BinarySensor` are one class; `binary_format`, `str_format`,
+  `datakey_metadata` and `calibrations_raw` are one list `fields`. Old configurations are read,
+  a polynomial in `calibrations_raw` is not. Configurations saved now cannot be read by older versions.
 - Removed: calibrations within a sensor of generic_sensor (`calibrations`, `autofindcalibration` and
   "Blank Sensor"), they did not work any more. Use the calibration assignments of the device.
 - `device.get_metadata()` raised an error.

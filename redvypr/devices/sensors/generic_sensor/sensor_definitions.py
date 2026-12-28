@@ -15,8 +15,6 @@ import yaml
 from redvypr.redvypr_datadict import create_redvypr_dict as redvypr_create_datadict, RedvyprDatadict
 from redvypr.metadata import add_metadata2datapacket
 from redvypr.redvypr_address import RedvyprAddress
-from redvypr.devices.sensors.calibration.calibration_models import CalibrationHeatFlow, CalibrationNTC, CalibrationLinearFactor, \
-    CalibrationPoly
 
 
 logging.basicConfig(stream=sys.stderr)
@@ -30,79 +28,142 @@ def decode_utf8(byte_string):
 def array(byte_string):
     return numpy.fromstring(byte_string,sep=',').tolist()
 
+#: Types of fields that are converted from text, others are struct formats
+TEXT_TYPES = {'str': decode_utf8, 'int': int, 'float': float, 'array': array}
+
+
+
+class FieldDefinition(pydantic.BaseModel):
+    """
+    One value of a sensor: the regex group (or computed value) with the same name.
+
+    Additional entries are kept and, as unit and description, become metadata.
+    """
+    model_config = pydantic.ConfigDict(extra='allow')
+
+    type: typing.Optional[str] = pydantic.Field(
+        default=None, description='str, int, float, array or a struct format for binary data, e.g. "<h" '
+                                  '(https://docs.python.org/3/library/struct.html). Without a type the entry '
+                                  'only describes a computed value')
+    unit: typing.Optional[str] = pydantic.Field(default=None, description='Unit of the value, after scale')
+    description: typing.Optional[str] = pydantic.Field(default=None)
+    scale: typing.Optional[float] = pydantic.Field(default=None, description='Fixed factor of the raw value')
+    result: typing.Optional[str] = pydantic.Field(
+        default=None, description='Datakey of the scaled value. Default: replaces the raw value')
+
+    @pydantic.model_validator(mode='before')
+    @classmethod
+    def _from_type_name(cls, data):
+        return {'type': data} if isinstance(data, str) else data
+
+    @pydantic.model_validator(mode='after')
+    def _check(self):
+        if self.type is not None:
+            if self.type.lower() in TEXT_TYPES:
+                self.type = self.type.lower()
+            else:
+                try:
+                    struct.calcsize(self.type)
+                except struct.error:
+                    raise ValueError('Unknown type "{}"'.format(self.type))
+        if self.result is not None and self.scale is None:
+            raise ValueError('"result" is the datakey of the scaled value, it needs "scale"')
+        return self
+
+    @pydantic.model_serializer(mode='wrap')
+    def _without_empty(self, handler):
+        return {k: v for k, v in handler(self).items() if v is not None}
+
+    def convert(self, raw):
+        """The value of the regex group. Text that cannot be converted gives None."""
+        if self.type in TEXT_TYPES:
+            try:
+                return TEXT_TYPES[self.type](raw)
+            except Exception:
+                return None
+        value = struct.unpack(self.type, raw)
+        return value[0] if len(value) == 1 else value
+
+    def scaled(self, value):
+        if isinstance(value, (list, tuple)):
+            return (numpy.asarray(value, dtype=float) * self.scale).tolist()
+        return value * self.scale
+
+    def metadata(self, name) -> dict:
+        """{datakey: metadata} of this field"""
+        info = {k: v for k, v in self.model_dump().items() if k not in ('type', 'unit', 'scale', 'result')}
+        out = {name: info}
+        if self.unit is not None:
+            # The unit belongs to the scaled value
+            out.setdefault(self.result or name, {})['unit'] = self.unit
+        return {k: v for k, v in out.items() if v}
+
+
+def _fields_of_old_configuration(data: dict) -> dict:
+    """
+    Sensors described the values in binary_format, str_format, datakey_metadata and
+    calibrations_raw: translates these entries into fields.
+    """
+    fields = {}
+    for key in ('binary_format', 'str_format'):
+        for name, datatype in (data.pop(key, None) or {}).items():
+            fields.setdefault(name, {})['type'] = datatype
+    for name, metadata in (data.pop('datakey_metadata', None) or {}).items():
+        fields.setdefault(name, {}).update({k: v for k, v in metadata.items() if k in ('unit', 'description')
+                                            or k not in FieldDefinition.model_fields})
+    for name, calibration in (data.pop('calibrations_raw', None) or {}).items():
+        if isinstance(calibration, pydantic.BaseModel):
+            calibration = calibration.model_dump()
+        if calibration.get('calibration_type') != 'linearfactor':
+            logger.warning('Sensor "{}": the calibration of "{}" in calibrations_raw is not a factor and is '
+                           'ignored, use a calibration assignment of the device.'.format(data.get('name'), name))
+            continue
+        field = fields.setdefault(name, {})
+        field['scale'] = calibration.get('coeff', 1.0)
+        if calibration.get('unit') not in (None, 'NA'):
+            field['unit'] = calibration['unit']
+        result = calibration.get('datakey_result')
+        if result and result != name:
+            field['result'] = result
+    fields.update(data.get('fields') or {})
+    return fields
 
 
 class Sensor(pydantic.BaseModel):
     """
-    Base class of the sensors. A sensor takes the redvypr datapackets that fit with its datastream
-    and converts them, see :class:`BinarySensor`.
+    Description of a sensor: a regular expression splits the data of the datastream, every named
+    group is a value, fields says how to convert it.
 
     Calibrations are not applied by the sensor, but by the calibration assignments of the device.
     """
     name: str = pydantic.Field(default='sensor')
     description: str = pydantic.Field(default='Sensor')
     example_data: typing.Union[None,bytes, str] = pydantic.Field(default=None)
-    sensortype: typing.Literal['sensor'] = pydantic.Field(default='sensor')
     datastream: RedvyprAddress = pydantic.Field(default=RedvyprAddress('@'))
-
-    @pydantic.model_validator(mode='before')
-    @classmethod
-    def _warn_removed_calibrations(cls, data):
-        """Configurations saved by older versions may contain calibrations of the sensor."""
-        if isinstance(data, dict) and data.get('calibrations'):
-            logger.warning('Sensor "{}": calibrations within a sensor are not supported any more and are '
-                           'ignored, use the calibration assignments of the device.'.format(data.get('name')))
-        return data
-
-    def datapacket_process(self, data):
-        """Converts a datapacket, the base class has nothing to convert.
-
-        :return: List of new datapackets or None
-        """
-        return None
-
-
-class BinarySensor(Sensor):
-    """
-    A binary sensor gets binary data that need to be converted first into a dictionary with the datakeys
-    """
-    name: str = pydantic.Field(default='binsensor')
-    sensortype: typing.Literal['binsensor'] = pydantic.Field(default='binsensor')
     regex_split: bytes = pydantic.Field(default=b'', description='Regex expression to split a binary string')
-    binary_format: typing.Dict[str, str] = pydantic.Field(default={}, description='https://docs.python.org/3/library/struct.html, for example for 16bit signed data {"adc_data":"<h"}')
-    str_format: typing.Dict[str, str] = pydantic.Field(default={})
+    fields: typing.Dict[str, FieldDefinition] = pydantic.Field(
+        default={}, description='The values, e.g. {"np": "int", "adc": {"type": "<h", "scale": 0.1, "unit": "V"}}')
     packetid_format: typing.Optional[str] = pydantic.Field(default=None,description='Format of the packetid of the datapacket')
     device_format: typing.Optional[str] = pydantic.Field(default=None,
                                                            description='Format of the device of the datapacket')
-    datakey_metadata: typing.Dict[str, typing.Dict] = pydantic.Field(default={})
-    calibrations_raw: typing.Dict[str, typing.Annotated[typing.Union[CalibrationLinearFactor, CalibrationPoly], pydantic.Field(
-        discriminator='calibration_type')]] = pydantic.Field(default={})
-
     calibration_python_str: typing.Optional[dict] = pydantic.Field(default=None, description='A python str that is evaluated and processes the raw data')
+
+    @pydantic.model_validator(mode='before')
+    @classmethod
+    def _read_old_configuration(cls, data):
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        if data.get('calibrations'):
+            logger.warning('Sensor "{}": calibrations within a sensor are not supported any more and are '
+                           'ignored, use the calibration assignments of the device.'.format(data.get('name')))
+        if any(k in data for k in ('binary_format', 'str_format', 'datakey_metadata', 'calibrations_raw')):
+            data['fields'] = _fields_of_old_configuration(data)
+        return data
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.__rdatastream__ = RedvyprAddress(self.datastream)
-        self._str_functions = {}
-        self._str_functions_invalid_data = {}
-        self._flag_binary_keys = len(self.binary_format.keys()) > 0
-        self._flag_str_format_keys = len(self.str_format.keys()) > 0
-        # Add functions for datatypes
-        for key in self.str_format:
-            vartype = self.str_format[key]
-            #print('key', key, 'vartype', vartype)
-            if vartype.lower() == 'float':
-                self._str_functions[key] = float
-                self._str_functions_invalid_data[key] = None
-            elif vartype.lower() == 'int':
-                self._str_functions[key] = int
-                self._str_functions_invalid_data[key] = None
-            elif vartype.lower() == 'str':
-                self._str_functions[key] = decode_utf8
-                self._str_functions_invalid_data[key] = None
-            elif vartype.lower() == 'array':
-                self._str_functions[key] = array
-                self._str_functions_invalid_data[key] = None
 
     def create_metadata_datapacket(self, device=None, packetid=None):
         """
@@ -115,25 +176,11 @@ class BinarySensor(Sensor):
 
         data_packet = redvypr_create_datadict(device=device, packetid=packetid)
         flag_metadata = False
-        #print('self.datakey_metadata',self.datakey_metadata)
-        for key_input in self.datakey_metadata.keys():
-            flag_metadata = True
-            # Old version, potentially wrong
-            #metadata = self.datakey_metadata[key_input]
-            #metadata_address = RedvyprAddress(device=device, packetid=packetid, datakey=key_input)
-            #data_packet = add_metadata2datapacket(data_packet, address=metadata_address, metadict=metadata)
-            # New version
-            metadata = {key_input:self.datakey_metadata[key_input]}
-            metadata_address = RedvyprAddress(device=device, packetid=packetid)
-            data_packet = add_metadata2datapacket(data_packet, address=metadata_address,
-                                                  metadict=metadata)
-        for key_input, calibration in self.calibrations_raw.items():
-            flag_metadata = True
-            # The key that holds the result, see binary_process
-            key_result = calibration.datakey_result or key_input
-            metadata = {key_result: {'unit': calibration.unit}}
-            data_packet = add_metadata2datapacket(data_packet, address=RedvyprAddress(device=device, packetid=packetid),
-                                                  metadict=metadata)
+        address = RedvyprAddress(device=device, packetid=packetid)
+        for name, field in self.fields.items():
+            for datakey, metadata in field.metadata(name).items():
+                flag_metadata = True
+                data_packet = add_metadata2datapacket(data_packet, address=address, metadict={datakey: metadata})
 
         if flag_metadata:
             return data_packet
@@ -185,38 +232,11 @@ class BinarySensor(Sensor):
             #print('Processing match', rematch)
             #print('Variables found', rematch.groupdict())
             redict = rematch.groupdict()
-            if self._flag_binary_keys:
-                for keyname in redict:
-                    if keyname in self.binary_format.keys():
-                        binary_format = self.binary_format[keyname]
-                        #print('Found binary key with format', keyname, binary_format)
-                        # convert the data
-                        data = struct.unpack(binary_format, redict[keyname])
-                        if len(data) == 1:
-                            data = data[0]
-                        data_packet[keyname] = data
-                        flag_data = True
-
-
-            if self._flag_str_format_keys:
-                #print('Str format')
-                for keyname in redict:
-                    if keyname in self.str_format.keys():
-                        #print('Found str key', keyname)
-                        # get the right function
-                        convfunction = self._str_functions[keyname]
-                        # convert the data, if this fails, take invalid data value
-                        try:
-                            data = convfunction(redict[keyname])
-                        except:
-                            #print('Data',redict[keyname])
-                            #logger.debug('Could not decode data for key {}'.format(keyname),exc_info=True)
-                            data = self._str_functions_invalid_data[keyname]
-
-                        data_packet[keyname] = data
-                        flag_data = True
-                        #print('Converted data to', data, flag_data,type(data))
-                        #print('yaml',yaml.dump(data))
+            for keyname, raw in redict.items():
+                field = self.fields.get(keyname)
+                if field is not None and field.type is not None:
+                    data_packet[keyname] = field.convert(raw)
+                    flag_data = True
 
             if self.calibration_python_str is not None:
                 logger.debug('Found a python calibration eval str, applying')
@@ -232,24 +252,10 @@ class BinarySensor(Sensor):
                     #print('Data packet',data_packet)
 
 
-            # Check for calibrations
-            datakeys = list(data_packet.keys())
-            for keyname in datakeys:
-                # Check if there is a calibration
-                if keyname in self.calibrations_raw.keys():
-                    data = data_packet[keyname]
-                    #print('Found a calibration to convert raw data for {}'.format(keyname))
-                    calibration = self.calibrations_raw[keyname]
-                    try:
-                        keyname_cal = calibration.datakey_result
-                        if keyname_cal is None:
-                            keyname_cal = keyname
-                    except:
-                        keyname_cal = keyname + '_cal'
-
-                    data_cal = calibration.raw2data(data)
-                    #print('Data cal',data_cal)
-                    data_packet[keyname_cal] = data_cal
+            # Fixed factors
+            for keyname, field in self.fields.items():
+                if field.scale is not None and data_packet.get(keyname) is not None:
+                    data_packet[field.result or keyname] = field.scaled(data_packet[keyname])
 
             # Check for packetid
             if self.packetid_format is not None:
@@ -303,20 +309,16 @@ class BinarySensor(Sensor):
 
 
 
+#: Former name of the class
+BinarySensor = Sensor
+
+
 # S4L (sam4log)
 s4l_split = b'B\x00(?P<counter32>[\x00-\xFF]{4})(?P<adc16>[\x00-\xFF]{2})\n'
-s4l_binary_format = {'counter32': '<L','adc16':'<h'}
 Vref = 3.0 # Reference voltage in V
-coeff_fac = Vref/2**15
-coeff_fac_counter = 1/1024
-calibration_adc16 = CalibrationLinearFactor(coeff=coeff_fac,
-                                            unit='V', unit_input='counts')
-calibration_counter32 = CalibrationLinearFactor(coeff=coeff_fac_counter,
-                                                unit='s', unit_input='counts')
-calibrations_raw = {'adc16':calibration_adc16,'counter32':calibration_counter32}
-S4LB = BinarySensor(name='S4LB', regex_split=s4l_split, binary_format=s4l_binary_format,
-                    datastream=RedvyprAddress('data@'),
-                    calibrations_raw=calibrations_raw)
+S4LB = Sensor(name='S4LB', regex_split=s4l_split, datastream=RedvyprAddress('data@'),
+              fields={'counter32': {'type': '<L', 'scale': 1 / 1024, 'unit': 's'},
+                      'adc16': {'type': '<h', 'scale': Vref / 2 ** 15, 'unit': 'V'}})
 
 
 # NMEA RMC
@@ -324,8 +326,11 @@ S4LB = BinarySensor(name='S4LB', regex_split=s4l_split, binary_format=s4l_binary
 nmea_rmc_description = 'NMEA Recommended Minimum Sentence\nhttps://de.wikipedia.org/wiki/NMEA_0183#Recommended_Minimum_Sentence_C_(RMC)'
 #nmea_rmc_split = b'\$[A-Z]+RMC,(?P<time>[0-9.]*),(?P<status>[A-Z]+),(?P<latdeg>[0-9]{2})(?P<latmin>[0-9.]+),(?P<NS>[NS]+),(?P<londeg>[0-9]{3})(?P<lonmin>[0-9.]+),(?P<EW>[EW]+),[0-9.]*,[0-9.]*,(?P<date>[0-9.]*),.*\n'
 nmea_rmc_split = b'\$(?P<devid>[A-Z]+)RMC,(?P<time>[0-9.]+),(?P<status>[A-Z]+),(?P<latstr>[0-9.]*),(?P<NS>[NS]*),(?P<lonstr>[0-9.]*),(?P<EW>[EW]*),(?P<speed>[0-9.]*),(?P<course>[0-9.]*),(?P<date>[0-9.]+),(?P<magdev>[0-9.]*),(?P<magdevdir>[EW]*),(?P<crc>.*)\n'
-nmea_rmc_str_format = {'devid':'str','time':'str','date':'str','latstr':'str','lonstr':'str','NS':'str','EW':'str','speed':'float','course':'float'}
-nmea_datakey_metadata = {'time':{'unit':'HHMMSS','description':'GNSS in UTC'},'lat':{'unit':'degN'},'lon':{'unit':'degE'}}
+nmea_rmc_fields = {'devid': 'str', 'time': {'type': 'str', 'unit': 'HHMMSS', 'description': 'GNSS in UTC'},
+                   'date': 'str', 'latstr': 'str', 'lonstr': 'str', 'NS': 'str', 'EW': 'str',
+                   'speed': 'float', 'course': 'float',
+                   # computed, see calibration_python_str
+                   'lat': {'unit': 'degN'}, 'lon': {'unit': 'degE'}}
 nmea_rmc_test1 = b'$GPRMC,162614.22,A,5230.5900,N,01322.3900,E,10.0,90.0,131006,1.2,E,A*13\r\n'
 #nmea_rmc_test2 = b'$GPRMC,090413.788,V,,,,,,,310724,,,N*46\r\n'
 nmea_rmc_test2 = b'$GPRMC,090413,V,,,,,,,310724,,,N*46\r\n'
@@ -334,12 +339,11 @@ latevalstr = '(float(data_packet["latstr"][0:2])+float(data_packet["latstr"][2:]
 lonevalstr = '(float(data_packet["lonstr"][0:3])+float(data_packet["lonstr"][3:])/60)*(float(data_packet["EW"]=="E")-float(data_packet["EW"]=="W"))'
 timeevalstr = 'dateutil.parser.parse(data_packet["date"] + " " + data_packet["time"] + "UTC",yearfirst=False).timestamp()'
 nmea_calibration_python_str = {'lat':latevalstr,'lon':lonevalstr,'t':timeevalstr}
-NMEARMC = BinarySensor(name='NMEA0183_RMC', regex_split=nmea_rmc_split,
-                       str_format=nmea_rmc_str_format,
+NMEARMC = Sensor(name='NMEA0183_RMC', regex_split=nmea_rmc_split,
+                       fields=nmea_rmc_fields,
                        description=nmea_rmc_description,
                        example_data=nmea_rmc_test1,
                        datastream=RedvyprAddress('data@'),
-                       datakey_metadata=nmea_datakey_metadata,
                        packetid_format=nmea_rmc_packetid_format,
                        calibration_python_str=nmea_calibration_python_str)
 
@@ -348,15 +352,15 @@ NMEARMC = BinarySensor(name='NMEA0183_RMC', regex_split=nmea_rmc_split,
 tar_b2_test1 = b'$FC0FE7FFFE155D8C,TAR,B2,36533.125000,83117,3498.870,3499.174,3529.739,3490.359,3462.923,3467.226,3480.077,3443.092,3523.642,3525.567,3509.492,3561.330,3565.615,3486.693,3588.670,3539.169,3575.104,3523.946,3496.343,3480.160,3531.045,3501.624,3497.010,3557.235,3479.952,3458.297,3523.052,3487.223,3571.087,3525.740,3580.928,3534.818\n'
 #tar_b2_split = b'\$(?P<MAC>[A-F,0-9]+),TAR,B2,(?P<counter>[0-9.]+),(?P<np>[0.9]+),(?P<TAR>[0-9.]+,*)\n'
 tar_b2_split = b'\$(?P<mac>.+),TAR,B2,(?P<counter>[0-9.]+),(?P<np>[0-9]+),(?P<TAR>.*)\n'
-tar_b2_str_format = {'mac':'str','counter':'float','np':'int','TAR':'array'}
-tar_b2_datakey_metadata = {'mac':{'unit':'mac64','description':'mac of the sensor'},'np':{'unit':'counter'},'TAR':{'unit':'Ohm'}}
+tar_b2_fields = {'mac': {'type': 'str', 'unit': 'mac64', 'description': 'mac of the sensor'},
+                 'counter': 'float', 'np': {'type': 'int', 'unit': 'counter'},
+                 'TAR': {'type': 'array', 'unit': 'Ohm'}}
 tar_b2_packetid_format = 'TAR_B2_{mac}'
 tar_b2_description = 'Temperature array NMEA like text format'
-tar_b2 = BinarySensor(name='tar_b2', regex_split=tar_b2_split,
-                       str_format=tar_b2_str_format,
+tar_b2 = Sensor(name='tar_b2', regex_split=tar_b2_split,
+                       fields=tar_b2_fields,
                        description=tar_b2_description,
                        example_data=tar_b2_test1,
-                       datakey_metadata=tar_b2_datakey_metadata,
                        packetid_format=tar_b2_packetid_format,
                        datastream=RedvyprAddress('data@'))
 
@@ -365,15 +369,15 @@ tar_b2 = BinarySensor(name='tar_b2', regex_split=tar_b2_split,
 HF_test1 = b'$FC0FE7FFFE1567E3,HF,00000431.3125,108,-0.000072,2774.364,2782.398,2766.746\n'
 HF_test2 = b'$FC0FE7FFFE1567E3,HF,00054411.3125,13603,0.000037,2780.217,2786.642,2774.316\n'
 HF_split = b'\$(?P<mac>.+),HF,(?P<counter>[0-9.]+),(?P<np>[0-9]+),(?P<HF_V>[-,\+]*[0-9.]+),(?P<NTC_R>.*)\n'
-HF_str_format = {'mac':'str','counter':'float','np':'int','HF_V':'float','NTC_R':'array'}
-HF_datakey_metadata = {'mac':{'unit':'mac64','description':'Mac of the sensor'},'np':{'unit':'counter'},'HF_V':{'unit':'Volt'},'NTC_R':{'unit':'Ohm'}}
+HF_fields = {'mac': {'type': 'str', 'unit': 'mac64', 'description': 'Mac of the sensor'},
+             'counter': 'float', 'np': {'type': 'int', 'unit': 'counter'},
+             'HF_V': {'type': 'float', 'unit': 'Volt'}, 'NTC_R': {'type': 'array', 'unit': 'Ohm'}}
 HF_packetid_format = 'HF_{mac}'
 HF_description = 'Heatflow sensor raw data (units are Volt and Ohm)'
-HF = BinarySensor(name='HF', regex_split=HF_split,
-                       str_format=HF_str_format,
+HF = Sensor(name='HF', regex_split=HF_split,
+                       fields=HF_fields,
                        description=HF_description,
                        example_data=HF_test1,
-                       datakey_metadata=HF_datakey_metadata,
                        packetid_format=HF_packetid_format,
                        datastream=RedvyprAddress('data@'))
 
@@ -382,15 +386,15 @@ HF = BinarySensor(name='HF', regex_split=HF_split,
 HFS_test1 = b'$FC0FE7FFFE153BDC,HFS,00182595.0000,45649,2.151728,29.609,29.561,29.631\n'
 HFS_test2 = b'$FC0FE7FFFE153BDC,HFS,00182635.0000,45659,2.152100,29.609,29.560,29.631\n'
 HFS_split = b'\$(?P<mac>.+),HFS,(?P<counter>[0-9.]+),(?P<np>[0-9]+),(?P<HF_Wm2>[-,\+]*[0-9.]+),(?P<T_degC>.*)\n'
-HFS_str_format = {'mac':'str','counter':'float','np':'int','HF_Wm2':'float','T_degC':'array'}
-HFS_datakey_metadata = {'mac':{'unit':'mac64','description':'mac of the sensor'},'np':{'unit':'counter'},'HF_Wm2':{'unit':'W m-2'},'T_degC':{'unit':'degC'}}
+HFS_fields = {'mac': {'type': 'str', 'unit': 'mac64', 'description': 'mac of the sensor'},
+              'counter': 'float', 'np': {'type': 'int', 'unit': 'counter'},
+              'HF_Wm2': {'type': 'float', 'unit': 'W m-2'}, 'T_degC': {'type': 'array', 'unit': 'degC'}}
 HFS_packetid_format = 'HFS_{mac}'
 HFS_description = 'Heatflow sensor data in SI units'
-HFS = BinarySensor(name='HFS', regex_split=HFS_split,
-                       str_format=HFS_str_format,
+HFS = Sensor(name='HFS', regex_split=HFS_split,
+                       fields=HFS_fields,
                        description=HFS_description,
                        example_data=HFS_test1,
-                       datakey_metadata=HFS_datakey_metadata,
                        packetid_format=HFS_packetid_format,
                        datastream=RedvyprAddress('data@'))
 

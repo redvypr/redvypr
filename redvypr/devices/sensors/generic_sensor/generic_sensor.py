@@ -35,7 +35,7 @@ from redvypr.devices.sensors.csvsensors.sensorWidgets import sensorCoeffWidget, 
 from redvypr.gui import iconnames
 from redvypr.devices.sensors.calibration import calibration_assignments as cass
 from redvypr.devices.sensors.calibration import item_calibration
-from .sensor_definitions import Sensor, BinarySensor, predefined_sensors
+from .sensor_definitions import Sensor, predefined_sensors
 from .calibrationWidget import sensorCalibrationsWidget
 
 _icon_file = redvypr_files.icon_file
@@ -60,8 +60,7 @@ class DeviceBaseConfig(pydantic.BaseModel):
     description: str = 'Processing and conversion of raw data to unit using calibration models'
 
 class DeviceCustomConfig(pydantic.BaseModel):
-    sensors: typing.List[typing.Annotated[typing.Union[Sensor, BinarySensor], pydantic.Field(discriminator='sensortype')]]\
-        = pydantic.Field(default=[], description = 'List of sensors')
+    sensors: typing.List[Sensor] = pydantic.Field(default=[], description='List of sensors')
     #calibrations: list = pydantic.Field(default=[])
     calibrations: typing.List[typing.Annotated[typing.Union[*calibration_models], pydantic.Field(discriminator='calibration_type')]] = pydantic.Field(default=[])
     calibration_files: list = pydantic.Field(default=[])
@@ -567,9 +566,9 @@ class initDeviceWidget(redvypr.widgets.standard_device_widgets.redvypr_deviceIni
             self.sensortable_choose.setItem(irow, 1, item_desc)
             self.sensortable_choose.setItem(irow, 2, item_example)
 
-        item = QtWidgets.QTableWidgetItem('BinarySensor')
-        item.__sensor__ = BinarySensor()
-        item_desc = QtWidgets.QTableWidgetItem('Blank BinarySensor')
+        item = QtWidgets.QTableWidgetItem('Sensor')
+        item.__sensor__ = Sensor()
+        item_desc = QtWidgets.QTableWidgetItem('Blank sensor')
         self.sensortable_choose.setItem(nsensors - 1, 0, item)
         self.sensortable_choose.setItem(nsensors - 1, 1, item_desc)
         self.sensortable_choose.resizeColumnsToContents()
@@ -587,7 +586,7 @@ class initDeviceWidget(redvypr.widgets.standard_device_widgets.redvypr_deviceIni
         button = self.sender()
         item = self.sensortable_choose.item(self.sensortable_choose.currentRow(),0)
         if item is None:
-            sensor = BinarySensor()
+            sensor = Sensor()
         else:
             sensor = item.__sensor__
         if True:

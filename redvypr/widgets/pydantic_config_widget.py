@@ -1240,7 +1240,7 @@ class pydanticQTreeWidget(QtWidgets.QTreeWidget):
                     if pydantic.BaseModel in parentdata.__class__.__mro__:
                         # Check if the item is an etxra field that can
                         # be removed or a predefined field
-                        base_attributes = parentdata.model_construct().model_dump().keys()
+                        base_attributes = type(parentdata).model_fields.keys()
                         if index in base_attributes:
                             logger.debug('Attribute {} is a predefined attribute, not removable'.format(index))
                             removable = False

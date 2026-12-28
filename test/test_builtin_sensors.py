@@ -100,3 +100,57 @@ def test_device_thread(name):
     packets = [dataout.get() for _ in range(dataout.qsize())]
     assert '_metadata' in packets[0]
     assert packets[-1]['_redvypr']['packetid'] == EXPECTED[name][1]
+
+
+# S4LB as older versions saved it in a configuration
+OLD_S4LB = {
+    'name': 'S4LB', 'sensortype': 'binsensor', 'datastream': 'data@', 'regex_split': sd.s4l_split,
+    'binary_format': {'counter32': '<L', 'adc16': '<h'}, 'str_format': {}, 'datakey_metadata': {},
+    'calibrations_raw': {
+        'adc16': {'calibration_type': 'linearfactor', 'coeff': 3.0 / 2 ** 15, 'unit': 'V', 'unit_input': 'counts'},
+        'counter32': {'calibration_type': 'linearfactor', 'coeff': 1 / 1024, 'unit': 's', 'unit_input': 'counts'}},
+}
+
+
+def test_old_binary_configuration():
+    config = generic_sensor.DeviceCustomConfig.model_validate({'sensors': [OLD_S4LB]})
+    sensor = config.sensors[0]
+    assert sensor.fields == sd.S4LB.fields
+    assert units_of(sensor.create_metadata_datapacket()) == {'counter32': 's', 'adc16': 'V'}
+
+
+def test_old_text_configuration():
+    sensor = sd.Sensor(name='s', str_format={'val': 'float', 'n': 'int'},
+                       datakey_metadata={'val': {'unit': 'K', 'sensor': 'PT100'}})
+    assert sensor.fields['val'].type == 'float' and sensor.fields['val'].unit == 'K'
+    assert sensor.fields['n'].type == 'int'
+    assert sensor.fields['val'].metadata('val') == {'val': {'sensor': 'PT100', 'unit': 'K'}}
+
+
+def test_old_polynomial_is_ignored_with_a_warning(caplog):
+    old = dict(OLD_S4LB, calibrations_raw={'adc16': {'calibration_type': 'polynom', 'coeff': [1, 0]}})
+    sensor = sd.Sensor.model_validate(old)
+    assert sensor.fields['adc16'].scale is None
+    assert 'calibration assignment' in caplog.text
+
+
+def test_scale_keeps_the_raw_value_with_result():
+    sensor = sd.Sensor(name='s', regex_split=rb'\$(?P<v>[0-9]+);(?P<a>[0-9,]+)\n', fields={
+        'v': {'type': 'int', 'scale': 0.5, 'unit': 'V', 'result': 'v_V'},
+        'a': {'type': 'array', 'scale': 2}}, datastream=sd.RedvyprAddress('data@'))
+    packet = sensor.datapacket_process(raw_packet(b'$10;1,2\n'))[0]
+    assert packet['v'] == 10 and packet['v_V'] == 5.0 and packet['a'] == [2.0, 4.0]
+    assert units_of(sensor.create_metadata_datapacket()) == {'v_V': 'V'}
+
+
+def test_configuration_round_trip():
+    for sensor in sd.predefined_sensors:
+        config = generic_sensor.DeviceCustomConfig(sensors=[sensor.model_copy()])
+        back = generic_sensor.DeviceCustomConfig.model_validate(config.model_dump())
+        assert back.sensors[0].fields == sensor.fields
+
+
+@pytest.mark.parametrize('field', ['flaot', {'type': 'int', 'result': 'x'}])
+def test_wrong_field(field):
+    with pytest.raises(ValueError):
+        sd.Sensor(fields={'x': field})
