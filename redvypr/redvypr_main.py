@@ -11,6 +11,7 @@ import socket
 import uuid
 # Import redvypr specific stuff
 import redvypr
+from redvypr.gui_config import THEMES
 import redvypr.files as files
 from redvypr import merge_configuration
 from redvypr.redvypr import merge_metadata
@@ -146,6 +147,8 @@ def redvypr_main():
     parser.add_argument('--metadata', '-m', help=config_optional, action='append')
     parser.add_argument('--add_device', '-a', help=config_help_add, action='append')
     parser.add_argument('--list_devices', '-l', help=config_help_list, action='store_true')
+    parser.add_argument('--theme', choices=THEMES,
+                        help='color theme of the gui for this start, instead of gui.theme of the configuration')
     parser.set_defaults(nogui=False)
     args = parser.parse_args()
 
@@ -341,7 +344,8 @@ def redvypr_main():
 
         logger.debug(
             'Available screen size: {:d} x {:d} using {:d} x {:d}'.format(rect.width(), rect.height(), width, height))
-        ex = redvyprMainWidget(width=width, height=height, config=config, hostname=hostname, loglevel=loglevel_redvypr)
+        ex = redvyprMainWidget(width=width, height=height, config=config, hostname=hostname, loglevel=loglevel_redvypr,
+                               theme=args.theme)
 
         sys.exit(app.exec_())
 

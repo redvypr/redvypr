@@ -36,6 +36,8 @@ redvypr changelog
 - Removed: calibrations within a sensor of generic_sensor (`calibrations`, `autofindcalibration` and
   "Blank Sensor"), they did not work any more. Use the calibration assignments of the device.
 - `device.get_metadata()` raised an error.
+- Color theme of the gui: Settings > Theme (system, light, dark), saved as `gui: {theme: ...}` in the
+  configuration; `--theme` sets it for one start. Qt 6.8 or newer is required.
 - Address dialog: flat table of the datastreams with a text filter (tree still available), double
   click or Enter takes an address; the address can be typed, all entries are under "Details";
   packetid, device and host are included by default. Readable in dark mode.

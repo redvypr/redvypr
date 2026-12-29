@@ -16,6 +16,7 @@ from pyqtconsole.console import PythonConsole
 from pyqtconsole.highlighter import format
 
 import redvypr.widgets.redvypr_subscribe_widget
+from redvypr.gui_config import THEMES
 # Import redvypr specific stuff
 from redvypr.widgets.standard_device_widgets import displayDeviceWidget_standard, redvypr_deviceInitWidget, RedvyprdevicewidgetSimple, RedvyprdevicewidgetStartonly
 from redvypr.widgets.dict_qtree_widget import Dictqtreewidget
@@ -1264,7 +1265,7 @@ class redvyprWidget(QtWidgets.QWidget):
 #
 #
 class redvyprMainWidget(QtWidgets.QMainWindow):
-    def __init__(self, width=None,height=None,config=None,hostname=None,loglevel=None,redvypr_device_scan=None):
+    def __init__(self, width=None,height=None,config=None,hostname=None,loglevel=None,redvypr_device_scan=None, theme=None):
         super(redvyprMainWidget, self).__init__()
         # self.setGeometry(0, 0, width, height)
 
@@ -1278,6 +1279,8 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
                                             redvypr_device_scan=redvypr_device_scan,
                                             loglevel=loglevel)
         self.setCentralWidget(self.redvypr_widget)
+        self.redvypr_widget.redvypr.theme_override = theme
+        self.redvypr_widget.redvypr.apply_theme()
         quitAction = QtGui.QAction("&Quit", self)
         quitAction.setShortcut("Ctrl+Q")
         quitAction.setStatusTip('Close the program')
@@ -1327,6 +1330,18 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
         settingsMenu = mainMenu.addMenu('&Settings')
         settingsMenu.addAction(pathAction)
         settingsMenu.addAction(loglevelAction)
+        themeMenu = settingsMenu.addMenu('&Theme')
+        themeMenu.setToolTipsVisible(True)
+        self.theme_actions = QtGui.QActionGroup(self)
+        for theme_name in THEMES:
+            action = QtGui.QAction(theme_name.capitalize(), self, checkable=True)
+            action.setData(theme_name)
+            action.setToolTip('Color theme, kept when the configuration is saved')
+            self.theme_actions.addAction(action)
+            themeMenu.addAction(action)
+        self.theme_actions.triggered.connect(lambda a: self.redvypr_widget.redvypr.set_theme(a.data()))
+        themeMenu.aboutToShow.connect(self.update_theme_actions)
+        self.update_theme_actions()
 
         # Help and About menu
         toolMenu = mainMenu.addMenu('&Tools')
@@ -1447,6 +1462,10 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
 
     def open_add_device_widget(self):
         self.redvypr_widget.open_add_device_widget()
+
+    def update_theme_actions(self):
+        for action in self.theme_actions.actions():
+            action.setChecked(action.data() == self.redvypr_widget.redvypr.theme)
 
     def load_config(self):
         self.redvypr_widget.load_config()

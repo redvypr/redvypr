@@ -29,6 +29,7 @@ from pyqtconsole.console import PythonConsole
 from pyqtconsole.highlighter import format
 import platform
 import redvypr
+from redvypr.gui_config import GuiConfig
 # Import redvypr specific stuff
 import redvypr.redvypr_datadict as data_packets
 import redvypr.metadata
@@ -96,6 +97,7 @@ yaml.SafeDumper.add_multi_representer(pydColor, yaml_path_representer)
 class RedvyprConfig(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(extra="allow")
     hostname: typing.Optional[str] = pydantic.Field(default=None)
+    gui: typing.Optional[GuiConfig] = pydantic.Field(default=None)
     metadata: typing.Optional[dict] = pydantic.Field(default=None)
     datapath: str=pydantic.Field(default="redvypr_data")
     devices: typing.List[typing.Annotated[typing.Union[RedvyprDeviceConfig], pydantic.Field(discriminator='config_type')]] = pydantic.Field(default=[])
@@ -533,6 +535,9 @@ class Redvypr(QtCore.QObject):
 
         self.hostinfo = create_hostinfo(hostname=config.hostname)
         self.metadata = config.metadata
+        # Appearance of the gui; theme_override: from the command line, not saved
+        self.gui_config = config.gui.model_copy() if config.gui else GuiConfig()
+        self.theme_override = None
 
         self.config = config # This is the initial version
         # Databases to read from (redvypr.datasource), used by their name
@@ -631,6 +636,9 @@ class Redvypr(QtCore.QObject):
         """
         funcname = __name__ + '.apply_config():'
         redvypr_config = merge_configuration(config)
+        if redvypr_config.gui:      # a configuration without gui keeps the current one
+            self.gui_config = redvypr_config.gui.model_copy()
+            self.apply_theme()
         if use_devices:
             self.add_devices_from_config(redvypr_config, rename_if_exists=False)
         if use_metadata:
@@ -646,6 +654,25 @@ class Redvypr(QtCore.QObject):
                 self.load_metadata_library(path)
             except Exception:
                 logger.warning(f'could not load the item library {path}', exc_info=True)
+
+    # --- appearance of the gui ---
+    @property
+    def theme(self) -> str:
+        """The theme that is used: the one of the command line, else the one of the configuration."""
+        return self.theme_override or self.gui_config.theme
+
+    def set_theme(self, theme: str):
+        """Chooses the theme (kept in the configuration), it replaces the one of the command line."""
+        self.gui_config = GuiConfig.model_validate(dict(self.gui_config.model_dump(), theme=theme))
+        self.theme_override = None
+        self.apply_theme()
+
+    def apply_theme(self):
+        app = QtCore.QCoreApplication.instance()
+        if isinstance(app, QtGui.QGuiApplication):   # not without a gui
+            schemes = {'system': QtCore.Qt.ColorScheme.Unknown, 'light': QtCore.Qt.ColorScheme.Light,
+                       'dark': QtCore.Qt.ColorScheme.Dark}
+            app.styleHints().setColorScheme(schemes[self.theme])
 
     # --- data sources (databases to read from, redvypr.datasource) ---
     @property
@@ -690,7 +717,9 @@ class Redvypr(QtCore.QObject):
             devices.append(device_config_tmp)
 
         loglevel_tmp = logging.getLevelName(logger.getEffectiveLevel())
-        config = RedvyprConfig(hostname=self.hostinfo['host'], metadata=self.metadata,
+        # only what differs from the default
+        gui = self.gui_config.model_dump(exclude_defaults=True) or None
+        config = RedvyprConfig(hostname=self.hostinfo['host'], metadata=self.metadata, gui=gui,
                                devicepaths=self.device_paths, loglevel=loglevel_tmp,
                                redvyp_version=version, date_created=str(datetime.datetime.utcnow()),
                                devices=devices, datasources=[d.model_copy() for d in self.datasources],
