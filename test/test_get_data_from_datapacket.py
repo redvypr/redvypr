@@ -1,69 +1,51 @@
-import redvypr
+"""Retrieving data and datakeys from a datapacket that redvypr has received."""
 import time
+
+import pytest
+
+import redvypr
 from redvypr import RedvyprAddress
-
-raddr = redvypr.RedvyprAddress('@')
-raddr_index = redvypr.RedvyprAddress("somelist[3]@")
-datapacket_raw = {'t1':3,'somestring':'Hello World','somelist':[1,2,5,7],'somedict':{'test':'ok','number':3.0}}
-datapacket = datapacket_raw.copy()
-# Create a bogus redvypr host
-print('Creating hostinfo')
-hostinfo = redvypr.create_hostinfo(hostname='someredvypr')
-devicename = 'somedevice'
-devicemodulename = 'somedevicemodulename'
-numpacket = 0
-tread = time.time() # The time the packet was received from the queue (in redvypr.distribute_data)
-redvypr.packet_statistic.treat_datadict(datapacket, devicename, hostinfo, numpacket, tread,devicemodulename)
-print('Datapacket', datapacket)
-
-#
-print('Retrieving data')
-print('---------------')
-print('---------------')
-rdatapacket = redvypr.data_packets.RedvyprDatadict(datapacket)
-print('With a redvypr datapacket (basically an improved dictionary) data can be retrieved')
-print('1:\tUsing the keyword functionality of dictionaries')
-print('''data = rdatapacket['t1']''')
-data = rdatapacket['t1']
-print('data',data)
-print('---------------\n\n')
-print('2:\tUsing the keyword functionality of dictionaries but with square brackets to allow to access members of lists etc')
-print('''data = rdatapacket["somedict['test']"]''')
-data = rdatapacket["somedict['test']"]
-print('data',data)
-print('---------------\n\n')
-print('3:\tUsing a redvypr address\n')
-print('''raddr = redvypr.RedvyprAddress("somelist[2]")''')
-print('''data = rdatapacket[raddr]''')
-raddr = redvypr.RedvyprAddress("somelist[2]")
-data = rdatapacket[raddr]
-print('data',data)
-print('---------------\n\n')
-#print('address',raddr_index)
-#print('R datapacket',rdatapacket)
-
-print("Testing data key expansion 1")
-res_expected = ["somedict['test']", "somedict['number']"]
-res = rdatapacket.datakeys(datakeys=RedvyprAddress("somedict"),expand=True,return_type="list")
-assert res == res_expected, "Test of datakeys function failed"
-print("done\n-------------------\n\n")
-
-print("Testing data key expansion 2")
-res_expected = {'somedict': {'test': ("somedict['test']", str),
-  'number': ("somedict['number']", float)}}
-res = rdatapacket.datakeys(datakeys=RedvyprAddress("somedict"),expand=True)
-assert res == res_expected, "Test of datakeys function failed"
-print("done\n-------------------\n\n")
-
-print("Testing data key expansion 3")
-res_expected = ['somedict']
-res = rdatapacket.datakeys(datakeys="somedict",expand=False)
-assert res == res_expected, "Test of datakeys function failed"
-print("done\n-------------------\n\n")
+from redvypr.packet_statistic import treat_datadict
+from redvypr.redvypr_datadict import RedvyprDatadict
 
 
-print("Testing data key expansion 4")
-res_expected = {'t1': ('t1', int)}
-res = rdatapacket.datakeys(datakeys="t1",expand=True)
-assert res == res_expected, "Test of datakeys function failed"
-print("done\n-------------------\n\n")
+@pytest.fixture
+def datapacket():
+    data = {'t1': 3, 'somestring': 'Hello World', 'somelist': [1, 2, 5, 7],
+            'somedict': {'test': 'ok', 'number': 3.0}}
+    hostinfo = redvypr.create_hostinfo(hostname='someredvypr')
+    treat_datadict(data, 'somedevice', hostinfo, 0, time.time(), 'somedevicemodulename')
+    return RedvyprDatadict(data)
+
+
+def test_data_by_key_and_address(datapacket):
+    assert datapacket['t1'] == 3
+    assert datapacket["somedict['test']"] == 'ok'
+    assert datapacket[RedvyprAddress('somelist[2]')] == 5
+
+
+def test_datakeys_expanded_list(datapacket):
+    """The entries can be used as index of the datapacket."""
+    keys = datapacket.datakeys(datakeys=RedvyprAddress('somedict'), expand=True, return_type='list')
+    assert keys == ["somedict['test']", "somedict['number']"]
+
+
+def is_packet_entry(entry):
+    """The entry '' of the packet: its address and type."""
+    return RedvyprAddress(entry[0]).device == 'somedevice' and entry[1] is dict
+
+
+def test_datakeys_expanded_dict(datapacket):
+    """The entry '' of a container describes the container itself."""
+    keys = dict(datapacket.datakeys(datakeys=RedvyprAddress('somedict'), expand=True))
+    assert is_packet_entry(keys.pop(''))
+    assert keys == {'somedict': {'': ('somedict', dict),
+                                 'test': ("somedict['test']", str),
+                                 'number': ("somedict['number']", float)}}
+
+
+def test_datakeys_of_one_value(datapacket):
+    assert datapacket.datakeys(datakeys='somedict', expand=False) == ['somedict']
+    keys = dict(datapacket.datakeys(datakeys='t1', expand=True))
+    assert is_packet_entry(keys.pop(''))
+    assert keys == {'t1': ('t1', int)}
