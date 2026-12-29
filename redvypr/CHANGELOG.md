@@ -36,6 +36,9 @@ redvypr changelog
 - Removed: calibrations within a sensor of generic_sensor (`calibrations`, `autofindcalibration` and
   "Blank Sensor"), they did not work any more. Use the calibration assignments of the device.
 - `device.get_metadata()` raised an error.
+- Address dialog: flat table of the datastreams with a text filter (tree still available), double
+  click or Enter takes an address; the address can be typed, all entries are under "Details";
+  packetid, device and host are included by default. Readable in dark mode.
 - generic_sensor: a calibration file with several calibrations is read completely; removing a
   calibration file removes all of its calibrations.
 - generic_sensor: with the sensor `S4LB` the device did not start.

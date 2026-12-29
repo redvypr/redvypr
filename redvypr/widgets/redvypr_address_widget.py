@@ -82,7 +82,7 @@ class RedvyprAddressEditWidget(QtWidgets.QWidget):
         """
         """
         super(QtWidgets.QWidget, self).__init__()
-        self.addrentries_for_str_format = ['h' 'd', 'i', 'k']
+        self.addrentries_for_str_format = ['h', 'd', 'i', 'k']
         self.redvypr_address_full = None
         self.redvypr_address_format = None
         if redvypr_address_str is None:
@@ -121,22 +121,52 @@ class RedvyprAddressEditWidget(QtWidgets.QWidget):
         self.fulladdr = QtWidgets.QLineEdit()
         self.fulladdr.setReadOnly(True)
         self.submitaddr = QtWidgets.QLineEdit()
-        self.submitaddr.setReadOnly(True)
+        self.submitaddr.setToolTip('The address that is used, it can be changed by hand')
+        self.submitaddr.textEdited.connect(self._address_typed)
+        # The entries that are usually chosen, the same state as their checkboxes in the details
+        include_widget = QtWidgets.QWidget()
+        include_layout = QtWidgets.QHBoxLayout(include_widget)
+        include_layout.setContentsMargins(0, 0, 0, 0)
+        include_layout.addWidget(QtWidgets.QLabel('Include:'))
+        self.include_checks = {}
+        for k in ['i', 'd', 'h']:
+            check = QtWidgets.QCheckBox(REV_MAP_DATAKEY[k])
+            check.setChecked(self.address_entries_check[k].isChecked())
+            check.toggled.connect(self.address_entries_check[k].setChecked)
+            self.address_entries_check[k].toggled.connect(check.setChecked)
+            include_layout.addWidget(check)
+            self.include_checks[k] = check
+        include_layout.addStretch()
+        self.details_button = QtWidgets.QPushButton('Details')
+        self.details_button.setCheckable(True)
+        self.details_button.setToolTip('All entries of the address')
+        self.details_widget = QtWidgets.QWidget()
+        details_layout = QtWidgets.QVBoxLayout(self.details_widget)
+        details_layout.setContentsMargins(0, 0, 0, 0)
+        details_layout.addWidget(self.key_widget)
+        details_layout.addWidget(QtWidgets.QLabel('Full address'))
+        details_layout.addWidget(self.fulladdr)
+        self.details_widget.setVisible(False)
+        self.details_button.toggled.connect(self.details_widget.setVisible)
         # Buttons
         self.configwidget_apply = QtWidgets.QPushButton('Apply')
         self.configwidget_apply.clicked.connect(self.applyClicked)
         self.configwidget_apply.__configType = 'configRedvyprAddressStr'
 
-        self.layout.addWidget(QtWidgets.QLabel('Address Entries'), 0, 0)
-        self.layout.addWidget(self.key_widget, 1, 0)
-        self.layout.addWidget(QtWidgets.QLabel('Full address'), 2, 0)
-        self.layout.addWidget(self.fulladdr, 3, 0)
-        self.layout.addWidget(QtWidgets.QLabel('Address'), 4, 0)
-        self.layout.addWidget(self.submitaddr, 5, 0)
-        self.layout.addWidget(self.configwidget_apply, 6, 0)
-        self.setAddress(self.redvypr_address_full)
+        self.layout.addWidget(QtWidgets.QLabel('Address'), 0, 0)
+        self.layout.addWidget(self.submitaddr, 1, 0)
+        self.layout.addWidget(include_widget, 2, 0)
+        self.layout.addWidget(self.details_button, 3, 0)
+        self.layout.addWidget(self.details_widget, 4, 0)
+        self.layout.addWidget(self.configwidget_apply, 5, 0)
+        self.layout.setRowStretch(9, 1)
+        # A given address is shown as it is
+        self.setAddress(self.redvypr_address_full, keep=redvypr_address_str is not None)
 
-    def setAddress(self, address):
+    def setAddress(self, address, keep=False):
+        """
+        Shows an address. keep: use it as it is, else it is made of the checked entries.
+        """
         funcname = __name__ + '.setAddress():'
         logger.debug(funcname)
         self.redvypr_address_full = address
@@ -144,53 +174,59 @@ class RedvyprAddressEditWidget(QtWidgets.QWidget):
         for k in REV_MAP_DATAKEY.keys():
             entry_tmp = REV_MAP_DATAKEY[k]
             keyentry = getattr(address,k)
-            if keyentry not in ("", None):
+            # Several values ("or") cannot be edited in one field
+            if keyentry not in ("", None) and not isinstance(keyentry, (list, tuple)):
                 self.address_entries[k].blockSignals(True)
-                self.address_entries[k].setText(keyentry)
+                self.address_entries[k].setText(str(keyentry))
                 self.address_entries[k].blockSignals(False)
             else:
                 self.address_entries[k].setText("")
 
         self.update_address_from_linedits()
+        if keep:
+            self.submitaddr.setText(address.to_address_string())
+            self.redvypr_address = address
+            self.address_format = ''
+
+    def _set_valid(self, valid):
+        self.submitaddr.setStyleSheet('' if valid else 'color: red')
+        self.configwidget_apply.setEnabled(valid)
+
+    def _address_typed(self, text):
+        """The address was changed by hand"""
+        try:
+            raddr = RedvyprAddress(text)
+        except Exception:
+            self._set_valid(False)
+            return
+        self.redvypr_address = raddr
+        self.address_format = ''
+        self._set_valid(True)
 
     def update_address_from_linedits(self):
-        atmp = RedvyprAddress()
         addr_input = {}
         addr_input_submit = {}
-        addr_input_submit_format = ''
         for k in REV_MAP_DATAKEY.keys():
             entry_tmp = self.address_entries[k].text()
-            #print("Got text for {}:{}".format(k,entry_tmp))
             longform = REV_MAP_DATAKEY[k]
             if entry_tmp not in ("", None):
                 addr_input[longform] = entry_tmp
                 if self.address_entries_check[k].isChecked():
                     addr_input_submit[longform] = entry_tmp
-                    addr_input_submit_format += REV_MAP_DATAKEY[k] + ','
 
-        addr_input_submit_format = addr_input_submit_format.rstrip(',')
         try:
             raddr = RedvyprAddress(**addr_input)
-        except:
-            logger.warning('Could not update address',exc_info=True)
-            return
-
-        print(f"{addr_input_submit=}")
-        try:
             raddr_submit = RedvyprAddress(**addr_input_submit)
-        except:
+        except Exception:
             logger.warning('Could not update address',exc_info=True)
             return
 
-        print(f"{raddr.to_address_string()=}")
-        print(f"{addr_input_submit_format=}")
         self.redvypr_address_full = raddr
         self.fulladdr.setText(raddr.to_address_string())
-        #submit_str = raddr_submit.to_address_string(addr_input_submit_format)
-        submit_str = raddr_submit.to_address_string()
-        self.submitaddr.setText(submit_str)
-        self.address_format = addr_input_submit_format
+        self.submitaddr.setText(raddr_submit.to_address_string())
+        self.address_format = ','.join(addr_input_submit.keys())
         self.redvypr_address = raddr_submit
+        self._set_valid(True)
 
     def applyClicked(self):
         funcname = __name__ + '.applyClicked():'
@@ -533,8 +569,8 @@ class datastreamQTreeWidget(QtWidgets.QWidget):
     def __update_devicetree_expanded(self):
         funcname = __name__ + '.__update_devicetree_expanded():'
         logger.debug(funcname)
-        colgrey = QtGui.QColor(220, 220, 220)
-        colgrey_key = QtGui.QColor(150, 150, 150)
+        colgrey = container_brush(0)
+        colgrey_key = container_brush(1)
         def update_recursive(data_new_key, data_new, parent_item, datakey_construct, expandlevel):
             funcname = __name__ + '.__update_recursive():'
             #logger.debug(funcname)
@@ -1126,6 +1162,13 @@ class RedvyprTreeItem:
         return self.parent_item
 
 
+def container_brush(level: int = 0) -> QtGui.QBrush:
+    """Background of rows that group others, readable with a light and a dark palette."""
+    palette = QtWidgets.QApplication.palette()
+    role = QtGui.QPalette.ColorRole.Button if level == 0 else QtGui.QPalette.ColorRole.AlternateBase
+    return palette.brush(role)
+
+
 class RedvyprTreeModel(QtCore.QAbstractItemModel):
     """
     Hierarchical item model delivering optimized dynamic data retrieval
@@ -1204,9 +1247,9 @@ class RedvyprTreeModel(QtCore.QAbstractItemModel):
             # Replicates background highlights for container layers
             if index.column() == 0:
                 if not item.isdatastream and item.parent_item != self.root_item:
-                    return QtGui.QColor(240, 240, 240)  # col_grey_key fallback
+                    return container_brush(1)
                 elif not item.isdatastream:
-                    return QtGui.QColor(210, 210, 210)  # col_grey fallback
+                    return container_brush(0)
         return None
 
 
@@ -1336,6 +1379,10 @@ class RedvyprDeviceTreeWidget(QtWidgets.QWidget):
     """
 
     addressSelected = QtCore.pyqtSignal(object)
+    #: double click or Enter on one datastream
+    addressActivated = QtCore.pyqtSignal(object)
+    #: Columns of the table that are shown at the beginning
+    TABLE_COLUMNS = ["Datastreams", "Device", "Packetid", "Datatype", "Unit"]
 
     # Dynamically build a map from Column Headers to RedvyprAddress metadata keys
     # Example: {"Publisher": "p", "Device": "d", "Uuid": "u", "Host": "h", ...}
@@ -1366,6 +1413,7 @@ class RedvyprDeviceTreeWidget(QtWidgets.QWidget):
         # Construct the dynamic columns list based on the extracted metadata fields
         self.COLUMNS = ["Datastreams"] + list(self.META_CONFIG_MAP.keys()) + ["Address", "Datatype"]
 
+        self._columns_default = visible_columns is None
         if visible_columns is None:
             # Default subset of columns to show (Datastreams, basic metadata, and the Datatype)
             default_meta_subset = ["Host", "Device", "Publisher"]
@@ -1377,6 +1425,7 @@ class RedvyprDeviceTreeWidget(QtWidgets.QWidget):
 
         self.filter_states = {}
         self.active_rendered_checkboxes = {}
+        self._table_items = []  # tree item of every row of the table
 
         # Initialize the underlying Item ViewModel using the dynamic columns
         self.tree_model = RedvyprTreeModel(self.COLUMNS, self)
@@ -1400,9 +1449,38 @@ class RedvyprDeviceTreeWidget(QtWidgets.QWidget):
         self.filter_button.setIcon(self.style().standardIcon(
             QtWidgets.QStyle.StandardPixmap.SP_FileDialogContentsView))
         self.filter_button.clicked.connect(self._open_filter_dialog)
+        self.text_filter = QtWidgets.QLineEdit()
+        self.text_filter.setPlaceholderText('Filter: all words have to be in the row')
+        self.text_filter.setClearButtonEnabled(True)
+        self.text_filter.textChanged.connect(lambda _text: self.apply_calculated_filters())
+        self.text_filter.returnPressed.connect(self._activate_first)
+        control_bar_layout.addWidget(self.text_filter, 1)
         control_bar_layout.addWidget(self.filter_button)
-        control_bar_layout.addStretch()
+        self.table_radio = QtWidgets.QRadioButton('Table')
+        self.tree_radio = QtWidgets.QRadioButton('Tree')
+        self.table_radio.setChecked(True)
+        control_bar_layout.addWidget(self.table_radio)
+        control_bar_layout.addWidget(self.tree_radio)
         main_layout.addLayout(control_bar_layout)
+
+        # Flat table of the datastreams
+        self.table_model = QtGui.QStandardItemModel(self)
+        self.table_proxy = QtCore.QSortFilterProxyModel(self)
+        self.table_proxy.setSourceModel(self.table_model)
+        self.table_proxy.setSortCaseSensitivity(QtCore.Qt.CaseSensitivity.CaseInsensitive)
+        self.table_proxy.filterAcceptsRow = self._table_accepts_row
+        self.table = QtWidgets.QTableView()
+        self.table.setModel(self.table_proxy)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.horizontalHeader().setSectionsMovable(True)
+        self.table.horizontalHeader().setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.horizontalHeader().customContextMenuRequested.connect(self._show_header_context_menu)
+        self.table.setSortingEnabled(True)
+        self.table.sortByColumn(0, QtCore.Qt.SortOrder.AscendingOrder)
+        self.table.activated.connect(self._on_table_activated)
 
         # Main Tree View component
         self.device_tree = QtWidgets.QTreeView()
@@ -1419,16 +1497,25 @@ class RedvyprDeviceTreeWidget(QtWidgets.QWidget):
         if self.multi_select:
             self.device_tree.setSelectionMode(
                 QtWidgets.QAbstractItemView.SelectionMode.MultiSelection)
+            self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.MultiSelection)
         else:
             self.device_tree.clicked.connect(self._on_item_clicked)
+            self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+            self.table.clicked.connect(self._on_table_clicked)
+        self.device_tree.doubleClicked.connect(self._on_tree_activated)
 
         self.device_tree.setContextMenuPolicy(
             QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.device_tree.customContextMenuRequested.connect(
             self._show_item_context_menu)
-        main_layout.addWidget(self.device_tree, stretch=1)
+        self.view_stack = QtWidgets.QStackedWidget()
+        self.view_stack.addWidget(self.table)
+        self.view_stack.addWidget(self.device_tree)
+        main_layout.addWidget(self.view_stack, stretch=1)
 
-        options_layout = QtWidgets.QHBoxLayout()
+        self.tree_options = QtWidgets.QWidget()
+        options_layout = QtWidgets.QHBoxLayout(self.tree_options)
+        options_layout.setContentsMargins(0, 0, 0, 0)
         options_layout.addWidget(QtWidgets.QLabel("Tree Layout Options:"))
 
         self.allow_all_checkbox = QtWidgets.QCheckBox("Allow device selection")
@@ -1440,7 +1527,9 @@ class RedvyprDeviceTreeWidget(QtWidgets.QWidget):
         self.show_devices_checkbox.toggled.connect(self._on_show_devices_toggled)
         options_layout.addWidget(self.show_devices_checkbox)
         options_layout.addStretch()
-        main_layout.addLayout(options_layout)
+        main_layout.addWidget(self.tree_options)
+        self.tree_options.setVisible(False)
+        self.tree_radio.toggled.connect(self._on_mode_toggled)
 
         if self.multi_select:
             self.button_layout = QtWidgets.QHBoxLayout()
@@ -1505,8 +1594,12 @@ class RedvyprDeviceTreeWidget(QtWidgets.QWidget):
     def apply_calculated_filters(self):
         """Apply filters to dynamically hide/show rows matching filter criteria."""
 
+        words = self._words()
+
         def evaluate_item_visibility(item):
-            row_matches_filter = True
+            text = ' '.join(str(item.data(i) or '') for i in range(len(self.COLUMNS))
+                            if i == 0 or not self.device_tree.isColumnHidden(i)).lower()
+            row_matches_filter = all(word in text for word in words)
             for col_idx, col_name in enumerate(self.COLUMNS):
                 val = item.data(col_idx) or ""
                 allowed_map = self.filter_states.get(col_name, {})
@@ -1533,14 +1626,16 @@ class RedvyprDeviceTreeWidget(QtWidgets.QWidget):
         for top_item in self.tree_model.invisibleRootItem().child_items:
             evaluate_item_visibility(top_item)
 
+        self.table_proxy.invalidate()
+
     def _rebuild_view_menu(self):
         """Rebuild column show/hide window menus."""
         self.view_menu.clear()
-        for i, col_name in enumerate(self.COLUMNS):
+        for i, col_name in enumerate(self._menu_columns()):
             if i == 0:
                 continue
             action = QtGui.QAction(col_name, self.view_menu, checkable=True)
-            action.setChecked(not self.device_tree.isColumnHidden(i))
+            action.setChecked(not self._column_hidden(i))
             action.setData(i)
             action.triggered.connect(self._toggle_column_visibility)
             self.view_menu.addAction(action)
@@ -1548,15 +1643,23 @@ class RedvyprDeviceTreeWidget(QtWidgets.QWidget):
     def _show_header_context_menu(self, pos: QtCore.QPoint):
         """Show context menu on headers to toggle column visibilities."""
         menu = QtWidgets.QMenu(self)
-        for i, col_name in enumerate(self.COLUMNS):
+        for i, col_name in enumerate(self._menu_columns()):
             if i == 0:
                 continue
             action = QtGui.QAction(col_name, menu, checkable=True)
-            action.setChecked(not self.device_tree.isColumnHidden(i))
+            action.setChecked(not self._column_hidden(i))
             action.setData(i)
             action.triggered.connect(self._toggle_column_visibility)
             menu.addAction(action)
-        menu.exec(self.device_tree.header().mapToGlobal(pos))
+        menu.exec(QtGui.QCursor.pos())
+
+    def _menu_columns(self):
+        return self._table_columns() if self.view_stack.currentWidget() is self.table else self.COLUMNS
+
+    def _column_hidden(self, i):
+        if self.view_stack.currentWidget() is self.table:
+            return self.table.isColumnHidden(i)
+        return self.device_tree.isColumnHidden(i)
 
     def _toggle_column_visibility(self):
         """Toggle visibilities of selected column items."""
@@ -1564,10 +1667,101 @@ class RedvyprDeviceTreeWidget(QtWidgets.QWidget):
         if action:
             col_index = action.data()
             is_visible = action.isChecked()
-            self.device_tree.setColumnHidden(col_index, not is_visible)
+            view = self.view_stack.currentWidget()
+            view.setColumnHidden(col_index, not is_visible)
             if is_visible:
-                self.device_tree.resizeColumnToContents(col_index)
+                view.resizeColumnToContents(col_index)
             self._rebuild_view_menu()
+            self.apply_calculated_filters()
+
+    def _on_mode_toggled(self, tree):
+        self.view_stack.setCurrentWidget(self.device_tree if tree else self.table)
+        self.tree_options.setVisible(tree)
+        self._rebuild_view_menu()
+        self.apply_calculated_filters()
+
+    # --- table ---
+    def _table_columns(self):
+        return self.COLUMNS + ["Unit"]
+
+    def _unit_of(self, address):
+        try:
+            return str(self.redvypr.get_metadata(address, mode='merge').get('unit', ''))
+        except Exception:
+            return ''
+
+    def _fill_table(self):
+        columns = self._table_columns()
+        hidden = [self.table.isColumnHidden(i) for i in range(self.table_model.columnCount())]
+        items = []
+
+        def collect(item):
+            if item.isdatastream and hasattr(item, 'data_info'):
+                items.append(item)
+            for child in item.child_items:
+                collect(child)
+
+        collect(self.tree_model.invisibleRootItem())
+        self._table_items = items
+        self.table_model.clear()
+        self.table_model.setHorizontalHeaderLabels(['Datakey'] + columns[1:])
+        for number, item in enumerate(items):
+            values = [item.data(i) for i in range(len(self.COLUMNS))] + [self._unit_of(item.datakey_address)]
+            row = [QtGui.QStandardItem('' if v in (None, 'None', 'N/A') else str(v)) for v in values]
+            row[0].setData(number, QtCore.Qt.ItemDataRole.UserRole)
+            self.table_model.appendRow(row)
+        for i, name in enumerate(columns):
+            if hidden:
+                self.table.setColumnHidden(i, hidden[i])
+            else:
+                shown = self.TABLE_COLUMNS if self._columns_default else self.default_visible_columns + ["Unit"]
+                self.table.setColumnHidden(i, i > 0 and name not in shown)
+        self.table.resizeColumnsToContents()
+
+    def _words(self):
+        return self.text_filter.text().lower().split()
+
+    def _table_item(self, proxy_index):
+        source = self.table_proxy.mapToSource(proxy_index.siblingAtColumn(0))
+        return self._table_items[self.table_model.itemFromIndex(source).data(QtCore.Qt.ItemDataRole.UserRole)]
+
+    def _table_accepts_row(self, source_row, source_parent):
+        number = self.table_model.item(source_row, 0).data(QtCore.Qt.ItemDataRole.UserRole)
+        if number is None:
+            return True
+        item = self._table_items[number]
+        for col_idx, col_name in enumerate(self.COLUMNS):
+            if not self.filter_states.get(col_name, {}).get(item.data(col_idx) or "", True):
+                return False
+        text = ' '.join(self.table_model.item(source_row, i).text()
+                        for i in range(self.table_model.columnCount())
+                        if i == 0 or not self.table.isColumnHidden(i)).lower()
+        return all(word in text for word in self._words())
+
+    def _on_table_clicked(self, index):
+        self.addressSelected.emit(self._table_item(index).datakey_address)
+
+    def _on_table_activated(self, index):
+        address = self._table_item(index).datakey_address
+        if self.multi_select:
+            self.addressSelected.emit([address])
+        else:
+            self.addressActivated.emit(address)
+
+    def _on_tree_activated(self, index):
+        item = index.internalPointer()
+        if item and self._is_item_selectable(item) and hasattr(item, 'datakey_address'):
+            if self.multi_select:
+                self.addressSelected.emit([item.datakey_address])
+            else:
+                self.addressActivated.emit(item.datakey_address)
+
+    def _activate_first(self):
+        """Enter in the filter: the selected row of the table, else the first one."""
+        if self.view_stack.currentWidget() is not self.table or self.table_proxy.rowCount() == 0:
+            return
+        rows = self.table.selectionModel().selectedRows()
+        self._on_table_activated(rows[0] if rows else self.table_proxy.index(0, 0))
 
     def _is_item_selectable(self, item):
         """Check if an item within the tree model can be selected."""
@@ -1595,10 +1789,12 @@ class RedvyprDeviceTreeWidget(QtWidgets.QWidget):
 
     def _on_apply_clicked(self):
         """Handle bulk selected items in multi-select mode."""
-        selected_indexes = self.device_tree.selectionModel().selectedRows()
+        if self.view_stack.currentWidget() is self.table:
+            selected = [self._table_item(i) for i in self.table.selectionModel().selectedRows()]
+        else:
+            selected = [i.internalPointer() for i in self.device_tree.selectionModel().selectedRows()]
         selected_addresses = []
-        for index in selected_indexes:
-            item = index.internalPointer()
+        for item in selected:
             if item and self._is_item_selectable(item):
                 raddress = getattr(item, 'datakey_address',
                                    getattr(item, 'redvypr_address', None))
@@ -1609,6 +1805,7 @@ class RedvyprDeviceTreeWidget(QtWidgets.QWidget):
     def _on_unselect_clicked(self):
         """Deselect all selected elements within the tree structure."""
         self.device_tree.clearSelection()
+        self.table.clearSelection()
 
     def _show_item_context_menu(self, pos: QtCore.QPoint):
         """Open a context menu showing metadata and detailed metrics."""
@@ -1800,6 +1997,8 @@ class RedvyprDeviceTreeWidget(QtWidgets.QWidget):
         self.device_tree.expandAll()
 
         self.build_filter_matrix_states()
+        self._fill_table()
+        self.apply_calculated_filters()
 
         for i in range(len(self.COLUMNS)):
             if not self.device_tree.isColumnHidden(i):
@@ -2322,6 +2521,7 @@ class RedvyprAddressWidget(QtWidgets.QWidget):
         )
         self.navigation_component.addressSelected.connect(
             self._on_address_selected_from_nav)
+        self.navigation_component.addressActivated.connect(self._on_address_activated)
 
         # 2. Component right: Build the Edit component
         self.edit_component = RedvyprAddressEditWrapper(
@@ -2337,6 +2537,11 @@ class RedvyprAddressWidget(QtWidgets.QWidget):
         """Triggered when tree item is clicked: forwards to the edit widget"""
         logger.debug(f"Setting input address view to: {raddress}")
         self.edit_component.set_address(raddress)
+
+    def _on_address_activated(self, raddress):
+        """Double click or Enter: take the address and apply it"""
+        self.edit_component.set_address(raddress)
+        self.edit_component.address_edit.applyClicked()
 
     def _on_address_applied(self, signal_dict_new):
         """Triggered when user hits save/apply on the input fields"""
