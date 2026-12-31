@@ -1,0 +1,75 @@
+# Demo of the dashboard: two test devices, a table, an XY plot and a color plot.
+# Start with:  redvypr -c test/demo_dashboard.yaml
+hostname: demo
+devices:
+- config_type: device
+  devicemodulename: redvypr.devices.test.test_device
+  base_config:
+    name: sensor_a
+    autostart: true
+  custom_config:
+    sine_amp: 1.0
+    sine_freq: 0.1
+    sine_freq_send: 5
+    multisensor_freq: 2
+    multisensor_numsen: 16
+    multisensor_mode: wave
+- config_type: device
+  devicemodulename: redvypr.devices.test.test_device
+  base_config:
+    name: sensor_b
+    autostart: true
+  custom_config:
+    sine_amp: 0.5
+    sine_freq: 0.25
+    sine_freq_send: 5
+    send_multisensor: false
+- config_type: device
+  devicemodulename: redvypr.devices.plot.dashboard
+  base_config:
+    name: dashboard
+    autostart: true
+  custom_config:
+    plots:
+      Table:
+        plottype: Datatable
+        docklabel: Table
+        location: left
+        config:
+          type: TablePlot
+          datastreams:
+          - sine@d:'sensor_a'
+          - sine@d:'sensor_b'
+          - rand@d:'sensor_a'
+          - rand@d:'sensor_b'
+          - sometext@d:'sensor_a'
+          formats:
+            sine: '{:.3f}'
+          history: 3
+      XY plot:
+        plottype: XY-Plot
+        docklabel: XY plot
+        location: right
+        config:
+          type: XY-Plot
+          plot_mode_x: last_N_s
+          last_N_s: 60
+          lines:
+          - x_addr: t@d:'sensor_a'
+            y_addr: sine@d:'sensor_a'
+            name: sensor_a
+            label_format: '{NAME} sine'
+            color: red
+          - x_addr: t@d:'sensor_b'
+            y_addr: sine@d:'sensor_b'
+            name: sensor_b
+            label_format: '{NAME} sine'
+            color: blue
+      Color plot:
+        plottype: PColorPlot
+        docklabel: Color plot
+        location: bottom
+        config:
+          type: PcolorPlot
+          datastream: multisensor['sensors']@d:'sensor_a'
+          buffersize: 120

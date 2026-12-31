@@ -23,6 +23,7 @@ from redvypr.widgets.pydantic_config_widget import pydanticDeviceConfigWidget
 import redvypr.redvypr_datadict
 from redvypr.redvypr_datadict import check_for_command
 import pydantic
+import typing
 
 logging.basicConfig(stream=sys.stderr)
 logger = logging.getLogger('test_device')
@@ -75,6 +76,8 @@ class DeviceCustomConfig(RedvyprDeviceCustomConfig):
                                         description="Frequency of the multisensor package")
     multisensor_numsen: int = pydantic.Field(default=2,
                                              description="Number of sensors")
+    multisensor_mode: typing.Literal['random', 'wave'] = pydantic.Field(
+        default='random', description="Data of the sensors: noise or a wave running over the sensors")
 
 
 def start(device_info, config=None, dataqueue=None, datainqueue=None, statusqueue=None):
@@ -171,12 +174,12 @@ def start(device_info, config=None, dataqueue=None, datainqueue=None, statusqueu
                 data_multi = redvypr.data_packets.create_redvypr_dict(
                     device=device_info['device'], packetid="multisensor")
                 rand_data = pdconfig.rand_amp * (np.random.rand(pdconfig.multisensor_numsen) - 0.5)
+                if pdconfig.multisensor_mode == 'wave':
+                    index = np.arange(pdconfig.multisensor_numsen) / pdconfig.multisensor_numsen
+                    rand_data = pdconfig.rand_amp * (np.sin(2 * np.pi * (2 * index - 0.1 * t_now))
+                                                     + 0.1 * np.random.rand(pdconfig.multisensor_numsen))
                 data_multi['t'] = t_now
                 data_multi['multisensor'] = {'sensors':list(rand_data)}
-                dinfo = RedvyprDatadict(data_multi).datakeys_info()
-                print("data_multi",data_multi)
-                print(f"{dinfo=}")
-                print(f"Datakey info:{RedvyprDatadict(data_multi).get_datakey_info("multisensor")}")
                 dataqueue.put(data_multi)
 
 

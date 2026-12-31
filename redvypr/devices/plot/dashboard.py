@@ -11,7 +11,6 @@ from redvypr.device import RedvyprDevice, device_start_standard
 from redvypr.devices.plot.TablePlotWidget import TablePlotWidget, ConfigTablePlot
 from redvypr.devices.plot.XYPlotWidget import XYPlotWidget, ConfigXYplot
 from redvypr.devices.plot.pcolor_plot import PcolorPlotWidget, ConfigPcolorPlot
-from redvypr.redvypr_datadict import RedvyprDatadict
 
 logger = logging.getLogger('redvypr.device.dashboard')
 logger.setLevel(logging.INFO)
@@ -142,8 +141,6 @@ class RedvyprDeviceWidget(redvypr.widgets.standard_device_widgets.Redvyprdevicew
         if plotconfig.config is None:
             plotconfig.config = config_class()
         widget = widget_class(redvypr_device=self.device, config=plotconfig.config)
-        if plotconfig.plottype == 'PColorPlot':
-            widget.applyConfig()        # subscribes its datastream
         dock = pyqtgraph.dockarea.Dock(plotconfig.docklabel, size=(1, 1), closable=True)
         dock.addWidget(widget)
         dock.sigClosed.connect(self._dock_closed)
@@ -199,8 +196,7 @@ class RedvyprDeviceWidget(redvypr.widgets.standard_device_widgets.Redvyprdevicew
         for docklabel, widget in list(self.plot_widgets.items()):
             try:
                 if isinstance(widget, PcolorPlotWidget):
-                    if widget.config.datastream(data, strict=False) is not None:
-                        widget.update_data(RedvyprDatadict(data))
+                    widget.update_data(data)
                 else:
                     widget.update_plot(data)
             except Exception:

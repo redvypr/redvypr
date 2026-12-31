@@ -49,6 +49,11 @@ redvypr changelog
 - Dashboard: starts empty, "Add ..." dialog, docks can be renamed. Fixed: a saved configuration
   with a dashboard could not be loaded; closed docks came back; pcolor plots got no data; a table
   removed the subscriptions of other plots; output on every packet.
+- XY plot: a new plot has no line any more; y-axis menu (autoscale or fixed range); buffer of single
+  lines can be cleared; "Remove line" removes curve, error band and subscriptions.
+- Color plot (pcolor) rebuilt: channels over time, colormap and levels in the menu, NaN as gaps;
+  scalars and a changing number of channels do not stop the plot any more; works in the dashboard.
+- Demo configuration `test/demo_dashboard.yaml` with two test devices and a dashboard.
 - Items can be copied into a library that is not loaded (folder, SQLite or YAML) or moved into
   another loaded one: context menu of the selected items; "Copy library to" in the Libraries menu.
 - Entries in several loaded libraries (e.g. a library and a copy of it): "Save libraries" could

@@ -23,6 +23,7 @@ import redvypr.metadata
 from redvypr.widgets.pydantic_config_widget import pydanticConfigWidget
 from redvypr.widgets.redvypr_address_widget import RedvyprAddressWidget
 from redvypr.redvypr_address import RedvyprAddress
+from redvypr.devices.plot.subscriptions import PlotSubscriptions
 from redvypr.datasource import DatasourceRegistry
 from redvypr.widgets.datasource_widgets import DatastreamSelectDialog
 
@@ -319,12 +320,15 @@ class ConfigXYplot(pydantic.BaseModel):
     name: str = pydantic.Field(default='', description='The name of the plotWidget')
     xlabel: str = pydantic.Field(default='', description='')
     ylabel: str = pydantic.Field(default='', description='')
-    lines: typing.Optional[typing.List[configLine]] = pydantic.Field(default=[configLine()])
+    lines: typing.Optional[typing.List[configLine]] = pydantic.Field(default_factory=list)
     plot_mode_x: typing.Literal['all', 'last_N_s', 'last_N_points'] = pydantic.Field(default='all', description='x-axis: autoscale, the last N seconds or the last N points')
     last_N_s: float = pydantic.Field(default=10,
                                      description='Plots the last seconds, if plot_mode_x is set to last_N_s')
     last_N_points: int = pydantic.Field(default=1000,
                                         description='Plots the last points, if plot_mode_x is set to last_N_points')
+    y_autoscale: bool = pydantic.Field(default=True, description='Scale the y-axis automatically')
+    y_min: float = pydantic.Field(default=0.0, description='Lower end of the y-axis, if not automatic')
+    y_max: float = pydantic.Field(default=1.0, description='Upper end of the y-axis, if not automatic')
     automatic_subscription: bool = pydantic.Field(default=True,
                                                   description='subscribes automatically the adresses of the lines at the host device')
 
@@ -545,6 +549,7 @@ class XYPlotWidget(QtWidgets.QFrame):
         self.logger.setLevel(loglevel)
         self.description = 'XY plot'
         self.tlastupdate_metadata = 0
+        self._subscriptions = PlotSubscriptions(redvypr_device)
         self._interactive_mode = ''
         self.x_min = np.inf     # smallest/largest x value plotted so far
         self.x_max = -np.inf
@@ -686,6 +691,26 @@ class XYPlotWidget(QtWidgets.QFrame):
             #xMenu.triggered.connect(self.pyqtgraphXMenuAction)
             # Y-Axis
             yMenu = plot.plotItem.vb.menu.addMenu('Y-Axis')
+            yAction = QtWidgets.QWidgetAction(self)
+            yMenuWidget = QtWidgets.QWidget()
+            yMenuWidget_layout = QtWidgets.QFormLayout(yMenuWidget)
+            self._yaxis_auto = QtWidgets.QCheckBox('Autoscale')
+            self._yaxis_auto.setChecked(self.config.y_autoscale)
+            self._yaxis_min = QtWidgets.QDoubleSpinBox()
+            self._yaxis_max = QtWidgets.QDoubleSpinBox()
+            for spin, value in ((self._yaxis_min, self.config.y_min), (self._yaxis_max, self.config.y_max)):
+                spin.setDecimals(6)
+                spin.setRange(-1e12, 1e12)
+                spin.setValue(value)
+                spin.setKeyboardTracking(False)
+                spin.setEnabled(not self.config.y_autoscale)
+                spin.valueChanged.connect(self.yAxisLimitsChanged)
+            self._yaxis_auto.toggled.connect(self.yAxisLimitsChanged)
+            yMenuWidget_layout.addRow(self._yaxis_auto)
+            yMenuWidget_layout.addRow('Min', self._yaxis_min)
+            yMenuWidget_layout.addRow('Max', self._yaxis_max)
+            yAction.setDefaultWidget(yMenuWidget)
+            yMenu.addAction(yAction)
             #yMenu.triggered.connect(self.pyqtgraphYMenuAction)
             # Line config menu
             menu = plot.plotItem.vb.menu.addMenu('Line config')
@@ -858,8 +883,26 @@ class XYPlotWidget(QtWidgets.QFrame):
             if xrange is not None:
                 self.plotWidget.setXRange(*xrange)
 
-        self.plotWidget.enableAutoRange(axis='y')
-        self.plotWidget.setAutoVisible(y=True)
+        if self.config.y_autoscale:
+            self.plotWidget.enableAutoRange(axis='y')
+            self.plotWidget.setAutoVisible(y=True)
+        elif self.config.y_max > self.config.y_min:
+            self.plotWidget.setYRange(self.config.y_min, self.config.y_max, padding=0)
+
+    def yAxisLimitsChanged(self):
+        auto = self._yaxis_auto.isChecked()
+        if not auto and self.config.y_autoscale:      # start with the range shown now
+            low, high = self.plotWidget.plotItem.vb.viewRange()[1]
+            for spin, value in ((self._yaxis_min, low), (self._yaxis_max, high)):
+                spin.blockSignals(True)
+                spin.setValue(value)
+                spin.blockSignals(False)
+        self.config.y_autoscale = auto
+        self.config.y_min = self._yaxis_min.value()
+        self.config.y_max = self._yaxis_max.value()
+        self._yaxis_min.setEnabled(not auto)
+        self._yaxis_max.setEnabled(not auto)
+        self.applyPlotRanges()
 
     def _x_range(self):
         """x range for the modes last_N_s and last_N_points, None without data."""
@@ -905,12 +948,32 @@ class XYPlotWidget(QtWidgets.QFrame):
         self.ConfigWidget.show()
 
     def pyqtgraphRemLineAction(self):
-        funcname = __name__ + '.pyqtgraphRemLineAction()'
-        logger.debug(funcname)
-        index_remove = self.sender()._iline
-        self.config.lines.pop(index_remove)
-        self.sender()._line._lineplot.clear()
+        self.remove_lines([self.sender()._line])
+
+    def remove_lines(self, lines):
+        """Removes lines with their curves, error bands and subscriptions."""
+        for line in list(lines):
+            for item in (getattr(line, '_lineplot', None), getattr(line, '_errorplot', None)):
+                if item is not None:
+                    self.plotWidget.removeItem(item)
+        self.config.lines = [l for l in self.config.lines if not any(l is r for r in lines)]
         self.apply_config()
+
+    def _update_subscriptions(self):
+        addresses = []
+        if self.config.automatic_subscription:
+            for line in self.config.lines:
+                if line.source == 'database':
+                    continue
+                wanted = [line.x_addr, line.y_addr]
+                if line.error_mode != 'off' and str(line.error_addr):
+                    wanted.append(line.error_addr)
+                addresses += [a for a in wanted if a not in addresses]
+        self._subscriptions.set(addresses)
+
+    def unsubscribe(self):
+        """Removes the subscriptions of this plot (it is closed)."""
+        self._subscriptions.clear()
 
     def pyqtgraphAddLineAction(self):
         funcname = __name__ + '.pyqtgraphAddLineAction()'
@@ -1164,6 +1227,8 @@ class XYPlotWidget(QtWidgets.QFrame):
             color = self._next_color(exclude_index=index)
             self.logger.debug('Color')
 
+        while index is not None and index >= len(self.config.lines):
+            self.config.lines.append(configLine())
         if index is None:
             rconfig = configLine()
             self.config.lines.append(rconfig)
@@ -1424,15 +1489,6 @@ class XYPlotWidget(QtWidgets.QFrame):
                                             bottom=np.asarray(err))
                 if line.source != 'live':
                     self._db_line_configured(line)
-                if self.config.automatic_subscription and self.device is not None and line.source != 'database':
-                    self.logger.debug(funcname + 'Subscribing to x address {}'.format(line.x_addr))
-                    self.device.subscribe_address(line.x_addr)
-                    self.logger.debug(funcname + 'Subscribing to y address {}'.format(line.y_addr))
-                    self.device.subscribe_address(line.y_addr)
-                    if line._errorplot is not None:
-                        self.logger.debug(funcname + 'Subscribing to error address {}'.format(line.error_addr))
-                        self.device.subscribe_address(line.error_addr)
-
                 # Create the menu to config the line
                 #lineMenuline = QtWidgets.QMenu(linename_menu,self)
                 lineMenuline = QtWidgets.QMenu(linename_menu, self.lineMenu)
@@ -1495,7 +1551,9 @@ class XYPlotWidget(QtWidgets.QFrame):
                 self.lineMenu.addMenu(lineMenuline)
                 # remove line menu
                 # Remove line
-                lineAction = self.removeMenu.addAction(linename_menu)
+                clearAction = self.bufferMenu.addAction(linename_menu + ': ' + labelname)
+                clearAction.triggered.connect(lambda _c=False, l=line: self.clear_buffer(l))
+                lineAction = self.removeMenu.addAction(linename_menu + ': ' + labelname)
                 lineAction._line = line
                 lineAction._iline = iline
                 lineAction._linename = linename
@@ -1503,6 +1561,13 @@ class XYPlotWidget(QtWidgets.QFrame):
             except Exception as e:
                 self.logger.debug('Exception config lines: {:s}'.format(str(e)),exc_info=True)
                 raise ValueError('')
+
+        if self.config.lines:
+            self.removeMenu.addSeparator()
+            removeAll = self.removeMenu.addAction('All lines')
+            removeAll.triggered.connect(lambda _c=False: self.remove_lines(self.config.lines))
+        self._update_subscriptions()
+        self.applyPlotRanges()
 
         # Enable/disable interactive modes, connect only once
         try:

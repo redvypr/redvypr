@@ -181,7 +181,7 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
                 device_parameter = RedvyprDeviceParameter(name=plotname, autostart=True)
                 xaddr = redvypr.RedvyprAddress(datakey="ts")
                 #print("Addresses",address,xaddr)
-                custom_config = redvypr.devices.plot.xy_plot.DeviceCustomConfig()
+                custom_config = redvypr.devices.plot.xy_plot.DeviceCustomConfig(lines=[redvypr.devices.plot.XYPlotWidget.configLine()])
                 custom_config.lines[0].y_addr = redvypr.RedvyprAddress(address)
                 custom_config.lines[0].x_addr = xaddr
                 plotdevice = self.device.redvypr.add_device(devicemodulename=devicemodulename,

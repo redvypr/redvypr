@@ -11,6 +11,7 @@ import typing
 import pydantic
 from PyQt6 import QtCore, QtGui, QtWidgets
 
+from redvypr.devices.plot.subscriptions import PlotSubscriptions
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.redvypr_datadict import RedvyprDatadict, check_for_command
 
@@ -58,7 +59,7 @@ class TablePlotWidget(QtWidgets.QWidget):
         self.device = redvypr_device
         self.redvypr = None if redvypr_device is None else redvypr_device.redvypr
         self.rows = {}                  # key of a datastream -> _Row, in the order of the table
-        self._subscribed = []           # addresses this table has subscribed itself
+        self._subscriptions = PlotSubscriptions(redvypr_device)
         self.layout = QtWidgets.QVBoxLayout(self)
         self.hint = QtWidgets.QLabel('Right click: add datastreams. Without a selection all data '
                                      'the device receives is shown.')
@@ -83,25 +84,11 @@ class TablePlotWidget(QtWidgets.QWidget):
         self.reset_table()
 
     def _subscribe(self):
-        """Subscribes what is configured; only subscriptions made here are removed again, so the
-        ones of the user and of other widgets of the device stay."""
-        if self.device is None:
-            return
-        wanted = list(self.config.datastreams)
-        for address in list(self._subscribed):
-            if address not in wanted:
-                self.device.unsubscribe_address(address)
-                self._subscribed.remove(address)
-        for address in wanted:
-            if address not in self.device.subscribed_addresses:
-                self.device.subscribe_address(address)
-                self._subscribed.append(address)
+        self._subscriptions.set(self.config.datastreams)
 
     def unsubscribe(self):
         """Removes the subscriptions of this table (it is closed)."""
-        for address in self._subscribed:
-            self.device.unsubscribe_address(address)
-        self._subscribed = []
+        self._subscriptions.clear()
 
     def set_datastreams(self, addresses):
         unique = []
@@ -262,8 +249,8 @@ class TablePlotWidget(QtWidgets.QWidget):
         import redvypr.devices.plot.xy_plot as xy_plot
         from redvypr.device import RedvyprDeviceParameter
         try:
-            custom_config = xy_plot.DeviceCustomConfig()
-            custom_config.lines[0].y_addr = RedvyprAddress(row.name)
+            from redvypr.devices.plot.XYPlotWidget import configLine
+            custom_config = xy_plot.DeviceCustomConfig(lines=[configLine(y_addr=RedvyprAddress(row.name))])
             device = self.redvypr.add_device(devicemodulename='redvypr.devices.plot.xy_plot',
                                              base_config=RedvyprDeviceParameter(name=f'XYPlot({row.datakey})'),
                                              custom_config=custom_config)

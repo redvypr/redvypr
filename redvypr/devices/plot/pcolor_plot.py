@@ -1,345 +1,284 @@
-import datetime
-import numpy as np
+"""
+Color plot of a datastream with one dimensional data (channels, e.g. a spectrum) over time:
+time on the x-axis, channel index on the y-axis.
+"""
+import collections
 import logging
-import sys
-import pyqtgraph
-import pydantic
 import typing
-import numpy
-from PyQt6 import QtWidgets, QtCore, QtGui
-import redvypr
-from redvypr.device import RedvyprDevice, device_start_standard
-from redvypr.widgets.pydantic_config_widget import pydanticDeviceConfigWidget
-from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetStartonly
-from redvypr.redvypr_datadict import check_for_command
-from redvypr.redvypr_address import RedvyprAddress
-import redvypr.files as redvypr_files
 
-_icon_file = redvypr_files.icon_file
+import numpy as np
+import pydantic
+import pyqtgraph
+from PyQt6 import QtCore, QtWidgets
+
+from redvypr.device import device_start_standard
+from redvypr.devices.plot.subscriptions import PlotSubscriptions
+from redvypr.redvypr_address import RedvyprAddress
+from redvypr.redvypr_datadict import RedvyprDatadict, check_for_command
+from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetStartonly
 
 redvypr_devicemodule = True
 display_name = 'Pcolor plot'  # shown in "Add Device"
 
-logging.basicConfig(stream=sys.stderr)
-logger = logging.getLogger('redvypr.device.pcolorplot')
+logger = logging.getLogger('redvypr.device.pcolor_plot')
 logger.setLevel(logging.INFO)
 
-start = device_start_standard
+COLORMAPS = ['viridis', 'plasma', 'inferno', 'magma', 'cividis', 'turbo', 'CET-L1', 'CET-D1']
+
 
 class ConfigPcolorPlot(pydantic.BaseModel):
-    location: list  = pydantic.Field(default=[])
-    type: typing.Literal['PcolorPlot']  = pydantic.Field(default='PcolorPlot')
-    buffersize: int = pydantic.Field(default=100,description='Size of the buffer that is used to store the plot data')
-    dt_update: float = pydantic.Field(default=0.25,description='Update time of the plot [s]')
+    location: list = pydantic.Field(default=[])
+    type: typing.Literal['PcolorPlot'] = pydantic.Field(default='PcolorPlot')
+    buffersize: int = pydantic.Field(default=200, ge=2, description='Number of time steps shown')
+    dt_update: float = pydantic.Field(default=0.25, description='Update time of the plot [s]')
     datastream: RedvyprAddress = pydantic.Field(default=RedvyprAddress(''))
     datastreamformat: str = pydantic.Field(default='k,i,d,h', description='The string format of the datastream')
+    colormap: str = pydantic.Field(default='viridis', description='Name of the pyqtgraph color map')
     collevel_auto: bool = pydantic.Field(default=True, description='If true colorlevels will be set automatically')
     collevel_min: typing.Optional[float] = pydantic.Field(default=None, description='Minimum color level')
     collevel_max: typing.Optional[float] = pydantic.Field(default=None, description='Maximum color level')
+
 
 class DeviceBaseConfig(pydantic.BaseModel):
     publishes: bool = False
     subscribes: bool = True
-    description: str = 'Device to plot Pcolor-Data'
+    description: str = 'Color plot of channel data over time'
     gui_icon: str = 'ph.chart-line-fill'
 
-#class DeviceCustomConfig(configPcolorPlot):
-class DeviceCustomConfig(pydantic.BaseModel):
-    location: list  = pydantic.Field(default=[])
-    type: typing.Literal['PcolorPlot'] = pydantic.Field(default='PcolorPlot')
-    buffersize: int = pydantic.Field(default=100, description='Size of the buffer that is used to store the plot data')
-    dt_update: float = pydantic.Field(default=0.25, description='Update time of the plot [s]')
-    datastream: RedvyprAddress = pydantic.Field(default=RedvyprAddress(''))
-    datastreamformat: str = pydantic.Field(default='k,i,d,h', description='The string format of the datastream')
-    collevel_auto: bool = pydantic.Field(default=True, description='If true colorlevels will be set automatically')
-    collevel_min: typing.Optional[float] = pydantic.Field(default=None, description='Minimum color level')
-    collevel_max: typing.Optional[float] = pydantic.Field(default=None, description='Maximum color level')
 
-
-
-
-
+class DeviceCustomConfig(ConfigPcolorPlot):
+    pass
 
 
 # Use the standard start function as the start function
+start = device_start_standard
+
+
+def time_edges(t) -> np.ndarray:
+    """Borders of the columns: half way between the times."""
+    t = np.asarray(t, dtype=float)
+    if len(t) == 1:
+        return np.array([t[0] - 0.5, t[0] + 0.5])
+    middle = (t[1:] + t[:-1]) / 2
+    return np.concatenate(([2 * t[0] - middle[0]], middle, [2 * t[-1] - middle[-1]]))
+
+
 class PcolorPlotWidget(QtWidgets.QWidget):
-    def __init__(self, config=None, redvypr_device=None, loglevel=logging.DEBUG):
-        funcname = __name__ + '.init():'
-        super(QtWidgets.QWidget, self).__init__()
+    def __init__(self, config=None, redvypr_device=None):
+        super().__init__()
+        self.config = config if config is not None else ConfigPcolorPlot()
         self.device = redvypr_device
-        if self.device is not None:
-            self.redvypr = self.device.redvypr
-            self.device.thread_started.connect(self.device_thread_started)
-            self.device.thread_stopped.connect(self.device_thread_stopped)
-        else:
-            self.redvypr = None
-
-        if config is None:  # Create a config from the template
-            self.config = ConfigPcolorPlot()
-        else:
-            self.config = config
-
-        self.config_backup = self.config.model_dump()
-        self.logger = logging.getLogger('redvypr.PcolorPlot')
-        self.logger.setLevel(loglevel)
-        self.description = 'Pcolor plot'
-        self.layout = QtWidgets.QGridLayout(self)
-        self.levels = None
-        self.data_z = []
-        self.data_x = []
-        self.data_y = []
-        self.data_all = []
+        self.redvypr = None if redvypr_device is None else redvypr_device.redvypr
+        self._subscriptions = PlotSubscriptions(redvypr_device)
+        self.buffer = collections.deque()       # (time, 1d array), oldest first
+        self.warned = set()
+        self._changed = False
+        self._datastream = None
+        self.layout = QtWidgets.QVBoxLayout(self)
         self.create_widgets()
+        self.redraw_timer = QtCore.QTimer(self)
+        self.redraw_timer.timeout.connect(self.redraw_if_changed)
         self.applyConfig()
-
-    def thread_startstop(self):
-        if 'start' in self.startAction.text().lower():
-            self.device.thread_start()
-            return
-
-        if 'stop' in self.startAction.text().lower():
-            self.device.thread_stop()
-            return
-
-    def device_thread_started(self):
-        self.startAction.setText('Stop')
-
-    def device_thread_stopped(self):
-        self.startAction.setText('Start')
-
-    def pyqtgraphAddressAction(self):
-        if self.device is not None:
-            self.configWidget = redvypr.widgets.redvyprAddressWidget.RedvyprAddressWidget(redvypr=self.redvypr,
-                                                                                          device=self.device)
-            self.configWidget.setWindowTitle('Address for {}'.format(self.device.name))
-            self.configWidget.apply.connect(self.apply_config_address)
-            self.configWidget._pcolor = self.sender()._pcolor
-            self.configWidget.show()
-
-    def pyqtgraphClearBufferAction(self):
-        self.logger.debug('Clearing buffer')
-        self.data_z = []
-        self.data_x = []
-        self.data_y = []
-        self.data_all = []
-        z = numpy.random.rand(10, 10) * 0
-        self.mesh.setData(z)
-
-    def pyqtgraphLevelAction(self):
-        self.config.collevel_auto = self.autolevelcheck.isChecked()
-
-    def pyqtgraphConfigAction(self):
-        if self.device is not None:
-            self.config_widget = pydanticDeviceConfigWidget(self.device)
-            self.config_widget.showMaximized()
-
-    def apply_config_address(self, address_dict):
-        funcname = __name__ + '.apply_config_address():'
-        self.logger.debug(funcname)
-        pcolor = self.sender()._pcolor
-        # print('Line',line,line.y_addr)
-        # line.y_addr = address_dict['datastream_str']
-        #print('Address dict', address_dict)
-        self.device.custom_config.datastream = redvypr.RedvyprAddress(address_dict['datastream_address'])
-        # print('Line config',line.confg)
-        self.applyConfig()
-
-    def applyConfig(self):
-        funcname = __name__ + '.applyConfig():'
-        self.logger.debug(funcname)
-        self.setTitle()
-        try:
-            self.device.subscribe_address(self.config.datastream)
-        except:
-            self.logger.warning('Could not subscribe to address: "{}"'.format(self.config.datastream))
-
-    def setTitle(self):
-        titlestr = 'Datastream: ' + self.config.datastream.to_address_string(self.config.datastreamformat)
-        self.plotwidget.setTitle(titlestr)
 
     def create_widgets(self):
         self.graphiclayout = pyqtgraph.GraphicsLayoutWidget()
         self.plotwidget = self.graphiclayout.addPlot()
-        self.setTitle()
-        # Modify the right-click menu
-        self.plotwidget.vb.menu.clear()
-        # Add the general config
-        addressAction = self.plotwidget.vb.menu.addAction('Address')
-        addressAction.triggered.connect(self.pyqtgraphAddressAction)
-        # Add the general config
-        clearbufAction = self.plotwidget.vb.menu.addAction('Clear Buffer')
-        clearbufAction.triggered.connect(self.pyqtgraphClearBufferAction)
-        # Add the general config
-        configAction = self.plotwidget.vb.menu.addAction('General config')
-        configAction.triggered.connect(self.pyqtgraphConfigAction)
+        self.plotwidget.setAxisItems({'bottom': pyqtgraph.DateAxisItem(orientation='bottom', utcOffset=0)})
+        self.plotwidget.setLabel('left', 'Channel')
+        self.mesh = pyqtgraph.PColorMeshItem()
+        self.mesh.setVisible(False)
+        self.plotwidget.addItem(self.mesh)
+        self.colorbar = pyqtgraph.ColorBarItem(rounding=0.001, colorMapMenu=False)
+        self.colorbar.setImageItem(self.mesh)
+        self.colorbar.sigLevelsChangeFinished.connect(self.levels_dragged)
+        self.graphiclayout.addItem(self.colorbar)
+        self.layout.addWidget(self.graphiclayout)
 
-        self.startAction = self.plotwidget.vb.menu.addAction('Start')
-        self.startAction.triggered.connect(self.thread_startstop)
-        self.plotwidget.vb.menu.aboutToShow.connect(self.update_menu_text)
+        menu = self.plotwidget.vb.menu
+        menu.clear()
+        menu.addAction('Datastream ...').triggered.connect(self.datastream_dialog)
+        levels = menu.addMenu('Color levels')
+        self.auto_action = levels.addAction('Automatic')
+        self.auto_action.setCheckable(True)
+        self.auto_action.triggered.connect(self.set_auto_levels)
+        levels.addAction('Fixed ...').triggered.connect(self.levels_dialog)
+        colormaps = menu.addMenu('Colormap')
+        self.colormap_actions = {}
+        for name in COLORMAPS:
+            action = colormaps.addAction(name)
+            action.setCheckable(True)
+            action.triggered.connect(lambda _c=False, name=name: self.set_colormap(name))
+            self.colormap_actions[name] = action
+        menu.addAction('Buffer size ...').triggered.connect(self.buffersize_dialog)
+        menu.addAction('Clear buffer').triggered.connect(self.clear_buffer)
+        menu.addAction('All settings ...').triggered.connect(self.settings_dialog)
 
+    # --- configuration ---
+    def applyConfig(self):
+        address = self.config.datastream
+        if self._datastream != str(address):
+            self._datastream = str(address)
+            self.buffer.clear()
+            self.warned = set()
+        self._subscriptions.set([address] if address.datakey else [])
+        title = address.to_address_string(self.config.datastreamformat) if address.datakey else \
+            'Right click: choose a datastream'
+        self.plotwidget.setTitle(title)
+        self.set_colormap(self.config.colormap)
+        self.auto_action.setChecked(self.config.collevel_auto)
+        while len(self.buffer) > self.config.buffersize:
+            self.buffer.popleft()
+        self.redraw_timer.start(max(50, int(self.config.dt_update * 1000)))
+        self.redraw()
 
+    def unsubscribe(self):
+        """Removes the subscriptions of this plot (it is closed)."""
+        self.redraw_timer.stop()
+        self._subscriptions.clear()
 
-        z = numpy.random.rand(10,10)
-        pcmi = pyqtgraph.PColorMeshItem()
-        pcmi.setData(z)
-        cmenu = pyqtgraph.ColorMapMenu(showColorMapSubMenus=True)
-        autolevelcheck = QtWidgets.QCheckBox('Automatic Colorlevel')
-        self.autolevelcheck = autolevelcheck
-        autolevelcheck.setChecked(self.config.collevel_auto)
-        autolevelcheck.stateChanged.connect(self.pyqtgraphLevelAction)
-        autolevelAction = QtWidgets.QWidgetAction(self)
-        autolevelAction.setDefaultWidget(autolevelcheck)
-        self.autolevelAction = cmenu.addAction(autolevelAction)
-        colbar = pyqtgraph.ColorBarItem(rounding=0.01,colorMapMenu=cmenu)
-        colbar.setImageItem(pcmi)
+    def set_datastream(self, address):
+        self.config.datastream = RedvyprAddress(address)
+        self.applyConfig()
 
-        self.mesh = pcmi
-        self.colorbar = colbar
-        colbar.sigLevelsChangeFinished.connect(self.colorlevels_changed)
-        self.plotwidget.addItem(pcmi)
-        self.graphiclayout.addItem(colbar)
-        axis = pyqtgraph.DateAxisItem(orientation='bottom', utcOffset=0)
-        self.plotwidget.setAxisItems({"bottom": axis})
-        self.layout.addWidget(self.graphiclayout, 0, 0, 1, 2)
-
-        addressAction._pcolor = pcmi
-
-    def update_menu_text(self):
-        """Checks if the thread is running"""
-        if self.device.thread_running():
-            self.startAction.setText("Stop")
-        else:
-            self.startAction.setText("Start")
-
-    def colorlevels_changed(self):
-
-        levels = self.colorbar.levels()
-        self.levels = levels
-        self.mesh.setLevels(self.levels)
-        self.logger.debug('Scale {}'.format(self.levels))
-
-    def repair_data(self):
-        """
-        Repairs data such that it can be plotted in a pcolor-plot like style
-        Parameters
-        ----------
-        data
-        config
-
-        Returns
-        -------
-
-        """
-        lenmax = -1000
-        for d in self.data_z:
-            lenmax = max(len(d), lenmax)
-
-        data_clean_z = []
-        data_clean_x = []
-        for i, d in enumerate(self.data_z):
-            if len(d) != lenmax:
-                pass
-                # d_new = numpy.zeros(lenmax) * numpy.nan
-                # data[i] = d_new.tolist()
-            elif numpy.isnan(d).any():
-                pass
-            else:
-                data_clean_z.append(d)
-                data_clean_x.append(self.data_x[i])
-
-        self.data_x = data_clean_x
-        self.data_z = data_clean_z
-
-        #print('Repaired',numpy.shape(self.data_z),numpy.shape(self.data_y),numpy.shape(self.data_x))
-
-    def update_data(self,rdata):
-        funcname = __name__ + '.update_data():'
-        self.logger.debug(funcname + 'Got data to plot {}'.format(rdata.address))
-        data_plot = rdata[self.config.datastream]
-        #print('Data to plot', data_plot)
+    def set_colormap(self, name: str):
         try:
-            if len(self.data_x) > self.config.buffersize:
-                self.logger.debug('Bufferoverflow')
-                self.data_z.pop(0)
-                self.data_all.pop(0)
-                self.data_x.pop(0)
+            colormap = pyqtgraph.colormap.get(name)
+        except Exception:
+            logger.warning(f'Unknown colormap {name}')
+            return
+        self.config.colormap = name
+        self.colorbar.setColorMap(colormap)
+        for key, action in self.colormap_actions.items():
+            action.setChecked(key == name)
 
-            self.data_z.append(data_plot)
-            self.data_all.append(rdata)
-            self.data_x.append(rdata['t'])
-        except:
-            self.logger.warning('Could not append update data', exc_info=True)
+    def set_levels(self, low: float, high: float):
+        self.config.collevel_auto = False
+        self.config.collevel_min, self.config.collevel_max = sorted((float(low), float(high)))
+        self.auto_action.setChecked(False)
+        self.redraw()
 
-        if len(self.data_x) > 2:
+    def set_auto_levels(self, auto: bool = True):
+        self.config.collevel_auto = bool(auto)
+        if not auto:        # keep what is shown now
+            self.set_levels(*self.colorbar.levels())
+        self.auto_action.setChecked(self.config.collevel_auto)
+        self.redraw()
+
+    def levels_dragged(self):
+        self.set_levels(*self.colorbar.levels())
+
+    def datastream_dialog(self):
+        from redvypr.widgets.redvypr_address_widget import RedvyprAddressWidget
+        self.address_widget = RedvyprAddressWidget(redvypr=self.redvypr, device=self.device)
+        self.address_widget.setWindowTitle('Datastream of the color plot')
+        self.address_widget.apply.connect(lambda d: self.set_datastream(d['datastream_address']))
+        self.address_widget.show()
+
+    def levels_dialog(self):
+        low, high = self.colorbar.levels()
+        text, ok = QtWidgets.QInputDialog.getText(self, 'Color levels', 'Minimum, maximum',
+                                                  text=f'{low:g}, {high:g}')
+        if ok:
             try:
-                self.logger.debug('Plotting')
-                self.logger.debug(str(self.data_z))
+                self.set_levels(*(float(v) for v in text.split(',')))
+            except (ValueError, TypeError):
+                logger.warning(f'Color levels have to be two numbers: {text}')
 
-                try:
-                    z = numpy.asarray(self.data_z)
-                except:
-                    self.logger.debug('Repairing')
-                    self.logger.debug('Repairing')
-                    self.logger.debug('Repairing')
-                    self.logger.debug('Repairing')
-                    self.repair_data()
-                    z = numpy.asarray(self.data_z)
+    def buffersize_dialog(self):
+        size, ok = QtWidgets.QInputDialog.getInt(self, 'Buffer', 'Number of time steps shown',
+                                                 self.config.buffersize, 2, 100000)
+        if ok:
+            self.config.buffersize = size
+            self.applyConfig()
 
-                if numpy.isnan(self.data_z).any() or numpy.isnan(self.data_x).any():
-                    self.logger.debug('Repairing nan')
-                    self.repair_data()
-                Z = z[:-1, :]
-                ny = numpy.shape(z)[1]
-                nx = numpy.shape(z)[0]
-                y = numpy.arange(0,ny+1)
-                x = numpy.asarray(self.data_x)
-                X = numpy.asarray(numpy.tile(x,(ny+1,1)))
-                X = X.T
-                Y = numpy.asarray(numpy.tile(y, (nx, 1)))
+    def settings_dialog(self):
+        from redvypr.widgets.pydantic_config_widget import pydanticConfigWidget
+        self.config_widget = pydanticConfigWidget(self.config, configname='color plot', redvypr=self.redvypr)
+        self.config_widget.config_changed_flag.connect(self.applyConfig)
+        self.config_widget.show()
 
-                self.mesh.setData(X, Y, Z)
-                if self.levels is not None:
-                    if self.config.collevel_auto:
-                        self.levels = self.mesh.getLevels()
-                    else:
-                        self.mesh.setLevels(self.levels)
-                    #print('Set levels', self.levels)
-            except:
-                self.logger.debug('Problem')
-                #self.logger.info('Could not update data', exc_info=True)
-                self.logger.warning('Could not update data',exc_info=True)
-                self.logger.warning('Resetting buffer')
-                return
-                self.data_z = []
-                self.data_x = []
-                self.data_y = []
-                self.data_all = []
+    # --- data ---
+    def warn_once(self, message: str):
+        if message not in self.warned:
+            self.warned.add(message)
+            logger.warning(f'{self.config.datastream}: {message}')
+
+    def update_data(self, data):
+        address = self.config.datastream
+        if not address.datakey or check_for_command(data) is not None or not address.matches_packetfilter(data):
+            return
+        rdata = RedvyprDatadict(data)
+        try:
+            value = rdata[address]
+        except (KeyError, IndexError, TypeError):
+            return
+        if value is None:
+            return
+        try:
+            values = np.atleast_1d(np.asarray(value, dtype=float))
+        except (ValueError, TypeError):
+            self.warn_once('not numbers, not shown')
+            return
+        if values.ndim != 1 or len(values) == 0:
+            self.warn_once(f'data of shape {values.shape} is not one row of channels, not shown')
+            return
+        t = data.get('t')
+        if not isinstance(t, (int, float)):
+            t = data['_redvypr']['t']
+        if self.buffer and len(self.buffer[-1][1]) != len(values):
+            logger.info(f'{address}: number of channels changed to {len(values)}, buffer restarted')
+            self.buffer.clear()
+        self.buffer.append((float(t), values))
+        while len(self.buffer) > self.config.buffersize:
+            self.buffer.popleft()
+        self._changed = True
+
+    def clear_buffer(self):
+        self.buffer.clear()
+        self.redraw()
+
+    def redraw_if_changed(self):
+        if self._changed:
+            self.redraw()
+
+    def redraw(self):
+        self._changed = False
+        if not self.buffer:
+            self.mesh.setVisible(False)
+            return
+        rows = sorted(self.buffer, key=lambda entry: entry[0])
+        t = [entry[0] for entry in rows]
+        z = np.asarray([entry[1] for entry in rows])        # time x channel
+        finite = z[np.isfinite(z)]
+        if len(finite) == 0:
+            self.mesh.setVisible(False)
+            return
+        if self.config.collevel_auto or self.config.collevel_min is None or self.config.collevel_max is None:
+            low, high = float(finite.min()), float(finite.max())
+        else:
+            low, high = self.config.collevel_min, self.config.collevel_max
+        if high <= low:
+            low, high = low - 0.5, high + 0.5
+        x = np.tile(time_edges(t)[:, None], (1, z.shape[1] + 1))
+        y = np.tile(np.arange(z.shape[1] + 1) - 0.5, (len(t) + 1, 1))
+        self.mesh.setData(x, y, z, autoLevels=False)
+        self.colorbar.setLevels((low, high))
+        self.mesh.setVisible(True)
+
 
 class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
-    def __init__(self,*args,**kwargs):
-        funcname = __name__ + '__init__():'
-        logger.debug(funcname)
-        super().__init__(*args,**kwargs)
-        #self.layout = QtWidgets.QGridLayout(self)
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         self.pcolorplot = PcolorPlotWidget(redvypr_device=self.device, config=self.device.custom_config)
         self.layout.addWidget(self.pcolorplot)
         self.device.config_changed_signal.connect(self.config_changed)
 
     def config_changed(self):
-        #print('pcolor_plot config changed')
-        #print('Config',self.device.custom_config)
-        # Check if subscriptions need to be changed
         self.pcolorplot.config = self.device.custom_config
         self.pcolorplot.applyConfig()
 
     def update_data(self, data):
-        funcname = __name__ + '.update_data():'
         try:
-            #print(funcname)
-            #print('Got data', data)
-            rdata = redvypr.data_packets.RedvyprDatadict(data)
-            if self.device.custom_config.datastream(data, strict=False) is not None:
-                self.pcolorplot.update_data(rdata)
-
-        except:
-            logger.warning(funcname + 'Could not process data',exc_info=True)
+            self.pcolorplot.update_data(data)
+        except Exception:
+            logger.info('Could not update data', exc_info=True)
