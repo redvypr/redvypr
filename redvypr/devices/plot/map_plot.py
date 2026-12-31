@@ -20,6 +20,7 @@ from redvypr import geodesy
 from redvypr.device import device_start_standard
 from redvypr.devices.plot import map_geography as geography
 from redvypr.devices.plot import map_raster as raster
+from redvypr.devices.plot import map_stations
 from redvypr.devices.plot import map_tools as tools
 from redvypr.devices.plot.subscriptions import PlotSubscriptions
 from redvypr.redvypr_address import RedvyprAddress
@@ -77,6 +78,12 @@ class ConfigMapRaster(pydantic.BaseModel):
     contour_labels: bool = pydantic.Field(default=True, description='Values at the contour lines')
 
 
+class ConfigMapStationLibrary(pydantic.BaseModel):
+    path: str = pydantic.Field(default='', description='Library file or folder, empty: stations which are in no library')
+    visible: bool = pydantic.Field(default=True, description='Show the stations of this library')
+    color: pydColor = pydantic.Field(default=pydColor('#1a7f37'), description='Color of the stations')
+
+
 class ConfigMapPlot(pydantic.BaseModel):
     type: typing.Literal['Map'] = pydantic.Field(default='Map')
     dt_update: float = pydantic.Field(default=0.5, description='Update time of the map [s]')
@@ -97,6 +104,11 @@ class ConfigMapPlot(pydantic.BaseModel):
     show_colorbar: bool = pydantic.Field(default=True, description='Show the colors of the uppermost raster layer and of the tracks')
     position_format: typing.Literal['decimal', 'minutes', 'seconds'] = pydantic.Field(default='minutes', description='Positions of the cursor as decimal degrees, degrees and minutes or degrees, minutes and seconds')
     measure_speed: float = pydantic.Field(default=10.0, ge=0, description='Speed for the time of travel along a measured distance [knots], 0: do not show it')
+    show_stations: bool = pydantic.Field(default=True, description='Show the stations of the metadata')
+    show_station_names: bool = pydantic.Field(default=True, description='Show the names of the stations, as far as there is space')
+    station_size: float = pydantic.Field(default=10.0, gt=0, description='Size of the symbols of the stations')
+    station_library: str = pydantic.Field(default='', description='Active station library: new stations are saved there')
+    station_libraries: typing.List[ConfigMapStationLibrary] = pydantic.Field(default_factory=list, description='Appearance of the stations of each library')
     rasters: typing.List[ConfigMapRaster] = pydantic.Field(default_factory=list, description='Raster layers, the last one is on top')
     tracks: typing.List[ConfigMapTrack] = pydantic.Field(default_factory=list)
 
@@ -952,9 +964,14 @@ class MapPlotWidget(QtWidgets.QWidget):
         layout.addLayout(row, 1)
         self.cursor_tool = tools.Cursor(self)
         self.measure = tools.MeasureTool(self)
+        self.stations = map_stations.StationTool(self)
         layout.addWidget(self.measure)
+        layout.addWidget(self.stations.move_bar)
+        row = QtWidgets.QHBoxLayout()
         self.status = QtWidgets.QLabel(' ')
-        layout.addWidget(self.status)
+        row.addWidget(self.status, 1)
+        row.addWidget(self.stations.status)
+        layout.addLayout(row)
         self.plotwidget.scene().sigMouseMoved.connect(self.mouse_moved)
         self.plotwidget.scene().sigMouseClicked.connect(self.mouse_clicked)
         self.shortcuts = []
@@ -973,6 +990,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         menu = self.menu
         menu.clear()
         self.fill_position_menu(menu)
+        self.stations.fill_menu(menu)
         menu.addSeparator()
         menu.addAction('Add track ...').triggered.connect(self.add_track_dialog)
         self.tracks_menu = menu.addMenu('Tracks')
@@ -1138,6 +1156,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         if self.measure.speed.value() != config.measure_speed:
             self.measure.speed.setValue(config.measure_speed)
         self.cursor_tool.redraw()
+        self.stations.redraw()
         self.redraw_timer.start(max(50, int(config.dt_update * 1000)))
         self.update_background()
         self.redraw_if_changed()
@@ -1146,6 +1165,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         """Removes the subscriptions of this plot (it is closed)."""
         self.redraw_timer.stop()
         self.view_timer.stop()
+        self.stations.stop()
         self._subscriptions.clear()
         self.loader.stop()
 
@@ -1447,7 +1467,9 @@ class MapPlotWidget(QtWidgets.QWidget):
             return
         lat, lon = here
         text = f'{geography.format_lat(lat)}  {geography.format_lon(lon)}    ({lat:.5f}, {lon:.5f})'
-        self.status.setText('    '.join([text] + self.layer_values(point.x(), point.y())))
+        station = self.stations.text_at(point.x(), point.y())
+        self.status.setText('    '.join(([station] if station else []) + [text]
+                                        + self.layer_values(point.x(), point.y())))
 
     # --- tools ---
     def mouse_clicked(self, event):
@@ -1473,9 +1495,12 @@ class MapPlotWidget(QtWidgets.QWidget):
         return targets + [('Cursor', lambda: self.cursor_tool.position)]
 
     def tool_point(self, x, y):
-        """The point for a tool at a point of the map: a ship or the cursor nearby, else the position itself."""
+        """The point for a tool at a point of the map: a ship, station or cursor nearby, else the position itself."""
         width, height = self.viewbox.viewPixelSize()
         nearest, found = tools.SNAP_DISTANCE, None
+        station, distance = self.stations.nearest(x, y)
+        if station is not None:
+            nearest, found = distance, tools.Point(*station.position, station.id, self.stations.follow(station.id))
         for name, function in self.snap_targets():
             position = function()
             if position is None:
@@ -1556,6 +1581,7 @@ class MapPlotWidget(QtWidgets.QWidget):
     def update_background(self):
         """Raster layers, shoreline and graticule for the current view."""
         self.update_rasters()
+        self.stations.draw_names()
         region = self.view_region()
         if region is None:
             return
@@ -1650,7 +1676,7 @@ class MapPlotWidget(QtWidgets.QWidget):
             self.update_units()
         for track in changed:
             track.redraw(self.projection)
-        if changed:
+        if self.stations.update() or changed:
             self.measure.refresh()
         self.update_track_colorbars()
         if changed and self.config.follow:

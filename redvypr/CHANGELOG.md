@@ -13,6 +13,9 @@ redvypr changelog
   lines, in any coordinate system. They need `rasterio`: `pip install redvypr[map]`.
 - Map: tracks colored by a measured value, also of another device (value nearest in time).
 - Map: measure distances, courses and the time of travel; cursor, copy positions.
+- Map: stations (CTD casts, moorings, waypoints) as items of the metadata in station libraries: create, move,
+  list with distance and time of travel.
+- Metadata libraries can be unloaded. A library can be made for certain item types: other items are not saved into it.
 - New device `test_position` (Test position): lat, lon, course and speed of a simulated ship.
 - Devices can have a readable name (`display_name`), which is shown in "Add Device".
 - "Add Device": flat table (Device, Category, Module, Description) or tree, with a text filter;

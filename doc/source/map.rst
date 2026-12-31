@@ -57,6 +57,34 @@ is the one at the beginning of a leg. nmi are nautical miles.
 *cursor* is a cross that stays on the map and can be moved with the mouse. It shows its position and the
 values of the raster layers, e.g. the depth.
 
+Stations
+--------
+
+Stations are named positions: planned CTD casts, moorings, waypoints. They have a type, a depth, a group
+(e.g. a transect), an order in the group and a comment. The menu *Stations* creates them where the menu
+was opened, at the ship, at the cursor or with typed coordinates. ``54.5083``, ``54,5083``, ``54 30.5 N``
+and ``54°30'30"N`` are understood. The depth is suggested from a raster layer, if there is one.
+
+A right click on a station offers *Edit*, *Move*, *Measure from here* and *Remove*. Stations can only be
+dragged after *Move*, and only *Save position* changes them. *List* shows all stations with distance, course and time
+of travel from a ship or the cursor (with the speed of the distance measurement). A double click shows
+the station on the map.
+
+**Libraries.** Stations are items of the :doc:`metadata <metadata>`, all maps show the same ones. They
+are saved in library files:
+
+- *New station library* creates an empty file for stations only. Sensors and other items are never saved into it.
+- *Load station library* loads a file. Several libraries can be loaded, each with its own color.
+- *Active* is the library into which new stations go. It is shown at the bottom right of the map, with the number of
+  changes that are not saved yet.
+- *Save* writes the file, *Unload* takes the library and its stations out of redvypr. The file stays.
+
+The configuration of redvypr contains the path of a library, not its stations. Without a library the stations are
+saved in the configuration. They go into the first station library as soon as there is one.
+
+The name of a station is unique, also over several libraries: with the same name in two libraries it is the same
+station. Use names like ``EMB300_TF271`` if two cruises have different stations of the same name.
+
 Color a track by a measured value
 ---------------------------------
 
