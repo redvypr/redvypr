@@ -2466,22 +2466,23 @@ class Redvypr(QtCore.QObject):
         return FLAG_REMOVED
 
 
+class _ConfigLoader(yaml.SafeLoader):
+    """Safe loader which also reads tuples (dashboards saved them into configurations)."""
+
+
+_ConfigLoader.add_constructor('tag:yaml.org,2002:python/tuple',
+                              lambda loader, node: loader.construct_sequence(node))
+
+
 def load_config_file(fname):
     funcname = __name__ + '.load_config_file()'
     if (os.path.exists(fname)):
-        fconfig = open(fname)
         try:
-            config_tmp = yaml.load(fconfig, Loader=yaml.SafeLoader)
-        except:
-            logger.warning(funcname + 'Could not load yaml file with safe loader')
-            fconfig.close()
-            fconfig = open(fconfig)
-            try:
-                config_tmp = yaml.load(fconfig, Loader=yaml.CLoader)
-                logger.debug('Config tmp {}'.format(config_tmp))
-            except:
-                logger.warning(funcname + ' Could not load yaml file with x loader')
-                return None
+            with open(fname) as fconfig:
+                config_tmp = yaml.load(fconfig, Loader=_ConfigLoader)
+        except Exception:
+            logger.warning(funcname + f'Could not load the yaml file {fname}', exc_info=True)
+            return None
 
         config_tmp = redvypr.RedvyprConfig(**config_tmp)
         return config_tmp

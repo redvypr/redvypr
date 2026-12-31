@@ -44,6 +44,11 @@ redvypr changelog
   progress window. Deleted entries of these libraries count as unsaved changes now.
 - The dialogs to load and save a configuration begin in the folder of the configuration, else in
   the folder redvypr was started in. Cancelling "Save config" raised an error.
+- Table rebuilt: one row per datastream (of any devices) with value, unit, age and device,
+  optional previous values; datastreams and formats by the context menu.
+- Dashboard: starts empty, "Add ..." dialog, docks can be renamed. Fixed: a saved configuration
+  with a dashboard could not be loaded; closed docks came back; pcolor plots got no data; a table
+  removed the subscriptions of other plots; output on every packet.
 - Items can be copied into a library that is not loaded (folder, SQLite or YAML) or moved into
   another loaded one: context menu of the selected items; "Copy library to" in the Libraries menu.
 - Entries in several loaded libraries (e.g. a library and a copy of it): "Save libraries" could

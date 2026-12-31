@@ -216,7 +216,7 @@ class PcolorPlotWidget(QtWidgets.QWidget):
         levels = self.colorbar.levels()
         self.levels = levels
         self.mesh.setLevels(self.levels)
-        print('Scale',self.levels)
+        self.logger.debug('Scale {}'.format(self.levels))
 
     def repair_data(self):
         """
@@ -272,21 +272,21 @@ class PcolorPlotWidget(QtWidgets.QWidget):
 
         if len(self.data_x) > 2:
             try:
-                print('Plotting')
-                print(self.data_z)
+                self.logger.debug('Plotting')
+                self.logger.debug(str(self.data_z))
 
                 try:
                     z = numpy.asarray(self.data_z)
                 except:
-                    print('Repairing')
-                    print('Repairing')
-                    print('Repairing')
-                    print('Repairing')
+                    self.logger.debug('Repairing')
+                    self.logger.debug('Repairing')
+                    self.logger.debug('Repairing')
+                    self.logger.debug('Repairing')
                     self.repair_data()
                     z = numpy.asarray(self.data_z)
 
                 if numpy.isnan(self.data_z).any() or numpy.isnan(self.data_x).any():
-                    print('Repairing nan')
+                    self.logger.debug('Repairing nan')
                     self.repair_data()
                 Z = z[:-1, :]
                 ny = numpy.shape(z)[1]
@@ -305,7 +305,7 @@ class PcolorPlotWidget(QtWidgets.QWidget):
                         self.mesh.setLevels(self.levels)
                     #print('Set levels', self.levels)
             except:
-                print('Problem')
+                self.logger.debug('Problem')
                 #self.logger.info('Could not update data', exc_info=True)
                 self.logger.warning('Could not update data',exc_info=True)
                 self.logger.warning('Resetting buffer')
@@ -337,8 +337,6 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
         try:
             #print(funcname)
             #print('Got data', data)
-            print('Datastream', self.device.custom_config.datastream)
-            print('Datastream2', self.device.custom_config.datastream(data))
             rdata = redvypr.data_packets.RedvyprDatadict(data)
             if self.device.custom_config.datastream(data, strict=False) is not None:
                 self.pcolorplot.update_data(rdata)

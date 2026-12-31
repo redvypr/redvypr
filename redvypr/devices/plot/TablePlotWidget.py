@@ -1,420 +1,295 @@
+"""
+Table of the latest values of datastreams: one row per datastream (of any number of devices)
+with value, unit, age and source, optionally the previous values beside them.
+"""
+import collections
 import datetime
-import pytz
-import queue
-from PyQt6 import QtWidgets, QtCore, QtGui
-import time
-import numpy as np
 import logging
-import sys
-import yaml
-import copy
-import pydantic
-from pydantic.color import Color as pydColor
-#from pydantic_extra_types import Color as pydColor
+import time
 import typing
-import redvypr.redvypr_datadict
-import redvypr.gui
-import redvypr.files as files
-import redvypr.metadata
-from redvypr.widgets.pydantic_config_widget import pydanticConfigWidget
-from redvypr.widgets.redvypr_address_widget import RedvyprAddressEditWidget
-from redvypr.device import RedvyprDevice, RedvyprDeviceParameter
-from redvypr.redvypr_address import RedvyprAddress
-from redvypr.redvypr_datadict import RedvyprDatadict
-from redvypr.redvypr_datadict import check_for_command
 
-logging.basicConfig(stream=sys.stderr)
+import pydantic
+from PyQt6 import QtCore, QtGui, QtWidgets
+
+from redvypr.redvypr_address import RedvyprAddress
+from redvypr.redvypr_datadict import RedvyprDatadict, check_for_command
+
 logger = logging.getLogger('redvypr.device.TablePlotWidget')
-#logger.setLevel(logging.DEBUG)
 logger.setLevel(logging.INFO)
+
+ISO8601 = 'ISO8601'
+FIXED_COLUMNS = ('Datakey', 'Value', 'Unit', 'Age', 'Device')
+VALUE, UNIT, AGE = 1, 2, 3
 
 
 class ConfigTablePlot(pydantic.BaseModel):
     type: typing.Literal['TablePlot'] = pydantic.Field(default='TablePlot')
-    datastreams: typing.List[typing.Union[RedvyprAddress]] = pydantic.Field(default=[RedvyprAddress('_redvypr["t"]'),
-                                                                                     RedvyprAddress('_redvypr["numpacket"]'),
-                                                                                     RedvyprAddress(
-                                                                                         '_redvypr["packetid"]'),
-                                                                                     RedvyprAddress('sine_rand')
-                                                                                     ],
-                                                                                 description='The realtimedata datastreams to be displayed in the table')
-    formats: typing.Dict[str, str] =  pydantic.Field(default={'_redvypr["t"]':'ISO8601',
-                                                            'sine_rand':'{:.2f}'})
-    num_packets_show: int = pydantic.Field(default=2,
-                                            description='The number of columns to show')
-    expansion_level: int = pydantic.Field(default=100,
-                                           description='The level of expansion of the datakeys')
-    ignore_command_packets: bool = pydantic.Field(default=True,
-                                          description='Ignore command packets')
-    ignore_metadata_packets: bool = pydantic.Field(default=True,
-                                                  description='Ignore metadata packets')
-    show_unit: bool = pydantic.Field(default=True,
-                                                  description='Show the unit')
+    datastreams: typing.List[RedvyprAddress] = pydantic.Field(
+        default=[], description='The datastreams to show, none: all data the device receives')
+    formats: typing.Dict[str, str] = pydantic.Field(
+        default={}, description="Format of a value, e.g. '{:.2f}' or ISO8601; key: datakey or "
+                                "datakey @ d:'device'")
+    history: int = pydantic.Field(default=0, ge=0, le=100, description='Number of previous values shown')
+    expansion_level: int = pydantic.Field(default=100, description='The level of expansion of the datakeys')
+    ignore_command_packets: bool = pydantic.Field(default=True, description='Ignore command packets')
+    ignore_metadata_packets: bool = pydantic.Field(default=True, description='Ignore metadata packets')
+    show_unit: bool = pydantic.Field(default=True, description='Show the unit')
+
+
+class _Row:
+    def __init__(self, datakey, device, stream):
+        self.datakey = datakey
+        self.device = device
+        self.stream = stream                    # RedvyprAddress of the datastream
+        self.header = {}                        # _redvypr of its last packet
+        self.values = collections.deque(maxlen=101)     # newest first
+        self.received = 0.0
+
+    @property
+    def name(self) -> str:
+        """Key of the format of this row."""
+        return f"{self.datakey} @ d:'{self.device}'"
+
 
 class TablePlotWidget(QtWidgets.QWidget):
     def __init__(self, *args, config=None, redvypr_device=None, **kwargs):
-        """
-        A table widget that displays data of subscribed redvypr data packets
-
-        """
-        funcname = __name__ + '.init():'
         super().__init__(*args, **kwargs)
-        if config is None:
-            config = ConfigTablePlot()
-        self.config = config
+        self.config = config if config is not None else ConfigTablePlot()
         self.device = redvypr_device
-        if self.device is not None:
-            self.redvypr = self.device.redvypr
-        else:
-            self.redvypr = None
-        self.counter = 0
-        self.data_table_keys_show = []
-        self.col_last_keys_show = 0
-        self.col_current = 0
-        self.col_packets_showed = 0
-        self.numrows_header = 1
+        self.redvypr = None if redvypr_device is None else redvypr_device.redvypr
+        self.rows = {}                  # key of a datastream -> _Row, in the order of the table
+        self._subscribed = []           # addresses this table has subscribed itself
         self.layout = QtWidgets.QVBoxLayout(self)
+        self.hint = QtWidgets.QLabel('Right click: add datastreams. Without a selection all data '
+                                     'the device receives is shown.')
+        self.hint.setWordWrap(True)
         self.table = QtWidgets.QTableWidget()
-        self.table.horizontalHeader().setVisible(False)
         self.table.verticalHeader().setVisible(False)
-
-        # Enable context menu policy
-        self.table.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.show_context_menu)
+        self.layout.addWidget(self.hint)
         self.layout.addWidget(self.table)
+        self.age_timer = QtCore.QTimer(self)
+        self.age_timer.timeout.connect(self.update_ages)
+        self.age_timer.start(1000)
         self.apply_config()
 
-    def show_context_menu(self, position):
-        # Get the item at the clicked position
-        item = self.table.itemAt(position)
-        # Create a menu specific to the item
-        menu = QtWidgets.QMenu(self)
-        try:
-            datastream = item.__datastream__
-        except:
-            datastream = None
-
-        resizeTable = QtGui.QAction("Resize Table", self)
-        resizeTable.triggered.connect(lambda: self.table.resizeColumnsToContents())
-        menu.addAction(resizeTable)
-        if item is not None and datastream is not None:
-            # Create a xyplot action
-            actionXyplot = QtGui.QAction("Plot XY", self)
-            actionXyplot.triggered.connect(lambda: self.create_xyplot(item))
-            menu.addAction(actionXyplot)
-            # Create a format menu/action
-            formats = []
-            menu_formats = menu.addMenu('Formats')
-            actionAddformat = QtGui.QAction("Add format", self)
-            actionAddformat.triggered.connect(lambda: self.edit_format(item))
-            menu_formats.addAction(actionAddformat)
-            for fa in self.config.formats:
-                try:
-                    data_tmp = RedvyprAddress(fa)(datastream)
-                except:
-                    data_tmp = None
-                if data_tmp is not None:
-                    format_tmp = self.config.formats[fa]
-                    formats.append(format_tmp)
-                    menu_format_datastream = menu_formats.addMenu(fa)
-                    dataformatAction = QtWidgets.QWidgetAction(self)
-                    dataFormatWidget = QtWidgets.QWidget()
-                    dataFormatWidget_layout = QtWidgets.QVBoxLayout(dataFormatWidget)
-                    format_lineEdit = QtWidgets.QLineEdit(format_tmp)
-                    dataFormatWidget_layout.addWidget(format_lineEdit)
-                    applybutton = QtWidgets.QPushButton('Apply')
-                    applybutton.__formatskey__ = fa
-                    applybutton.__format__ = format_tmp
-                    applybutton.__format_lineEdit__ = format_lineEdit
-                    applybutton.__menu__ = menu_formats
-                    applybutton.clicked.connect(self.apply_format_clicked)
-                    removebutton = QtWidgets.QPushButton('Remove')
-                    removebutton.clicked.connect(self.remove_format_clicked)
-                    removebutton.__formatskey__ = fa
-                    removebutton.__menu__ = menu_formats
-                    dataFormatWidget_layout.addWidget(format_lineEdit)
-                    dataFormatWidget_layout.addWidget(applybutton)
-                    dataFormatWidget_layout.addWidget(removebutton)
-                    dataformatAction.setDefaultWidget(dataFormatWidget)
-                    menu_format_datastream.addAction(dataformatAction)
-
-        # Create a configure action
-        configAction = QtGui.QAction("Configure", self)
-        configAction.triggered.connect(self.config_clicked)
-        menu.addAction(configAction)
-
-
-        # Show the menu at the position of the mouse click
-        menu.exec_(self.table.viewport().mapToGlobal(position))
-
-    def create_xyplot(self,item):
-        address = RedvyprAddress(item.__datastream__)
-        try:
-            devicemodulename = 'redvypr.devices.plot.xy_plot'
-            plotname = 'XYPlot({})'.format(address.datakey)
-            device_parameter = RedvyprDeviceParameter(name=plotname)
-            custom_config = redvypr.devices.plot.xy_plot.DeviceCustomConfig()
-            custom_config.lines[0].y_addr = redvypr.RedvyprAddress(address)
-            plotdevice = self.device.redvypr.add_device(devicemodulename=devicemodulename,
-                                                        base_config=device_parameter,
-                                                        custom_config=custom_config)
-
-            logger.debug('Starting plot device')
-            plotdevice.thread_start()
-        except:
-            logger.debug('Could not add XY-Plot',exc_info=True)
-
-    def edit_format(self,item):
-        #print('Editing format',item,item.__datastream__)
-        datastream = item.__datastream__
-        self.address_edit_tmp = RedvyprAddressEditWidget(redvypr_address_str=datastream)
-        applybutton = self.address_edit_tmp.configwidget_apply
-        self.address_edit_tmp.layout.removeWidget(applybutton)
-        self.address_edit_tmp.layout.addWidget(applybutton,8,0)
-
-        self.address_edit_tmp.layout.addWidget(QtWidgets.QLabel('Format'), 6, 0)
-        self.format_edit = QtWidgets.QLineEdit('{}')
-        self.address_edit_tmp.layout.addWidget(self.format_edit, 7, 0)
-        self.address_edit_tmp.address_finished.connect(self.edit_format_finished)
-
-        self.address_edit_tmp.show()
-
-    def edit_format_finished(self, addr):
-        #print('Address', addr)
-        format_new = self.format_edit.text()
-        #print('Format new',format_new)
-        addrstr = addr['address_str']
-        new_dict = {addrstr: format_new, **self.config.formats}
-        self.config.formats = new_dict
-        self.address_edit_tmp.close()
-
-    def apply_format_clicked(self):
-        button = self.sender()
-        print('Button apply', button)
-        self.config.formats[button.__formatskey__] = button.__format_lineEdit__.text()
-        button.__menu__.close()
-
-    def remove_format_clicked(self):
-        button = self.sender()
-        print('Button remove',button)
-        self.config.formats.pop(button.__formatskey__)
-        button.__menu__.close()
-    def config_clicked(self):
-        button = self.sender()
-
-        funcname = __name__ + '.config_clicked():'
-        logger.debug(funcname)
-        self.config_widget = pydanticConfigWidget(self.config)
-        self.config_widget.show()
-        #self.config_widget.showMaximized()
-
-        # self.subscribed.emit(self.device)
-
+    # --- configuration ---
     def apply_config(self):
+        """Subscribes the datastreams of the configuration and starts an empty table."""
+        self._subscribe()
         self.reset_table()
-        self.device.unsubscribe_all()
-        if self.device is not None:
-            for d in self.config.datastreams:
-                self.device.subscribe_address(d)
+
+    def _subscribe(self):
+        """Subscribes what is configured; only subscriptions made here are removed again, so the
+        ones of the user and of other widgets of the device stay."""
+        if self.device is None:
+            return
+        wanted = list(self.config.datastreams)
+        for address in list(self._subscribed):
+            if address not in wanted:
+                self.device.unsubscribe_address(address)
+                self._subscribed.remove(address)
+        for address in wanted:
+            if address not in self.device.subscribed_addresses:
+                self.device.subscribe_address(address)
+                self._subscribed.append(address)
+
+    def unsubscribe(self):
+        """Removes the subscriptions of this table (it is closed)."""
+        for address in self._subscribed:
+            self.device.unsubscribe_address(address)
+        self._subscribed = []
+
+    def set_datastreams(self, addresses):
+        unique = []
+        for address in (RedvyprAddress(a) for a in addresses):
+            if address not in unique:
+                unique.append(address)
+        self.config.datastreams = unique
+        self.apply_config()
 
     def reset_table(self):
-        self.col_last_keys_show = 0
-        self.col_current = 0
-        self.col_packets_showed = 0
-        self.data_table_keys_show = []
-        self.data_table_datastreams_show = []
-        self.table.setColumnCount(2)
-        self.table.setRowCount(1)
+        self.rows = {}
+        history = self.config.history
+        labels = list(FIXED_COLUMNS) + [f'-{n}' for n in range(1, history + 1)]
         self.table.clear()
-        # Plot the header
-        item = QtWidgets.QTableWidgetItem('Datakeys')
-        item.__counter__ = self.counter
-        item.__numrows__ = 1
-        item.setBackground(QtGui.QBrush(QtGui.QColor("lightblue")))
-        self.table.setItem(0, 0, item)
-        item = QtWidgets.QTableWidgetItem('Data')
-        item.__counter__ = self.counter
-        item.__numrows__ = 1
-        item.setBackground(QtGui.QBrush(QtGui.QColor("lightgrey")))
-        self.table.setItem(0, 1, item)
+        self.table.setRowCount(0)
+        self.table.setColumnCount(len(labels))
+        self.table.setHorizontalHeaderLabels(labels)
+        self.table.setColumnHidden(UNIT, not self.config.show_unit)
+        self.hint.setVisible(True)
+
+    # --- data ---
+    def _streams_of(self, rdata) -> list:
+        """[(datakey, datastream address)] of a packet which are to be shown."""
+        level = self.config.expansion_level
+        everything = rdata.datakeys(None, expand=level, return_type='list')
+        present = set(everything)
+        selected = self.config.datastreams
+        if not selected:
+            keys = [(k, None) for k in everything]
+        else:
+            keys = []
+            for address in selected:
+                if not address.matches_packetfilter(rdata):
+                    continue
+                if address.datakey is None:         # everything of a device
+                    keys += [(k, None) for k in everything]
+                else:
+                    keys += [(k, None) for k in rdata.datakeys([address], expand=level, return_type='list')
+                             if k in present or k.startswith('_redvypr')]
+        out = {}
+        for key, _ in keys:
+            streams = rdata.datastreams([RedvyprAddress(key)], expand=level)
+            out[key] = streams[0] if streams else RedvyprAddress(key)
+        return list(out.items())
 
     def update_plot(self, data):
-        """
-        """
-        funcname = __name__ + '.update_data():'
         rdata = RedvyprDatadict(data)
-        if self.config.ignore_command_packets:
-            command = check_for_command(data)
-            if self.config.ignore_metadata_packets:
-                if rdata.address.packetid == 'metadata':
-                    return
-            if command is not None:
-                return
+        if self.config.ignore_command_packets and check_for_command(data) is not None:
+            return
+        if self.config.ignore_metadata_packets and rdata.address.packetid == 'metadata':
+            return
+        new_rows = False
+        for datakey, stream in self._streams_of(rdata):
+            key = (datakey, stream.device, stream.packetid, stream.uuid)
+            row = self.rows.get(key)
+            if row is None:
+                row = self.rows[key] = _Row(datakey, stream.device, stream)
+                self._add_table_row(row)
+                new_rows = True
+            row.values.appendleft(rdata[datakey])
+            row.header = rdata['_redvypr']
+            row.received = time.monotonic()
+            self._show_values(list(self.rows).index(key), row)
+        if new_rows:
+            self.hint.setVisible(False)
+            self.table.resizeColumnsToContents()
 
-        # Check if everything is found in the data packet
-        for d in self.config.datastreams:
-            if not d.matches_packetfilter(data):
-                return
+    def _add_table_row(self, row):
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        for column in range(self.table.columnCount()):
+            self.table.setItem(r, column, QtWidgets.QTableWidgetItem(''))
+        self.table.item(r, 0).setText(row.datakey)
+        self.table.item(r, 0).setToolTip(str(row.stream))
+        self.table.item(r, len(FIXED_COLUMNS) - 1).setText(str(row.device))
+        if self.config.show_unit and self.redvypr is not None:
+            try:
+                unit = self.redvypr.get_metadata(row.stream, mode='merge').get('unit', '')
+            except Exception:
+                logger.debug('no unit', exc_info=True)
+                unit = ''
+            self.table.item(r, UNIT).setText(str(unit or ''))
 
-        if self.col_packets_showed >= self.config.num_packets_show:
-            # print('Reset')
-            if self.table.columnCount() == 2:
-                print("Resetting")
-                self.reset_table()
-            counter = self.table.item(0, 0).__counter__
-            counter1 = self.table.item(0, 1).__counter__
-            if counter == counter1:
-                self.table.removeColumn(1)
-                self.col_packets_showed -= 1
-                self.col_current -= 1
+    def format_value(self, row, value) -> str:
+        fmt = self.config.formats.get(row.name) or self.config.formats.get(row.datakey)
+        if fmt is None and isinstance(value, float) and (row.datakey == 't' or row.datakey.endswith('["t"]')):
+            fmt = ISO8601
+        if fmt is None and isinstance(value, float):
+            fmt = '{:.6g}'      # six significant digits
+        try:
+            if fmt == ISO8601:
+                return datetime.datetime.fromtimestamp(value, datetime.timezone.utc).isoformat()
+            return (fmt or '{}').format(value)
+        except Exception:       # a format that does not fit the value
+            return str(value)
 
-            counter = self.table.item(self.numrows_header, 0).__counter__
-            counter1 = self.table.item(self.numrows_header, 1).__counter__
-            if counter != counter1:
-                self.table.removeColumn(0)
-                self.col_current -= 1
+    def _show_values(self, r, row):
+        columns = [VALUE] + [len(FIXED_COLUMNS) + n for n in range(self.config.history)]
+        for column, value in zip(columns, row.values):
+            self.table.item(r, column).setText(self.format_value(row, value))
+        self.table.item(r, AGE).setText('0 s')
 
-            numrows_tmp = 0
-            for icol_tmp in range(self.table.columnCount()):
-                item = self.table.item(0, icol_tmp)
-                numrows_tmp = max(item.__numrows__, numrows_tmp)
+    def update_ages(self):
+        now = time.monotonic()
+        for r, row in enumerate(self.rows.values()):
+            age = now - row.received
+            text = f'{age:.0f} s' if age < 120 else f'{age / 60:.0f} min' if age < 7200 else f'{age / 3600:.0f} h'
+            self.table.item(r, AGE).setText(text)
 
-            self.table.setRowCount(numrows_tmp + self.numrows_header)
+    # --- actions ---
+    def selected_rows(self) -> list:
+        rows = list(self.rows.values())
+        return [rows[i.row()] for i in self.table.selectionModel().selectedRows() if i.row() < len(rows)]
 
-        expand_level = self.config.expansion_level
-        data_table = []
-        data_table_keys_new = []
-        data_table_datastreams_new = []
-        for d in self.config.datastreams:
-            if not d.matches_packetfilter(data):
-                return
+    def add_datastreams_dialog(self):
+        from redvypr.widgets.redvypr_address_widget import RedvyprAddressWidget
+        self.address_widget = RedvyprAddressWidget(redvypr=self.redvypr, device=self.device)
+        self.address_widget.setWindowTitle('Add datastream to the table')
+        self.address_widget.apply.connect(
+            lambda d: self.set_datastreams(list(self.config.datastreams) + [d['datastream_address']]))
+        self.address_widget.show()
+
+    def show_only(self, rows):
+        self.set_datastreams([row.name for row in rows])
+
+    def remove_rows(self, rows):
+        """Removes the datastreams of the configuration which show these rows."""
+        def shows(address, row):
+            return (address.datakey is None or row.datakey == address.datakey
+                    or row.datakey.startswith(address.datakey + '[')) and \
+                address.matches_packetfilter({'_redvypr': row.header})
+        self.set_datastreams([a for a in self.config.datastreams if not any(shows(a, r) for r in rows)])
+
+    def set_format(self, rows, fmt: str):
+        formats = dict(self.config.formats)
+        for row in rows:
+            if fmt:
+                formats[row.name] = fmt
             else:
-                print('d in data',d,type(d))
-                datakeys = rdata.datakeys([d], expand=expand_level,return_type='list')
-                datastreams = rdata.datastreams([d], expand=expand_level)
-                data_table_datastreams_new += datastreams
-                # print('rdata',rdata)
-                #print('expand level',expand_level)
-                #print('datakeys',datakeys)
-                for dk in datakeys:
-                    data_tmp = rdata[dk]
-                    #print('Data tmp',data_tmp)
-                    data_table.append(data_tmp)
-                    data_table_keys_new.append(dk)
+                formats.pop(row.name, None)
+                formats.pop(row.datakey, None)
+        self.config.formats = formats
+        for r, row in enumerate(self.rows.values()):
+            self._show_values(r, row)
 
+    def set_history(self, history: int):
+        self.config.history = history
+        self.reset_table()
 
-        if self.data_table_keys_show == data_table_keys_new:
-            flag_new_keys = False
-        else:
-            self.data_table_keys_show = data_table_keys_new
-            flag_new_keys = True
-            self.counter += 1
+    def format_dialog(self, rows):
+        current = self.config.formats.get(rows[0].name, '')
+        fmt, ok = QtWidgets.QInputDialog.getText(
+            self, 'Format', "Python format, e.g. {:.2f}, or ISO8601 for times; empty: as it is", text=current)
+        if ok:
+            self.set_format(rows, fmt.strip())
 
-        #print('Data keys table', data_table_keys_new,flag_new_keys)
-        #print('Data keys table show', self.data_table_keys_show)
-        #print('Data show',data_table)
-        if self.table.rowCount() < len(self.data_table_keys_show):
-            self.table.setRowCount(len(self.data_table_keys_show)+self.numrows_header)
+    def create_xyplot(self, row):
+        import redvypr.devices.plot.xy_plot as xy_plot
+        from redvypr.device import RedvyprDeviceParameter
+        try:
+            custom_config = xy_plot.DeviceCustomConfig()
+            custom_config.lines[0].y_addr = RedvyprAddress(row.name)
+            device = self.redvypr.add_device(devicemodulename='redvypr.devices.plot.xy_plot',
+                                             base_config=RedvyprDeviceParameter(name=f'XYPlot({row.datakey})'),
+                                             custom_config=custom_config)
+            device.thread_start()
+        except Exception:
+            logger.warning('could not add the XY plot', exc_info=True)
 
-        # Plot datakeys
-        if flag_new_keys:
-            self.data_table_keys_show = data_table_keys_new
-            self.data_table_datastreams_show = data_table_datastreams_new
-            icol = self.col_current
-            ncols = self.table.columnCount()
-            if ncols < (icol + 1):
-                self.table.setColumnCount(ncols+1)
+    def context_menu(self) -> QtWidgets.QMenu:
+        menu = QtWidgets.QMenu(self)
+        rows = self.selected_rows()
+        menu.addAction('Add datastream ...', self.add_datastreams_dialog).setEnabled(self.device is not None)
+        if rows:
+            menu.addAction('Show only the selected', lambda: self.show_only(rows))
+            if self.config.datastreams:
+                menu.addAction('Remove', lambda: self.remove_rows(rows))
+            menu.addAction('Format ...', lambda: self.format_dialog(rows))
+            menu.addAction('Plot XY', lambda: self.create_xyplot(rows[0])).setEnabled(self.redvypr is not None)
+        if self.config.datastreams:
+            menu.addAction('Show all data', lambda: self.set_datastreams([]))
+        history = menu.addMenu('Previous values')
+        for n in (0, 5, 10, 20):
+            action = history.addAction(str(n), lambda n=n: self.set_history(n))
+            action.setCheckable(True)
+            action.setChecked(n == self.config.history)
+        menu.addAction('Clear', self.reset_table)
+        return menu
 
-            self.col_last_keys_show = icol
-            self.col_current += 1
-
-            # Plot the header
-            item = QtWidgets.QTableWidgetItem('Datakeys')
-            item.__counter__ = self.counter
-            item.__numrows__ = len(data_table_keys_new)
-            item.setBackground(QtGui.QBrush(QtGui.QColor("lightblue")))
-            self.table.setItem(0, icol, item)
-            # Plot the datakeys
-            ds = None
-            for irow in range(self.table.rowCount()):
-                if irow < len(data_table_keys_new):
-                    dk = data_table_keys_new[irow]
-                    ds = data_table_datastreams_new[irow]
-                else:
-                    dk = ''
-
-                dkstr = str(dk)  # Here one could do some formatting
-                # Metadata
-                if self.redvypr is not None and self.config.show_unit:
-                    metadata = redvypr.get_metadata(ds)
-                    try:
-                        unit = " / {}".format(metadata['unit'])
-                        dkstr += unit
-                    except:
-                        pass
-
-                item = QtWidgets.QTableWidgetItem(dkstr)
-                item.__counter__ = self.counter
-                item.__datastream__ = ds
-                item.__datakey__ = dk
-                self.table.setItem(irow+self.numrows_header,icol,item)
-
-        # Plot data
-        if True:
-            icol = self.col_current
-            ncols = self.table.columnCount()
-            if ncols < (icol + 1):
-                self.table.setColumnCount(ncols + 1)
-            self.col_current += 1
-            self.col_packets_showed += 1
-            item = QtWidgets.QTableWidgetItem('Data')
-            item.__counter__ = self.counter
-            item.__numrows__ = len(data_table)
-            item.setBackground(QtGui.QBrush(QtGui.QColor("lightgrey")))
-            self.table.setItem(0, icol, item)
-            datastream_show_tmp = None
-            datakey_show_tmp = None
-            for irow in range(self.table.rowCount()):
-                if irow < len(data_table):
-                    data_item = data_table[irow]
-                    datastream_show_tmp = self.data_table_datastreams_show[irow]
-                    datakey_show_tmp = self.data_table_keys_show[irow]
-                    format_show = '{}'
-                    for format_addressstr in self.config.formats:
-                        format_address = RedvyprAddress(format_addressstr)
-                        #print("format_address",format_address)
-                        #print("datastream_show_tmp",datastream_show_tmp)
-                        try:
-                            data_tmp = format_address(datastream_show_tmp)
-                        except:
-                            data_tmp = None
-                        if data_tmp is not None:
-                            format_show = self.config.formats[format_addressstr]
-                            break
-
-                    # data_str = str(data_item)
-                    # Convert the data into a string
-                    if format_show == 'ISO8601':
-                        dt_object = datetime.datetime.fromtimestamp(data_item, pytz.utc)
-                        data_str = dt_object.isoformat()
-                    else:
-                        try:
-                            data_str = format_show.format(data_item)
-                        except:
-                            logger.warning('Could not apply format str "" for address: {}'.format(format_show,
-                                                                                              format_addressstr),
-                                       exc_info=True)
-                else:
-                    data_str = ''
-
-                item = QtWidgets.QTableWidgetItem(data_str)
-                item.__counter__ = self.counter
-                item.__data__ = data_item
-                item.__datastream__ = datastream_show_tmp
-                item.__datakey__ = datakey_show_tmp
-                self.table.setItem(irow+self.numrows_header, icol, item)
-
-        # TODO, here should be better a user resize be possible
-        self.table.resizeColumnsToContents()
-
-
+    def show_context_menu(self, position):
+        self.context_menu().exec(self.table.viewport().mapToGlobal(position))
