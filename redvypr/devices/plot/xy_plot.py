@@ -53,10 +53,6 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
                                                 loglevel=self.device.loglevel)
         self.layout.addWidget(self.xyplot)
         self.device.config_changed_signal.connect(self.config_changed)
-        total_height = self.splitter.height()
-        upper_size = int(total_height * 1.0)
-        lower_size = total_height - upper_size
-        self.splitter.setSizes([upper_size, lower_size])
         # Add a start button to the menu
         self.startAction = self.xyplot.plotWidget.plotItem.vb.menu.addAction('NA')
         self.startAction.triggered.connect(self.thread_startstop)

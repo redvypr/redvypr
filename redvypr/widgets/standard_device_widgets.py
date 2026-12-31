@@ -16,6 +16,54 @@ logger = logging.getLogger('redvypr.widgets.standard_device_widgets')
 logger.setLevel(logging.DEBUG)
 
 
+class _BarLayout(QtWidgets.QHBoxLayout):
+    """Widgets are put behind each other. Row and column, as for a grid, are ignored: devices
+    placed their buttons like that."""
+
+    def addWidget(self, widget, *position, **kwargs):
+        super().addWidget(widget)
+
+
+class DeviceControlBar(QtWidgets.QWidget):
+    """Compact bar of a device: start/stop (kill process in its menu), state, further buttons."""
+
+    def __init__(self, device):
+        super().__init__()
+        self.layout_buttons = _BarLayout(self)
+        self.layout_buttons.setContentsMargins(0, 0, 0, 0)
+        self.icon_start = qtawesome.icon('ph.play-fill', color='#2e9d48')
+        self.icon_stop = qtawesome.icon('ph.stop-fill', color='#d04437')
+        self.startbutton = QtWidgets.QToolButton()
+        self.startbutton.setText('Start')
+        self.startbutton.setIcon(self.icon_start)
+        self.startbutton.setCheckable(True)
+        self.startbutton.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.killbutton = None
+        if device.mp in ('multiprocess', 'qthread'):
+            menu = QtWidgets.QMenu(self.startbutton)
+            self.killbutton = menu.addAction('Kill process')
+            self.startbutton.setMenu(menu)
+            self.startbutton.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.statuslabel = QtWidgets.QLabel()
+        self.layout_buttons.addWidget(self.startbutton)
+        self.layout_buttons.addWidget(self.statuslabel)
+        self.layout_buttons.addStretch(1)
+        self.set_running(False)
+
+    def set_running(self, running: bool):
+        self.startbutton.setText('Stop' if running else 'Start')
+        self.startbutton.setIcon(self.icon_stop if running else self.icon_start)
+        color, text = ('#2e9d48', 'running') if running else ('gray', 'stopped')
+        self.statuslabel.setText(f'<span style="color:{color}">\u25cf</span> {text}')
+
+
+def _toolbutton(text: str, icon: str) -> QtWidgets.QPushButton:
+    button = QtWidgets.QPushButton(text)
+    button.setIcon(qtawesome.icon(icon))
+    button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Maximum, QtWidgets.QSizePolicy.Policy.Fixed)
+    return button
+
+
 class displayDeviceWidget_standard(QtWidgets.QWidget):
     """ Widget is displaying incoming data as text
     """
@@ -244,65 +292,40 @@ class RedvyprdevicewidgetSimple(QtWidgets.QWidget):
         logger.debug(funcname)
         super().__init__()
         self.layout_base = QtWidgets.QVBoxLayout(self)
-        self.splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
-        self.layout_base.addWidget(self.splitter)
         self.widget = QtWidgets.QWidget()
         self.layout = QtWidgets.QVBoxLayout(self.widget)
-        self.buttons_widget = QtWidgets.QWidget()
-        self.layout_buttons = QtWidgets.QGridLayout(self.buttons_widget)
+        self.layout.setContentsMargins(0, 0, 0, 0)
         self.config_widgets = []
         self.device = device
         #self.redvypr = redvypr
-        # Start-button
-        self.startbutton = QtWidgets.QPushButton('Start')
+        self.bar = DeviceControlBar(device)
+        self.buttons_widget = self.bar
+        self.layout_buttons = self.bar.layout_buttons
+        self.startbutton = self.bar.startbutton
         self.startbutton.clicked.connect(self.start_clicked)
-        self.startbutton.setCheckable(True)
         self.device.thread_started.connect(self.thread_status_changed)
         self.device.thread_stopped.connect(self.thread_status_changed)
-        #self.startbutton.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
-        # Process kill button (if thread)
-        if (self.device.mp == 'multiprocess') or (self.device.mp == 'qthread'):
-            # Killbutton
-            self.killbutton = QtWidgets.QPushButton('Kill process')
-            self.killbutton.clicked.connect(self.kill_clicked)
-            #self.killbutton.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
-
-        # configure button
-        icon = qtawesome.icon(iconnames['settings'])
-        self.configure_button = QtWidgets.QPushButton("Configure")
-        self.configure_button.setIcon(icon)
+        if self.bar.killbutton is not None:
+            self.killbutton = self.bar.killbutton
+            self.killbutton.triggered.connect(self.kill_clicked)
+        self.configure_button = _toolbutton('Configure', iconnames['settings'])
         self.configure_button.clicked.connect(self.configure_clicked)
-        # self.conbutton.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
         self.config_widgets.append(self.configure_button)
-        if device:
-            if device.subscribes:
-                # subscribe button
-                self.subscribe_button = QtWidgets.QPushButton("Subscribe")
-                self.subscribe_button.clicked.connect(self.subscribe_clicked)
-                #self.conbutton.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
-                self.config_widgets.append(self.subscribe_button)
-                self.layout_buttons.addWidget(self.subscribe_button, 2, 0, 1, 2)
-        self.layout_buttons.addWidget(self.configure_button, 2, 2, 1, 2)
+        self.layout_buttons.addWidget(self.configure_button)
+        if device.subscribes:
+            self.subscribe_button = _toolbutton('Subscribe', 'ph.arrows-left-right')
+            self.subscribe_button.clicked.connect(self.subscribe_clicked)
+            self.config_widgets.append(self.subscribe_button)
+            self.layout_buttons.addWidget(self.subscribe_button)
         self.filesub_button = None
-        if device and file_subscription_button:
-            self.filesub_button = QtWidgets.QPushButton("From file")
+        if file_subscription_button:
+            self.filesub_button = _toolbutton('From file', 'ph.file-arrow-up')
             self.filesub_button.clicked.connect(self.filesub_clicked)
             self.config_widgets.append(self.filesub_button)
-            self.layout_buttons.addWidget(self.filesub_button, 1, 0, 1, 4)
-        if (self.device.mp == 'multiprocess')  or (self.device.mp == 'qthread'):
-            self.layout_buttons.addWidget(self.startbutton, 3, 0, 1, 3)
-            self.layout_buttons.addWidget(self.killbutton, 3, 3)
-        else:
-            self.layout_buttons.addWidget(self.startbutton, 4, 0, 1, 4)
+            self.layout_buttons.addWidget(self.filesub_button)
 
-        # Add both widgets to splitter
-        #self.layout_base.addWidget(self.widget)
-        #self.layout_base.addWidget(self.buttons_widget)
-        self.splitter.addWidget(self.widget)
-        self.splitter.addWidget(self.buttons_widget)
-        self.splitter.setStretchFactor(0, 1)  # Stretch the upper one
-        self.splitter.setStretchFactor(1, 0)  # Make the lower one smaller
-        self.splitter.setHandleWidth(2)
+        self.layout_base.addWidget(self.bar)
+        self.layout_base.addWidget(self.widget, 1)
         # If the config is changed, update the device widget
         self.statustimer = QtCore.QTimer()
         self.statustimer.timeout.connect(self.update_buttons)
@@ -361,13 +384,13 @@ class RedvyprdevicewidgetSimple(QtWidgets.QWidget):
         thread_status = status['thread_running']
         # Running
         if (thread_status):
-            self.startbutton.setText('Stop')
+            self.bar.set_running(True)
             self.startbutton.setChecked(True)
             for w in self.config_widgets:
                 w.setEnabled(False)
         # Not running
         else:
-            self.startbutton.setText('Start')
+            self.bar.set_running(False)
             for w in self.config_widgets:
                 w.setEnabled(True)
 
@@ -419,33 +442,25 @@ class RedvyprdevicewidgetStartonly(QtWidgets.QWidget):
         funcname = __name__ + '.__init__():'
         logger.debug(funcname)
         super().__init__()
-        self.layout = QtWidgets.QGridLayout(self)
-        self.buttons_widget = QtWidgets.QWidget()
-        self.layout_buttons = QtWidgets.QGridLayout(self.buttons_widget)
+        self.layout_base = QtWidgets.QVBoxLayout(self)
+        self.widget = QtWidgets.QWidget()
+        self.layout = QtWidgets.QGridLayout(self.widget)
+        self.layout.setContentsMargins(0, 0, 0, 0)
         self.config_widgets = []
         self.device = device
         self.redvypr = redvypr
-        # Start-button
-        self.startbutton = QtWidgets.QPushButton('Start')
+        self.bar = DeviceControlBar(device)
+        self.buttons_widget = self.bar
+        self.layout_buttons = self.bar.layout_buttons
+        self.startbutton = self.bar.startbutton
         self.startbutton.clicked.connect(self.start_clicked)
-        self.startbutton.setCheckable(True)
         self.device.thread_started.connect(self.thread_status_changed)
         self.device.thread_stopped.connect(self.thread_status_changed)
-        #self.startbutton.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
-        # Process kill button (if thread)
-        if (self.device.mp == 'multiprocess') or (self.device.mp == 'qthread'):
-            # Killbutton
-            self.killbutton = QtWidgets.QPushButton('Kill process')
-            self.killbutton.clicked.connect(self.kill_clicked)
-            #self.killbutton.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
-
-        if (self.device.mp == 'multiprocess')  or (self.device.mp == 'qthread'):
-            self.layout_buttons.addWidget(self.startbutton, 0, 0, 1, 3)
-            self.layout_buttons.addWidget(self.killbutton, 0, 3)
-        else:
-            self.layout_buttons.addWidget(self.startbutton, 0, 0, 1, 4)
-
-        self.layout.addWidget(self.buttons_widget)
+        if self.bar.killbutton is not None:
+            self.killbutton = self.bar.killbutton
+            self.killbutton.triggered.connect(self.kill_clicked)
+        self.layout_base.addWidget(self.bar)
+        self.layout_base.addWidget(self.widget, 1)
         # If the config is changed, update the device widget
         self.statustimer = QtCore.QTimer()
         self.statustimer.timeout.connect(self.update_buttons)
@@ -485,13 +500,13 @@ class RedvyprdevicewidgetStartonly(QtWidgets.QWidget):
         thread_status = status['thread_running']
         # Running
         if (thread_status):
-            self.startbutton.setText('Stop')
+            self.bar.set_running(True)
             self.startbutton.setChecked(True)
             for w in self.config_widgets:
                 w.setEnabled(False)
         # Not running
         else:
-            self.startbutton.setText('Start')
+            self.bar.set_running(False)
             for w in self.config_widgets:
                 w.setEnabled(True)
 
@@ -519,45 +534,29 @@ class RedvyprDeviceStartStopKillConfigWidget(QtWidgets.QWidget):
         self.layout_buttons = QtWidgets.QGridLayout(self.buttons_widget)
         self.config_widgets = []
         self.device = device
-        # Start-button
-        self.startbutton = QtWidgets.QPushButton('Start')
+        self.bar = DeviceControlBar(device)
+        self.buttons_widget = self.bar
+        self.layout_buttons = self.bar.layout_buttons
+        self.startbutton = self.bar.startbutton
         self.startbutton.clicked.connect(self.start_clicked)
-        self.startbutton.setCheckable(True)
         self.device.thread_started.connect(self.thread_status_changed)
         self.device.thread_stopped.connect(self.thread_status_changed)
-        # Process kill button (if thread)
-        if (self.device.mp == 'multiprocess') or (self.device.mp == 'qthread'):
-            # Killbutton
-            self.killbutton = QtWidgets.QPushButton('Kill process')
-            self.killbutton.clicked.connect(self.kill_clicked)
-
-        # configure button
-        icon = qtawesome.icon(iconnames['settings'])
-        self.configure_button = QtWidgets.QPushButton("Configure")
-        self.configure_button.setIcon(icon)
+        if self.bar.killbutton is not None:
+            self.killbutton = self.bar.killbutton
+            self.killbutton.triggered.connect(self.kill_clicked)
+        self.configure_button = _toolbutton('Configure', iconnames['settings'])
         self.configure_button.clicked.connect(self.configure_clicked)
-        # self.conbutton.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
         self.config_widgets.append(self.configure_button)
         if device.subscribes:
-            # subscribe button
-
-            self.subscribe_button = QtWidgets.QPushButton("Subscribe")
+            self.subscribe_button = _toolbutton('Subscribe', 'ph.arrows-left-right')
             self.subscribe_button.clicked.connect(self.subscribe_clicked)
-            #self.conbutton.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
             self.config_widgets.append(self.subscribe_button)
             if show_subscribe:
-                self.layout_buttons.addWidget(self.subscribe_button, 2, 0, 1, 2)
-
+                self.layout_buttons.addWidget(self.subscribe_button)
         if show_configure:
-            self.layout_buttons.addWidget(self.configure_button, 2, 2, 1, 2)
-        if (self.device.mp == 'multiprocess')  or (self.device.mp == 'qthread'):
-            self.layout_buttons.addWidget(self.startbutton, 3, 0, 1, 3)
-            self.layout_buttons.addWidget(self.killbutton, 3, 3)
-        else:
-            self.layout_buttons.addWidget(self.startbutton, 4, 0, 1, 4)
-
-        # Add both widgets to splitter
-        self.layout.addWidget(self.buttons_widget)
+            self.layout_buttons.addWidget(self.configure_button)
+        self.layout.setContentsMargins(0, 0, 0, 0)
+        self.layout.addWidget(self.bar)
         # If the config is changed, update the device widget
         self.statustimer = QtCore.QTimer()
         self.statustimer.timeout.connect(self.update_buttons)
@@ -607,13 +606,13 @@ class RedvyprDeviceStartStopKillConfigWidget(QtWidgets.QWidget):
         thread_status = status['thread_running']
         # Running
         if (thread_status):
-            self.startbutton.setText('Stop')
+            self.bar.set_running(True)
             self.startbutton.setChecked(True)
             for w in self.config_widgets:
                 w.setEnabled(False)
         # Not running
         else:
-            self.startbutton.setText('Start')
+            self.bar.set_running(False)
             for w in self.config_widgets:
                 w.setEnabled(True)
 
@@ -625,7 +624,7 @@ class RedvyprDeviceStartStopKillConfigWidget(QtWidgets.QWidget):
     def subscribe_clicked(self):
         button = self.sender()
         # self.__con_widget = redvyprConnectWidget(devices=self.redvypr.devices, device=device)
-        self.__subscribeWidget = redvypr.widgets.redvyprSubscribeWidget.SubscribeWidget(redvypr=self.redvypr, device=self.device)
+        self.__subscribeWidget = redvypr.widgets.redvypr_subscribe_widget.SubscribeWidget(redvypr=self.device.redvypr, device=self.device)
         self.__subscribeWidget.show()
         self.subscribed.emit(self.device)
 

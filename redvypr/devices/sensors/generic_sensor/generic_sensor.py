@@ -324,13 +324,10 @@ class RedvyprDeviceWidget(redvypr.widgets.standard_device_widgets.Redvyprdevicew
         self.settings_button = QtWidgets.QPushButton('Settings')
         self.settings_button.setIcon(icon)
         self.settings_button.clicked.connect(self.settings_clicked)
-        self.layout.removeWidget(self.buttons_widget)
-        self.layout.removeWidget(self.killbutton)
-        self.killbutton.hide()
-        self.layout.addWidget(self.devicedisplaywidget,0,0)
-        self.layout.addWidget(self.buttons_widget,1,0)
-        self.layout_buttons.addWidget(self.sensorshow_combo, 0, 4)
-        self.layout_buttons.addWidget(self.settings_button,0,5)
+        self.startbutton.setMenu(None)      # no "Kill process" for this device
+        self.layout.addWidget(self.devicedisplaywidget, 0, 0)
+        self.layout_buttons.addWidget(self.sensorshow_combo)
+        self.layout_buttons.addWidget(self.settings_button)
 
         self.device.config_changed_signal.connect(self.update_sensorcombo)
         self.update_sensorcombo()

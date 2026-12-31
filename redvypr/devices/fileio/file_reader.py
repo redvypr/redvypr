@@ -256,11 +256,6 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
         layout.addWidget(self.packets_per_second_label, 6, 5, 1, 1, QtCore.Qt.AlignRight)
         layout.addWidget(self.packets_per_second_edit, 6, 6, 1, 1, QtCore.Qt.AlignRight)
 
-        self.layout_buttons.removeWidget(self.subscribe_button)
-        self.layout_buttons.removeWidget(self.configure_button)
-        self.layout_buttons.addWidget(self.configure_button,3,5,1,1)
-        #self.layout_buttons.addWidget(self.configure_button, 2, 2, 1, 2)
-        self.subscribe_button.close()
         self.startbutton.disconnect()
         self.startbutton.clicked.connect(self.start_clicked)
         self.layout.addLayout(layout)

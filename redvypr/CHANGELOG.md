@@ -54,6 +54,8 @@ redvypr changelog
 - Color plot (pcolor) rebuilt: channels over time, colormap and levels in the menu, NaN as gaps;
   scalars and a changing number of channels do not stop the plot any more; works in the dashboard.
 - Demo configuration `test/demo_dashboard.yaml` with two test devices and a dashboard.
+- Devices: compact bar at the top with start/stop, state, configure, subscribe and "From file"
+  instead of rows of large buttons below; "Kill process" is in the menu of the start button.
 - Items can be copied into a library that is not loaded (folder, SQLite or YAML) or moved into
   another loaded one: context menu of the selected items; "Copy library to" in the Libraries menu.
 - Entries in several loaded libraries (e.g. a library and a copy of it): "Save libraries" could
