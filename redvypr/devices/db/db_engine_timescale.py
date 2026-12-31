@@ -41,6 +41,9 @@ class TimescaleConfig(pydantic.BaseModel):
                                      description='Packets written in one transaction at most')
     dt_commit: float = pydantic.Field(default=1.0, ge=0,
                                       description='Time after which queued packets are written at the latest [s]')
+    max_pending: int = pydantic.Field(default=100000, ge=1,
+                                      description='Rows kept in memory while the server is not reachable, '
+                                                  'the oldest ones are dropped beyond that')
     write_config: DbWriteConfig = pydantic.Field(default_factory=DbWriteConfig)
 
 
@@ -59,6 +62,10 @@ class DbTimescaleWriter():
         self.write_config_raddr = self.convert_write_config_raddr(self.config)
         self._pending = []          # queued inserts: (sql, params, kind, table_name)
         self._t_flush = time.time()
+        self._t_retry = 0.0         # no new attempt to reach the server before this time
+        self._missing_columns = {}  # (address, table) -> value, columns still to be created
+        self.connection_state = 'connected'
+        self.rows_dropped = 0
         if mode == "write":
             self.file_statistics_total = {'packets_raw_written': 0,
                                           'packets_flat_written': 0,
@@ -74,9 +81,10 @@ class DbTimescaleWriter():
     def connect(self):
         """Implementation of the abstract connect method."""
         #print("Connecting")
-        if not self.conn:
+        if not self._connection_usable():
             try:
-                self.conn = psycopg.connect(dbname = self.config.dbname,
+                self.conn = psycopg.connect(connect_timeout=self.CONNECT_TIMEOUT,
+                                            dbname = self.config.dbname,
                                             user=self.config.user,
                                             password=self.config.password,
                                             host=self.config.host,
@@ -87,6 +95,19 @@ class DbTimescaleWriter():
                 logger.error(f"❌ Connection failed: {e}",exc_info=True)
                 raise
         return self.conn
+
+    CONNECT_TIMEOUT = 5     # s
+    RETRY_INTERVAL = 2.0    # s between two attempts to reach a lost server
+
+    def _connection_usable(self) -> bool:
+        return (self.conn is not None and not self.conn.closed
+                and not getattr(self.conn, 'broken', False))
+
+    def _rollback(self):
+        try:
+            self.conn.rollback()
+        except Exception:       # the connection is gone, there is nothing to roll back
+            logger.debug('rollback failed', exc_info=True)
 
     def init_db_write(self):
         self.connect()
@@ -100,7 +121,7 @@ class DbTimescaleWriter():
 
 
     def _execute(self, query: str, params: tuple = ()):
-        if self.conn.closed:
+        if not self._connection_usable():
             logger.warning("🔄 Connection was closed. Reconnecting...")
             self.connect()
 
@@ -122,7 +143,7 @@ class DbTimescaleWriter():
             return cur
 
         except psycopg.Error as e:
-            self.conn.rollback()  # Wichtig bei Postgres: Fehlerzustand bereinigen
+            self._rollback()  # Wichtig bei Postgres: Fehlerzustand bereinigen
             cur.close()
             logger.error(f"❌ SQL Error for query: {query.strip()[:100]}... Error: {e}")
             raise e
@@ -297,46 +318,120 @@ class DbTimescaleWriter():
                               or time.time() - self._t_flush >= self.config.dt_commit):
             self.flush()
 
-    def flush(self):
-        """Write all queued inserts in one transaction and count the skipped duplicates."""
-        self._t_flush = time.time()
-        if not self._pending:
-            return
-        pending, self._pending = self._pending, []
-        if self.conn is None or self.conn.closed:
-            logger.warning("🔄 Connection was closed. Reconnecting...")
-            self.conn = None
-            self.connect()
-        results = []
+    def _is_connection_error(self, error) -> bool:
+        """True if the statements failed because the server cannot be reached."""
+        if isinstance(error, (psycopg.InterfaceError, ConnectionError)):
+            return True
+        return isinstance(error, psycopg.OperationalError) and not self._ping()
+
+    def _ping(self) -> bool:
+        if not self._connection_usable():
+            return False
         try:
             with self.conn.cursor() as cur:
-                for sql, params, kind, table_name in pending:
-                    cur.execute(sql, params)
-                    results.append((cur.rowcount, kind, table_name))
+                cur.execute("SELECT 1")
             self.conn.commit()
-        except psycopg.Error:
-            # One bad statement: write the others one by one
-            self.conn.rollback()
-            logger.warning("Batch insert failed, inserting one by one", exc_info=True)
-            results = []
-            for sql, params, kind, table_name in pending:
+            return True
+        except Exception:
+            return False
+
+    def _connection_lost(self, error):
+        if self.connection_state != 'lost':
+            logger.warning(f"Lost the connection to the database, keeping the data in memory: {error}")
+        self.connection_state = 'lost'
+        self._t_retry = time.time() + self.RETRY_INTERVAL
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except Exception:
+                pass
+            self.conn = None
+
+    def _limit_pending(self):
+        excess = len(self._pending) - self.config.max_pending
+        if excess > 0:
+            del self._pending[:excess]
+            if not self.rows_dropped:
+                logger.warning(f"More than {self.config.max_pending} rows waiting, dropping the oldest ones")
+            self.rows_dropped += excess
+
+    def flush(self):
+        """
+        Write all queued inserts in one transaction and count the skipped duplicates.
+
+        Does not raise if the server is not reachable: the rows stay queued (at most
+        ``max_pending``) and are written after the connection is back.
+        """
+        self._t_flush = time.time()
+        if not self._pending or time.time() < self._t_retry:
+            self._limit_pending()
+            return
+        results = []
+        done = 0                # rows of _pending that are written or cannot be written
+        try:
+            if not self._connection_usable():
+                self.conn = None
+                self.connect()
+            # Columns that could not be created when their first value arrived
+            for (address, table_name), value in list(self._missing_columns.items()):
                 try:
-                    with self.conn.cursor() as cur:
+                    self.check_addr_in_table(address=address, table_name=table_name, value=value)
+                except psycopg.Error as error:
+                    if self._is_connection_error(error):
+                        raise
+                    logger.warning(f"Could not create the column of {address}", exc_info=True)
+                del self._missing_columns[(address, table_name)]
+            try:
+                with self.conn.cursor() as cur:
+                    for sql, params, kind, table_name in self._pending:
                         cur.execute(sql, params)
                         results.append((cur.rowcount, kind, table_name))
-                    self.conn.commit()
-                except psycopg.Error:
-                    self.conn.rollback()
-                    logger.warning(f"Could not insert into {table_name}: {sql}", exc_info=True)
+                self.conn.commit()
+                done = len(self._pending)
+            except psycopg.Error as error:
+                if self._is_connection_error(error):
+                    raise
+                # One bad statement: write the others one by one
+                self._rollback()
+                logger.warning("Batch insert failed, inserting one by one", exc_info=True)
+                results = []
+                for sql, params, kind, table_name in self._pending:
+                    try:
+                        with self.conn.cursor() as cur:
+                            cur.execute(sql, params)
+                            rowcount = cur.rowcount
+                        self.conn.commit()
+                        results.append((rowcount, kind, table_name))
+                    except psycopg.Error as error_single:
+                        if self._is_connection_error(error_single):
+                            raise
+                        self._rollback()
+                        logger.warning(f"Could not insert into {table_name}: {sql}", exc_info=True)
+                    done += 1
+            if self.connection_state != 'connected':
+                logger.info("Connection to the database is back")
+            self.connection_state = 'connected'
+        except (psycopg.OperationalError, psycopg.InterfaceError, ConnectionError, OSError) as error:
+            # A commit that did not return may be written already: then the rows are written twice
+            results = results[:done]
+            self._connection_lost(error)
+        del self._pending[:done]
+        self._limit_pending()
         for rowcount, kind, _table_name in results:
-            if rowcount == 0:       # ON CONFLICT DO NOTHING: duplicate
-                st = self.file_statistics_total
+            st = self.file_statistics_total
+            if kind == 'metadata':
+                st['metadata_written'] += 1
+            elif rowcount == 0:       # ON CONFLICT DO NOTHING: duplicate
                 if kind == 'packet':
                     st['packets_duplicate_skipped'] = st.get('packets_duplicate_skipped', 0) + 1
                     st['packets_raw_written'] -= 1
                 else:
                     st['entries_duplicate_skipped'] = st.get('entries_duplicate_skipped', 0) + 1
                     st['entries_flat_written'] -= 1
+
+    @property
+    def rows_pending(self) -> int:
+        return len(self._pending)
 
     def _skip_duplicates(self, table_name) -> bool:
         return bool(self.write_config_raddr["tables"].get(table_name, {}).get("skip_duplicates"))
@@ -347,9 +442,12 @@ class DbTimescaleWriter():
     def disconnect(self):
         """Writes the queued packets and closes the connection safely."""
         try:
+            self._t_retry = 0.0     # a last attempt, also shortly after a failed one
             self.flush()
         except Exception:
             logger.warning("Could not write the queued packets", exc_info=True)
+        if self._pending:
+            logger.error(f"{len(self._pending)} rows could not be written to the database")
         if self.conn:
             try:
                 self.conn.close()
@@ -545,14 +643,9 @@ class DbTimescaleWriter():
 
         # Psycopg natively serializes Python dicts if the column type is JSONB
         sql_data = (address, uuid, serialize_json(metadata_dict), packetid, device, host)
-
-        try:
-            self._execute(sql, sql_data)
-        except Exception as e:
-            raise RuntimeError(
-                f"Error writing metadata with commands:{sql=} and data:{sql_data=}") from e
-
-        self.file_statistics_total['metadata_written'] += 1
+        # Queued like the data, so it is kept while the server is not reachable
+        self._pending.append((sql, sql_data, 'metadata', 'redvypr_metadata'))
+        self.flush()
 
     def insert_packet(self, data):
         """
@@ -655,8 +748,11 @@ class DbTimescaleWriter():
                                                          table_name=table_name,
                                                          value=self.serialize_value(data_addr_write_final[0]))
 
-                            except:
-                                logger.warning(f"Error checking table with data: {self.serialize_value(data_addr_write_final[0])}", exc_info=True)
+                            except Exception:
+                                # Tried again before the rows are written
+                                self._missing_columns[(addr_write, table_name)] = \
+                                    self.serialize_value(data_addr_write_final[0])
+                                logger.warning(f"Could not check the column of {addr_write}", exc_info=True)
 
                             #print(f"Write data to db table:{table_name}")
                             sql_commands = []

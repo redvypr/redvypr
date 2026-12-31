@@ -78,15 +78,15 @@ def start(device_info, config={}, dataqueue=None, datainqueue=None, statusqueue=
             try:
                 datapacket = datainqueue.get(timeout=0.5)
             except queue.Empty:
+                datapacket = None
                 db.flush_if_due()   # queued packets are written after dt_commit also without new data
-                continue
-            #print("Got data",datapacket)
-            addrstr = RedvyprAddress(datapacket).to_address_string()
-            #print("Addstr",addrstr)
-            [command, comdata] = check_for_command(datapacket,
-                                                   thread_uuid=device_info[
-                                                       'thread_uuid'],
-                                                   add_data=True)
+            command = None
+            if datapacket is not None:
+                addrstr = RedvyprAddress(datapacket).to_address_string()
+                [command, comdata] = check_for_command(datapacket,
+                                                       thread_uuid=device_info[
+                                                           'thread_uuid'],
+                                                       add_data=True)
             if command is not None:
                 paddr = RedvyprAddress(datapacket)
                 packetid = paddr.packetid
@@ -100,6 +100,8 @@ def start(device_info, config={}, dataqueue=None, datainqueue=None, statusqueue=
                         datapacket) + ' stopping now')
                     logger.debug('Stop command')
                     db.disconnect()
+                    statusqueue.put(_status(db, packet_inserted, packet_inserted_failure,
+                                            metadata_address_inserted, statistics))
                     return
                 # Check if there is metadata to save
                 elif command == 'info' and packetid == 'metadata':
@@ -126,7 +128,7 @@ def start(device_info, config={}, dataqueue=None, datainqueue=None, statusqueue=
                         except:
                             logger_thread.info("Could not add metadata",exc_info=True)
 
-            else:  # Only save real data
+            elif datapacket is not None:  # Only save real data
                 #print('Inserting datapacket',datapacket)
                 try:
                     statistics[addrstr]
@@ -146,17 +148,8 @@ def start(device_info, config={}, dataqueue=None, datainqueue=None, statusqueue=
             if ((time.time() - t_update) > dt_update):
                 t_update = time.time()
                 # print("Updating")
-                data = {}
-                data['t'] = time.time()
-                #data['filename'] = db.filepath
-                #data['filesize'] = db.get_memory_usage()
-                data['packet_inserted'] = packet_inserted
-                data['packet_inserted_failure'] = packet_inserted_failure
-                data['metadata_address_inserted'] = metadata_address_inserted
-                data['statistics'] = statistics
-                data['status_db'] = db.get_status()
-                #print("Status data",data)
-                statusqueue.put(data)
+                statusqueue.put(_status(db, packet_inserted, packet_inserted_failure,
+                                        metadata_address_inserted, statistics))
             if ((time.time() - t_update_db) > dt_update_db):
                 t_update_db = time.time()
                 #print("Status")
@@ -164,9 +157,19 @@ def start(device_info, config={}, dataqueue=None, datainqueue=None, statusqueue=
                 #statusqueue.put(db_status)
                 #print("Db Status",db_status)
 
-    except:
-        logger_thread.exception("Could not connect to database")
+    except Exception as e:
+        logger_thread.exception("Timescale writer stopped with an error")
+        if statusqueue is not None:
+            statusqueue.put({'t': time.time(), 'error': f'The writer stopped: {e}'})
         return
+
+
+def _status(db, packet_inserted, packet_inserted_failure, metadata_address_inserted, statistics) -> dict:
+    return {'t': time.time(), 'packet_inserted': packet_inserted,
+            'packet_inserted_failure': packet_inserted_failure,
+            'metadata_address_inserted': metadata_address_inserted, 'statistics': statistics,
+            'status_db': db.get_status(), 'connection': db.connection_state,
+            'rows_pending': db.rows_pending, 'rows_dropped': db.rows_dropped}
 
 
 
@@ -290,6 +293,11 @@ class RedvyprDeviceWidget(QtWidgets.QWidget):
 
         self.status_widget = QtWidgets.QWidget()
         self.status_widget_layout = QtWidgets.QVBoxLayout(self.status_widget)
+        self.connection_label = QtWidgets.QLabel()
+        self.connection_label.setWordWrap(True)
+        self.connection_label.setStyleSheet('color: #d04437; font-weight: bold')
+        self.connection_label.setVisible(False)
+        self.status_widget_layout.addWidget(self.connection_label)
         self.status_table = TimescaleStatusTableWidget()
         self.status_widget_layout.addWidget(self.status_table)
         self.tabwidget.addTab(self.status_widget, 'Status')
@@ -317,11 +325,24 @@ class RedvyprDeviceWidget(QtWidgets.QWidget):
         """Clears and redraws the status rows."""
         # Clear rows
         #print("Update")
-        try:
-            status = self.device.statusqueue.get_nowait()
-        except:
-            status = None
-        if status:
+        while True:
+            try:
+                status = self.device.statusqueue.get_nowait()
+            except queue.Empty:
+                return
+            self.show_status(status)
+
+    def show_status(self, status: dict):
+        messages = []
+        if 'error' in status:
+            messages.append(status['error'])
+        if status.get('connection') == 'lost':
+            messages.append(f"No connection to the database, {status['rows_pending']} rows waiting in memory")
+        if status.get('rows_dropped'):
+            messages.append(f"{status['rows_dropped']} rows dropped (more than max_pending were waiting)")
+        self.connection_label.setText('\n'.join(messages))
+        self.connection_label.setVisible(bool(messages))
+        if 'status_db' in status:
             self.status_table.update_table(status)
 
     def thread_start_signal(self):

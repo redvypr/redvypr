@@ -512,6 +512,12 @@ class Device(RedvyprDevice):
 
 
 class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
+    """Settings and written files of a file writer; also used by the XLSX writer."""
+    CONFIG = DeviceCustomConfig
+    #: (field of the configuration, label) after which a new file is created
+    NEWFILE = (('dt_newfile', 'New file after time'), ('size_newfile', 'New file after size'))
+    #: entry of the status with the content of the file
+    STRUCTURE = 'nc_structure'
     #: (field of the configuration, label)
     NAME_PARTS = (('fileprefix', 'Prefix'), ('filedateformat', 'Date/time'), ('filecountformat', 'Counter'),
                   ('filepostfix', 'Postfix'), ('fileextension', 'Extension'))
@@ -554,23 +560,35 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
         self.preview = QtWidgets.QLabel()
         form.addRow('File name', self.preview)
         self.newfile_spins = {}
-        for field, label in (('dt_newfile', 'New file after time'), ('size_newfile', 'New file after size')):
+        for field, label in self.NEWFILE:
             row = QtWidgets.QHBoxLayout()
             spin = QtWidgets.QSpinBox()
             spin.setRange(0, 10 ** 9)
-            combo = QtWidgets.QComboBox()
-            combo.addItems(typing.get_args(DeviceCustomConfig.model_fields[field + '_unit'].annotation))
             spin.valueChanged.connect(self.widgets_to_config)
-            combo.currentTextChanged.connect(self.widgets_to_config)
             row.addWidget(spin, 1)
-            row.addWidget(combo)
+            combo = None
+            if field + '_unit' in self.CONFIG.model_fields:
+                combo = QtWidgets.QComboBox()
+                combo.addItems(typing.get_args(self.CONFIG.model_fields[field + '_unit'].annotation))
+                combo.currentTextChanged.connect(self.widgets_to_config)
+                row.addWidget(combo)
             form.addRow(label, row)
             self.newfile_spins[field] = (spin, combo)
+        self._add_settings(form)
+        self.config_widgets.append(self.settings)
+        self.tabs.addTab(self.settings, 'Settings')
+
+    def _add_settings(self, form):
+        """Further settings of this writer."""
         self.zlib_check = QtWidgets.QCheckBox('Compress the data (zlib)')
         self.zlib_check.toggled.connect(self.widgets_to_config)
         form.addRow('', self.zlib_check)
-        self.config_widgets.append(self.settings)
-        self.tabs.addTab(self.settings, 'Settings')
+
+    def _settings_to_widgets(self, config):
+        self.zlib_check.setChecked(config.zlib)
+
+    def _widgets_to_settings(self, config):
+        config.zlib = self.zlib_check.isChecked()
 
     def _create_status(self):
         status = QtWidgets.QWidget()
@@ -602,11 +620,12 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
             value = getattr(config, field)
             check.setChecked(bool(value))
             edit.setEnabled(bool(value))
-            edit.setText(value or DeviceCustomConfig.model_fields[field].default)
+            edit.setText(value or self.CONFIG.model_fields[field].default)
         for field, (spin, combo) in self.newfile_spins.items():
             spin.setValue(getattr(config, field))
-            combo.setCurrentText(getattr(config, field + '_unit'))
-        self.zlib_check.setChecked(config.zlib)
+            if combo is not None:
+                combo.setCurrentText(getattr(config, field + '_unit'))
+        self._settings_to_widgets(config)
         self._filling = False
         self._update_preview()
 
@@ -619,8 +638,9 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
             setattr(config, field, edit.text() if check.isChecked() else '')
         for field, (spin, combo) in self.newfile_spins.items():
             setattr(config, field, spin.value())
-            setattr(config, field + '_unit', combo.currentText())
-        config.zlib = self.zlib_check.isChecked()
+            if combo is not None:
+                setattr(config, field + '_unit', combo.currentText())
+        self._widgets_to_settings(config)
         self._update_preview()
 
     def _update_preview(self):
@@ -673,8 +693,8 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
         if info['errors']:
             self.error_label.setText('\n'.join(f'{n}x {m}' for m, n in list(info['errors'].items())[-5:]))
             self.error_label.setVisible(True)
-        if info['nc_structure']:
+        if info[self.STRUCTURE]:
             bar = self.tree.verticalScrollBar()
             position = bar.value()
-            self.tree.reload_data(info['nc_structure'])
+            self.tree.reload_data(info[self.STRUCTURE])
             bar.setSliderPosition(position)

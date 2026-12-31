@@ -1,31 +1,44 @@
+"""
+Publishes the packets saved by the database writers (SQLite, TimescaleDB) again.
+
+The tables with whole packets (tabletype ``redvypr_datapacket``) of all chosen databases are
+merged in the order in which the packets were received. A published packet keeps its device,
+host and packet id, so subscriptions work as for the original data.
+"""
 import datetime
-from qtpy import QtWidgets, QtCore, QtGui
+import heapq
 import logging
-from PyQt6 import QtWidgets, QtCore, QtGui
-import qtawesome
-import time
-import logging
+import os
+import queue
 import sys
-import pydantic
-import redvypr
+import time
 import typing
 from collections import defaultdict
 
-import redvypr.metadata
+import pydantic
+import qtawesome
+from PyQt6 import QtCore, QtGui, QtWidgets
 
-logger = logging.getLogger(__name__)
-from redvypr.redvypr_datadict import check_for_command
-from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetSimple
-from redvypr.device import RedvyprDevice, RedvyprDeviceParameter
+import redvypr
+import redvypr.metadata
+import redvypr.redvypr_datadict as data_packets
+from redvypr.datasource import DataSourceConfig, open_datasource
+from redvypr.device import RedvyprDevice
 from redvypr.redvypr_address import RedvyprAddress
-from redvypr.redvypr_datadict import RedvyprDatadict
+from redvypr.serialize import deserialize_json
+from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetSimple
 from .db_engine_sqlite import SqliteConfig, DbSqlite
 
 logging.basicConfig(stream=sys.stderr)
 logger = logging.getLogger('redvypr.device.db.db_replay')
-logger.setLevel(logging.DEBUG)
+logger.setLevel(logging.INFO)
 
 redvypr_devicemodule = True
+display_name = 'Database replay'  # shown in "Add Device"
+
+#: packets read from a table at once
+CHUNK = 500
+
 
 class DeviceBaseConfig(pydantic.BaseModel):
     publishes: bool = True
@@ -33,21 +46,19 @@ class DeviceBaseConfig(pydantic.BaseModel):
     description: str = 'Replays data from redvypr style database(s)'
     gui_tablabel_display: str = 'DB Replay'
 
+
 class DeviceCustomConfig(pydantic.BaseModel):
-    size_packetbuffer: int = 100
+    databases: typing.List[DataSourceConfig] = pydantic.Field(default=[], description='Databases to replay')
     read_metadata: bool = pydantic.Field(default=True, description="Read metadata from the database and publish it")
-    packet_filter: typing.List[RedvyprAddress] = pydantic.Field(default=[])
-    tstart: typing.Optional[datetime.datetime] = pydantic.Field(default=None)
-    tend: typing.Optional[datetime.datetime] = pydantic.Field(default=None)
-    speedup: float = pydantic.Field(default=1.0,
-                                    description='Speedup factor of the data in realtime mode')
-    constant_dt: float = pydantic.Field(default=.1,
-                                    description='Constant time between to packets in constant mode')
-    replay_mode: typing.Literal["realtime","constant"] = pydantic.Field(default="realtime")
-
-
-
-
+    packet_filter: typing.List[RedvyprAddress] = pydantic.Field(
+        default=[], description='Only packets matching one of these addresses (empty: all)')
+    tstart: typing.Optional[datetime.datetime] = pydantic.Field(default=None, description='Packets received from')
+    tend: typing.Optional[datetime.datetime] = pydantic.Field(default=None, description='Packets received until')
+    speedup: float = pydantic.Field(default=1.0, gt=0, description='Speedup factor of the data in realtime mode')
+    constant_dt: float = pydantic.Field(default=.1, ge=0,
+                                        description='Constant time between to packets in constant mode')
+    replay_mode: typing.Literal["realtime", "constant"] = pydantic.Field(default="realtime")
+    dt_update: float = pydantic.Field(default=1.0, description='Time between two updates of the status')
 
 
 class DbReader:
@@ -255,6 +266,9 @@ class DbReader:
 
 
 class DbReaderWidget(QtWidgets.QWidget):
+    #: a database file was added (True) or removed (False), with its path
+    backend_changed = QtCore.pyqtSignal(bool, str)
+
     def __init__(self, db_reader: 'DbReader', parent: QtWidgets.QWidget = None):
         super().__init__(parent)
         self.db_reader = db_reader
@@ -431,6 +445,7 @@ class DbReaderWidget(QtWidgets.QWidget):
 
                 # GUI aktualisieren
                 self.load_initial_data()
+                self.backend_changed.emit(True, file_path)
 
             except Exception as e:
                 QtWidgets.QMessageBox.critical(self, "Error",
@@ -456,7 +471,8 @@ class DbReaderWidget(QtWidgets.QWidget):
         if reply == QtWidgets.QMessageBox.StandardButton.Yes:
             # Aus der Liste im DbReader löschen
             if 0 <= row < len(self.db_reader.backends):
-                self.db_reader.backends.pop(row)
+                removed = self.db_reader.backends.pop(row)
+                self.backend_changed.emit(False, removed.filepath)
 
                 # GUI komplett neu laden (Backends und gemergte Tabellen-Stats)
                 self.load_initial_data()
@@ -523,478 +539,293 @@ class DbReaderWidget(QtWidgets.QWidget):
 
 
 
-def start(device_info, config={}, dataqueue=None, datainqueue=None, statusqueue=None):
-    """
-
-    """
-    funcname = __name__ + '.start()'
-    logger_thread = logging.getLogger('redvypr.device.db_reader.start')
-    logger_thread.setLevel(logging.DEBUG)
-    logger_thread.debug(funcname)
-    dt_update = 1  # Update interval in seconds
-    packets_read = 0
-    packets_published = 0
-    t_update = time.time() - dt_update
-    print("Config",config)
-    print("device_info", device_info)
-
-    device_config = DeviceCustomConfig(**config)
-    dbconfig = device_config.database
-    logger_thread.info("Opening database")
-    # Get the filters from the redvypr addresses
-    packet_filters = None
-    packet_time_range = None
-    if len(device_config.packet_filter):
-        packet_filters = []
-        filter_keys = ["host","device","packetid","uuid"]
-        for addr in device_config.packet_filter:
-            filter_dict = {}
-            for filter_key in filter_keys:
-                if getattr(addr,filter_key):
-                    print("Setting filter")
-                    filter_dict[filter_key] = getattr(addr,filter_key)
-
-            if len(filter_dict.keys()):
-                packet_filters.append(filter_dict)
-
-        packet_time_range = {
-            "tstart": device_config.tstart,
-            "tend": device_config.tend
-        }
-
-    print(f"Packet filters:{packet_filters}")
-    print(f"Packet time range:{packet_time_range}")
-    try:
-        db = RedvyprDBFactory.create(dbconfig)
-        #db = RedvyprTimescaleDb(dbname = dbconfig.dbname,
-        #                        user= dbconfig.user,
-        #                        password=dbconfig.password,
-        #                        host=dbconfig.host,
-        #                        port=dbconfig.port)
-
-        with db:
-            # 1. Setup (gentle approach)
-            db.identify_and_setup()
-            status = db.check_health()
-
-            print(f"--- Database Health Check ---")
-            print(f"Engine:  {status['engine']} (Timescale: {status['is_timescale']})")
-            print(f"Tables:  {'✅ Found' if status['tables_exist'] else '❌ Missing'}")
-            print(f"Write:   {'✅ Permitted' if status['can_write'] else '❌ Denied'}")
-            print(f"-----------------------------")
+def packet_tables(reader) -> list:
+    """Names of the tables with whole packets."""
+    rows = reader._query("SELECT DISTINCT tablename_db FROM _redvypr_tables_ "
+                         "WHERE tabletype = 'redvypr_datapacket'")
+    return [r[0] for r in rows]
 
 
+def _time_conditions(reader, t_start, t_end) -> tuple:
+    ph = 'to_timestamp(%s)' if reader.config.dbtype == 'timescaledb' else reader.PH
+    where, params = [], []
+    if t_start is not None:
+        where.append(f't_packet >= {ph}')
+        params.append(t_start)
+    if t_end is not None:
+        where.append(f't_packet <= {ph}')
+        params.append(t_end)
+    return where, params
 
-            if device_config.read_metadata:
-                logger_thread.info("Reading db-metadata")
-                # Read metadata first
-                metainfo = db.get_metadata_info()
-                count_all = 0
-                for m in metainfo:
-                    count_all += m['count']
 
-                print("Metadata stat",metainfo)
-                print("Count all", count_all)
-                metadata = redvypr.get_metadata(0, count_all)
-                print("Metadata",metadata)
-                metadata_packet = redvypr.data_packets.create_redvypr_dict(device='db_reader',
-                                                                           packetid='metadata')
-                if len(metadata) > 0:
-                    for m in metadata:
-                        print("2", m['metadata'])
-                        print("1",m['address'])
-                        redvypr.metadata.add_metadata2datapacket(metadata_packet,
-                                                                 address=m['address'],
-                                                                 metadict=m['metadata'])
-                    dataqueue.put(metadata_packet)
-                else:
-                    logger_thread.info("No metadata found")
+def count_packets(reader, table: str, t_start=None, t_end=None) -> int:
+    where, params = _time_conditions(reader, t_start, t_end)
+    where = f" WHERE {' AND '.join(where)}" if where else ''
+    return reader._query(f"SELECT COUNT(*) FROM {reader._qi(table)}{where}", params)[0][0]
 
-            db_info = db.get_database_info()
-            if db_info is None:
-                logger.info("No valid data information returned from database, exiting")
+
+def read_table(reader, table: str, t_start=None, t_end=None, chunk=CHUNK):
+    """(time received, data string) of the packets of a table, read in chunks."""
+    where, params = _time_conditions(reader, t_start, t_end)
+    name = reader._qi(table)
+    if reader.config.dbtype == 'sqlite':        # in the order of the insert
+        condition = ' AND '.join(['rowid > ?'] + where)
+        last = 0
+        while True:
+            rows = reader._query(f"SELECT rowid, t_packet, data FROM {name} WHERE {condition} "
+                                 f"ORDER BY rowid LIMIT {int(chunk)}", [last] + params)
+            for rowid, t_packet, data in rows:
+                yield float(t_packet), data
+            if len(rows) < chunk:
                 return
-            statistics = {}
-            packets_read_buffer = []
-            print(f"Number of total measurements in db:{db_info["measurement_count"]}")
-            if packet_filters is None:
-                ntotal = db_info["measurement_count"]
+            last = rows[-1][0]
+    else:                                       # by the time column of the hypertable
+        ph, last = reader.PH, None
+        while True:
+            conditions = where + ([f't_packet > {ph}'] if last is not None else [])
+            condition = f" WHERE {' AND '.join(conditions)}" if conditions else ''
+            rows = reader._query(f"SELECT t_packet, data FROM {name}{condition} "
+                                 f"ORDER BY t_packet LIMIT {int(chunk)}",
+                                 params + ([last] if last is not None else []))
+            full = len(rows) == chunk
+            if full:                            # all packets of the last time, also beyond the chunk
+                last = rows[-1][0]
+                rows = [r for r in rows if r[0] != last]
+                rows += reader._query(f"SELECT t_packet, data FROM {name} WHERE t_packet = {ph}", [last])
+            for t_packet, data in rows:
+                yield t_packet.timestamp(), data
+            if not full:
+                return
+
+
+def merged_packets(sources: list, t_start=None, t_end=None):
+    """(time received, data string) of all (reader, table) in the order of the time.
+    A packet saved in two tables is given once."""
+    def numbered(number, reader, table):
+        for t_packet, data in read_table(reader, table, t_start, t_end):
+            yield t_packet, number, data
+
+    streams = [numbered(i, reader, table) for i, (reader, table) in enumerate(sources)]
+    now, seen = None, {}
+    for t_packet, number, data in heapq.merge(*streams, key=lambda row: row[0]):
+        if t_packet != now:
+            now, seen = t_packet, {}
+        if seen.setdefault(data, number) != number:
+            continue
+        yield t_packet, data
+
+
+def _send(statusqueue, status):
+    if statusqueue is not None:
+        try:
+            statusqueue.put_nowait(status)
+        except queue.Full:
+            pass
+
+
+def _stop_requested(datainqueue, timeout: float) -> bool:
+    """Waits timeout seconds, True as soon as a stop command arrives."""
+    end = time.time() + timeout
+    while True:
+        remaining = end - time.time()
+        try:
+            data = datainqueue.get(timeout=min(remaining, 0.2)) if remaining > 0 else datainqueue.get(block=False)
+        except queue.Empty:
+            if remaining <= 0:
+                return False
+            continue
+        if data_packets.check_for_command(data) == 'stop':
+            return True
+
+
+def start(device_info, config={}, dataqueue=None, datainqueue=None, statusqueue=None):
+    device_config = DeviceCustomConfig(**config)
+    readers = []
+    status = {'packets_total': 0, 'packets_published': 0, 'finished': False, 'error': ''}
+    try:
+        if not device_config.databases:
+            raise ValueError('No database chosen')
+        t_start = device_config.tstart.timestamp() if device_config.tstart else None
+        t_end = device_config.tend.timestamp() if device_config.tend else None
+        sources = []
+        for database in device_config.databases:
+            reader = open_datasource(database)
+            readers.append(reader)
+            tables = packet_tables(reader)
+            if not tables:
+                raise ValueError(f'{database.summary()} has no table with whole packets '
+                                 '(tabletype redvypr_datapacket)')
+            sources += [(reader, table) for table in tables]
+        status['packets_total'] = sum(count_packets(r, table, t_start, t_end) for r, table in sources)
+        _send(statusqueue, dict(status))
+
+        if device_config.read_metadata:
+            storage = {}
+            for reader in readers:
+                for address, entries in reader.metadata_storage().items():
+                    storage.setdefault(address, []).extend(entries)
+            if storage:
+                packet = data_packets.create_redvypr_dict(device='db_replay', packetid='metadata')
+                packet['_metadata'] = storage
+                dataqueue.put(packet)
+
+        t_first = None
+        t_wall = t_update = time.time()
+        for t_packet, text in merged_packets(sources, t_start, t_end):
+            data = deserialize_json(text)
+            # commands of redvypr that were saved with the data are not sent again
+            if not data or '_redvypr' not in data or '_redvypr_command' in data:
+                continue
+            if device_config.packet_filter and not any(a.matches_packetfilter(data)
+                                                       for a in device_config.packet_filter):
+                continue
+            if device_config.replay_mode == 'realtime':
+                t_first = t_packet if t_first is None else t_first
+                delay = t_wall + (t_packet - t_first) / device_config.speedup - time.time()
             else:
-                ntotal = db.get_packet_count(filters=packet_filters,
-                                                     time_range=packet_time_range)
-
-            print(f"Number of measurements (with filter):{ntotal}")
-            nchunk = device_config.size_packetbuffer
-            ind_read = 0
-            t_packet_old = 0  # Time of the last sent packet
-            t_packet = 0  # Time of the last sent packet
-            t_thread_sent = 0  # Time of the last sent packet
-            t_thread_now = 0  # Time of the last sent packet
-            data_send = None
-
-            while True:
-                try:
-                    datapacket = datainqueue.get(block=False)
-                except:
-                    datapacket = None
-                    time.sleep(0.5)
-                # print("Got data",datapacket)
-                if datapacket is not None:
-                    [command, comdata] = check_for_command(datapacket,
-                                                           thread_uuid=device_info[
-                                                               'thread_uuid'],
-                                                           add_data=True)
-                    if command is not None:
-                        paddr = RedvyprAddress(datapacket)
-                        packetid = paddr.packetid
-                        publisher = paddr.publisher
-                        device = paddr.device
-                        logger.debug(
-                            'Command is for me: {:s}. Packetid: {}, device: {}, publisher: {}'.format(
-                                str(command), packetid, device, publisher))
-                        if command == 'stop':
-                            logger.info(funcname + 'received command:' + str(
-                                datapacket) + ' stopping now')
-                            logger.debug('Stop command')
-                            return
-                        elif command == 'info' and packetid == 'metadata':
-                            print("Info command", datapacket.keys())
-                else:
-                    # Check if we have to fill the packetbuffer again
-                    if len(packets_read_buffer) < int(nchunk / 10):
-                        print("Reading packets")
-                        if (ind_read + nchunk) < ntotal:
-                            nread = nchunk
-                        elif ind_read < (ntotal - 1):
-                            nread = ntotal - ind_read
-                        else:
-                            print("All read")
-                            return
-
-                        print("Reading #{} packets from {}".format(nread, ind_read))
-                        if packet_filters is None:
-                            data = db.get_packets_range(ind_read, nread)
-                        else:
-                            data = db.get_packets_range(
-                                start_index=ind_read,
-                                count=nread,
-                                filters=packet_filters,
-                                time_range=packet_time_range
-                            )
-                        packets_read += len(data)
-                        ind_read += nread
-                        packets_read_buffer.extend(data)
-
-                    if len(packets_read_buffer) > 1:
-                        # t_packet_old = 0  # Time of the last sent packet
-                        # t_packet = 0  # Time of the last sent packet
-                        # t_thread_sent = 0  # Time of the last sent packet
-                        # t_thread_now = 0  # Time of the last sent packet
-                        if data_send is None:
-                            data_send = packets_read_buffer.pop(0)
-                            # print("Data send",data_send)
-                            id_send = data_send["id"]
-                            t_packet = data_send["timestamp"]
-                            t_packet_unix = t_packet.timestamp()
-                            packet_send = data_send["data"]
-
-                        t_thread_now = time.time()
-                        dt_packet = t_packet_unix - t_packet_old
-                        dt_thread = t_thread_now - t_thread_sent
-                        # print("dt", dt_packet, dt_thread)
-                        if dt_thread >= dt_packet:
-                            #print("Sending", id_send, t_packet)
-                            packets_published += 1
-                            t_thread_sent = t_thread_now
-                            t_packet_old = t_packet_unix
-                            dataqueue.put(packet_send)
-                            data_send = None
-                            # Update statistics
-                            raddr_packet = RedvyprAddress(packet_send).to_address_string()
-                            try:
-                                statistics[raddr_packet]
-                            except:
-                                statistics[raddr_packet] = {'packets_read':0, 'packets_published':0}
-
-                            statistics[raddr_packet]['packets_read'] += 1
-                            statistics[raddr_packet]['packets_published'] += 1
-                            #print(f"statistics:{statistics}")
-
-                if ((time.time() - t_update) > dt_update):
-                    t_update = time.time()
-                    print("Updating", packets_read, packets_published)
-                    data = {}
-                    data['t'] = time.time()
-                    data['packets_read'] = packets_read
-                    data['packets_published'] = packets_published
-                    data['statistics'] = statistics
-                    statusqueue.put(data)
-    except:
-        logger_thread.exception("Could not connect to database")
-        return
+                delay = device_config.constant_dt if status['packets_published'] else 0
+            if _stop_requested(datainqueue, max(delay, 0)):
+                return
+            # redvypr drops a packet that passed this instance twice already
+            data['_redvypr']['tag'] = {}
+            dataqueue.put(data)
+            status['packets_published'] += 1
+            if time.time() - t_update > device_config.dt_update:
+                t_update = time.time()
+                _send(statusqueue, dict(status))
+        status['finished'] = True
+        logger.info(f"Replay finished, {status['packets_published']} packets")
+    except Exception as e:
+        logger.error(f'Replay failed: {e}', exc_info=True)
+        status['error'] = str(e)
     finally:
-        logger_thread.info("Thread shutting down, connection cleaned up.")
+        _send(statusqueue, dict(status))
+        for reader in readers:
+            reader.close()
+
 
 class Device(RedvyprDevice):
     """
     db_reader device
     """
 
-    def __init__(self, **kwargs):
-        """
-        """
-        funcname = __name__ + '__init__()'
-        super(Device, self).__init__(**kwargs)
-
-    def thread_start(self, config=None):
-        """
-        Starts export devices, to save the data
-        Parameters
-        ----------
-        config
-
-        Returns
-        -------
-
-        """
-        print("Starting thread now")
-        super().thread_start(config)
-
-
-class ReplaySettingsDialog(QtWidgets.QDialog):
-    def __init__(self, current_config, parent=None):
-        super().__init__(parent)
-        self.config = current_config
-        self.setWindowTitle("Replay/Export & Filter Settings")
-        self.setMinimumWidth(500)
-        self.setup_ui()
-
-    def setup_ui(self):
-        layout = QtWidgets.QVBoxLayout(self)
-
-        self.browse_db_btn = QtWidgets.QPushButton(" Choose Datastreams/Times from DB")
-        icon = qtawesome.icon('mdi6.database-search-outline')
-        self.browse_db_btn.setIcon(icon)
-        #self.browse_db_btn.setMinimumHeight(40)
-        #self.browse_db_btn.setStyleSheet("background-color: #ebf8ff; font-weight: bold; border: 1px solid #bee3f8;")
-        self.browse_db_btn.clicked.connect(self.on_browse_db)
-        layout.addWidget(self.browse_db_btn)
-        # --- 1. Address Filter List ---
-        self.filter_group = QtWidgets.QGroupBox("Packet Filter (Addresses)")
-        self.filter_group.setCheckable(True)  # Adds checkbox to title
-        self.filter_group.setChecked(len(self.config.packet_filter) > 0)
-        filter_layout = QtWidgets.QVBoxLayout(self.filter_group)
-
-        self.address_list = QtWidgets.QListWidget()
-        for addr in self.config.packet_filter:
-            self.address_list.addItem(addr.to_address_string())
-
-        btn_layout = QtWidgets.QHBoxLayout()
-        self.add_addr_btn = QtWidgets.QPushButton("Add Address")
-        self.remove_addr_btn = QtWidgets.QPushButton("Remove Selected")
-        btn_layout.addWidget(self.add_addr_btn)
-        btn_layout.addWidget(self.remove_addr_btn)
-
-        filter_layout.addWidget(self.address_list)
-        filter_layout.addLayout(btn_layout)
-        layout.addWidget(self.filter_group)
-
-        # --- 2. Time Range ---
-        self.time_group = QtWidgets.QGroupBox("Time Range (Optional)")
-        self.time_group.setCheckable(True)
-        self.time_group.setChecked(False)
-        time_layout = QtWidgets.QFormLayout(self.time_group)
-
-        datetime_format = "yyyy-MM-dd HH:mm:ss"
-        self.tstart_edit = QtWidgets.QDateTimeEdit(calendarPopup=True)
-        self.tstart_edit.setDisplayFormat(datetime_format)
-        self.tstart_edit.setDateTime(
-            self.config.tstart if self.config.tstart else QtCore.QDateTime.currentDateTime().addDays(
-                -1))
-
-        self.tend_edit = QtWidgets.QDateTimeEdit(calendarPopup=True)
-        self.tend_edit.setDisplayFormat(datetime_format)
-        self.tend_edit.setDateTime(
-            self.config.tend if self.config.tend else QtCore.QDateTime.currentDateTime())
-
-        time_layout.addRow("Start Time:", self.tstart_edit)
-        time_layout.addRow("End Time:", self.tend_edit)
-        layout.addWidget(self.time_group)
-
-        # --- 3. Mode & Speed ---
-        mode_group = QtWidgets.QGroupBox("Replay Mode")
-        mode_layout = QtWidgets.QFormLayout(mode_group)
-
-        self.mode_combo = QtWidgets.QComboBox()
-        self.mode_combo.addItems(["realtime", "constant"])
-        self.mode_combo.setCurrentText(self.config.replay_mode)
-
-        self.speedup_spin = QtWidgets.QDoubleSpinBox()
-        self.speedup_spin.setRange(0.1, 100.0)
-        self.speedup_spin.setValue(self.config.speedup)
-
-        self.dt_spin = QtWidgets.QDoubleSpinBox()
-        self.dt_spin.setRange(0.001, 10.0)
-        self.dt_spin.setSingleStep(0.1)
-        self.dt_spin.setValue(self.config.constant_dt)
-
-        mode_layout.addRow("Mode:", self.mode_combo)
-        mode_layout.addRow("Speedup (Realtime):", self.speedup_spin)
-        mode_layout.addRow("Constant Interval (s):", self.dt_spin)
-        layout.addWidget(mode_group)
-
-        # --- Buttons ---
-        self.add_addr_btn.clicked.connect(self.add_address)
-        self.remove_addr_btn.clicked.connect(self.remove_address)
-
-        btns = QtWidgets.QDialogButtonBox(
-            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        btns.accepted.connect(self.accept)
-        btns.rejected.connect(self.reject)
-        layout.addWidget(btns)
-
-    def on_browse_db(self):
-        """Opens the DB Inventory and imports selection."""
-        dbconfig = self.config.database
-        try:
-            self.db = RedvyprDBFactory.create(dbconfig)
-            #self.db = RedvyprTimescaleDb(dbname=dbconfig.dbname,
-            #                        user=dbconfig.user,
-            #                        password=dbconfig.password,
-            #                        host=dbconfig.host,
-            #                        port=dbconfig.port)
-
-            with self.db:
-                # 1. Setup (gentle approach)
-                self.db.identify_and_setup()
-                status = self.db.check_health()
-
-                self.browser = DBQueryDialog(self.db, parent=self, select_mode=True)
-                self.browser.items_chosen.connect(self.handle_incoming_items)
-                self.browser.show()
-
-        except Exception as e:
-            print(f"Could not open databse: {e}")
-
-    def handle_incoming_items(self, items_list: list):
-        """Slot für das Signal 'items_chosen(list)'."""
-        if not items_list:
-            return
-
-        all_starts = []
-        all_ends = []
-        fmt = "%Y-%m-%d %H:%M:%S"
-
-        for item in items_list:
-            #print("Processing item",item)
-            metadata = item["metadata"]
-            if metadata is None:
-                print("Got a standard address")
-                # 1. Adresse zur Liste hinzufügen (Duplikate vermeiden)
-                addr_str = item["address"]
-                existing = [self.address_list.item(i).text() for i in
-                            range(self.address_list.count())]
-                if addr_str not in existing:
-                    self.address_list.addItem(addr_str)
-
-                # 2. Collect time data
-                try:
-                    # fromisoformat handles strings of the format "2026-01-01T16:13:38.566638+00:00"
-                    t_start = datetime.datetime.fromisoformat(item["tstart"])
-                    t_end = datetime.datetime.fromisoformat(item["tend"])
-
-                    all_starts.append(t_start)
-                    all_ends.append(t_end)
-                except:
-                    continue
-            else:
-                print("Got a metadata entry")
-                for m in metadata:
-                    print(f"Metadata:{m}")
-                    m_work = m["metadata"]
-                    d_streams = m_work["datastreams"]
-                    # Adding datastreams
-                    for d_addr,d_meta in d_streams.items():
-                        addr_str = d_addr
-                        existing = [self.address_list.item(i).text() for i in
-                                    range(self.address_list.count())]
-                        if addr_str not in existing:
-                            self.address_list.addItem(addr_str)
-                    t_start = m_work["tstart"]
-                    t_end = m_work["tend"]
-                    if t_start:
-                        all_starts.append(t_start)
-                    if t_end:
-                        all_ends.append(t_end)
-                    meas_name = m_work["name"]
-                    print(f"datastreams:{d_streams.keys()}")
-                    print(f"t_start:{t_start}")
-                    print(f"t_end:{t_end}")
-                    print(f"name:{meas_name}")
-                    #for ds,ds_key in m["datastreams"].items:
-                    #    print("Datastream:{ds}")
-
-        # 3. Optional: Zeit-Editor auf das Gesamt-Intervall aller gewählten Items setzen
-        if all_starts and all_ends:
-            #print("All starts",all_starts)
-            #print("All ends", all_ends)
-            min_start = min(all_starts)
-            max_end = max(all_ends)
-
-            self.tstart_edit.setDateTime(QtCore.QDateTime(min_start))
-            self.tend_edit.setDateTime(QtCore.QDateTime(max_end))
-
-    def add_address(self):
-        text, ok = QtWidgets.QInputDialog.getText(self, "Add Address",
-                                                  "Redvypr Address:")
-        if ok and text:
-            self.address_list.addItem(text)
-
-    def remove_address(self):
-        for item in self.address_list.selectedItems():
-            self.address_list.takeItem(self.address_list.row(item))
-
-    def get_updated_config(self):
-        # Update the pydantic model with data from UI
-        # 1. Handle Addresses
-        if self.filter_group.isChecked():
-            self.config.packet_filter = [
-                RedvyprAddress(self.address_list.item(i).text())
-                for i in range(self.address_list.count())
-            ]
-        else:
-            # If disabled, maybe default to "all"
-            self.config.packet_filter = []
-
-        # 2. Handle Time Range
-        if self.time_group.isChecked():
-            self.config.tstart = self.tstart_edit.dateTime().toPyDateTime()
-            self.config.tend = self.tend_edit.dateTime().toPyDateTime()
-        else:
-            # If disabled, set to None so the DB query doesn't use a WHERE clause for time
-            self.config.tstart = None
-            self.config.tend = None
-
-        # 3. Handle Replay Params
-        self.config.replay_mode = self.mode_combo.currentText()
-        self.config.speedup = self.speedup_spin.value()
-        self.config.constant_dt = self.dt_spin.value()
-
-        return self.config
-
-
 
 class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
-    def __init__(self,*args,**kwargs):
-        super().__init__(*args,**kwargs)
-        self.statistics = {}
-        self._statistics_items = {}
-        initial_config = self.device.custom_config
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        settings = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(settings)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.mode_combo = QtWidgets.QComboBox()
+        self.mode_combo.addItems(['realtime', 'constant'])
+        self.speedup_spin = QtWidgets.QDoubleSpinBox()
+        self.speedup_spin.setRange(0.01, 10000)
+        self.dt_spin = QtWidgets.QDoubleSpinBox()
+        self.dt_spin.setRange(0, 3600)
+        self.dt_spin.setDecimals(3)
+        self.source_button = QtWidgets.QPushButton('Add data source ...')
+        self.source_button.clicked.connect(self.choose_datasource)
+        for label, widget in (('Mode', self.mode_combo), ('Speedup', self.speedup_spin),
+                              ('Interval [s]', self.dt_spin)):
+            layout.addWidget(QtWidgets.QLabel(label))
+            layout.addWidget(widget)
+        layout.addStretch(1)
+        layout.addWidget(self.source_button)
+        self.sources_label = QtWidgets.QLabel()
+        self.sources_label.setWordWrap(True)
+        self.status_label = QtWidgets.QLabel()
+        self.status_label.setWordWrap(True)
 
         self.db_reader = DbReader()
+        for database in self.device.custom_config.databases:
+            if database.dbtype == 'sqlite' and os.path.isfile(database.filepath):
+                self.db_reader.add_backend(DbSqlite(SqliteConfig(filepath=database.filepath), mode='read'))
         self.reader_widget = DbReaderWidget(db_reader=self.db_reader)
+        self.reader_widget.backend_changed.connect(self.backend_changed)
 
-        self.layout.addWidget(self.reader_widget)
-        self.layout.addStretch(1)  # Push the DB widget to the top
+        for widget in (settings, self.sources_label, self.status_label):
+            self.layout.addWidget(widget)
+        self.layout.addWidget(self.reader_widget, 1)
+        self.config_widgets += [settings, self.reader_widget]
 
+        self.config_to_widgets()
+        self.mode_combo.currentTextChanged.connect(self.widgets_to_config)
+        self.speedup_spin.valueChanged.connect(self.widgets_to_config)
+        self.dt_spin.valueChanged.connect(self.widgets_to_config)
+        self.device.config_changed_signal.connect(self.config_to_widgets)
+        self.queue_timer = QtCore.QTimer(self)
+        self.queue_timer.timeout.connect(self.read_status)
+        self.queue_timer.start(500)
 
+    def config_to_widgets(self):
+        config = self.device.custom_config
+        for widget, value in ((self.speedup_spin, config.speedup), (self.dt_spin, config.constant_dt)):
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
+        self.mode_combo.blockSignals(True)
+        self.mode_combo.setCurrentText(config.replay_mode)
+        self.mode_combo.blockSignals(False)
+        self._update_widgets()
+
+    def widgets_to_config(self, *_args):
+        config = self.device.custom_config
+        config.replay_mode = self.mode_combo.currentText()
+        config.speedup = self.speedup_spin.value()
+        config.constant_dt = self.dt_spin.value()
+        self._update_widgets()
+
+    def _update_widgets(self):
+        config = self.device.custom_config
+        self.speedup_spin.setEnabled(config.replay_mode == 'realtime')
+        self.dt_spin.setEnabled(config.replay_mode == 'constant')
+        names = [d.summary() for d in config.databases]
+        self.sources_label.setText('Replayed: ' + ', '.join(names) if names else
+                                   'Add a database (below) or a data source to replay it')
+
+    def add_database(self, database: DataSourceConfig):
+        config = self.device.custom_config
+        config.databases = [d for d in config.databases if d != database] + [database]
+        self._update_widgets()
+
+    def backend_changed(self, added: bool, filepath: str):
+        config = self.device.custom_config
+        if added:
+            self.add_database(DataSourceConfig(name=os.path.basename(filepath), filepath=filepath))
+        else:
+            config.databases = [d for d in config.databases
+                                if d.dbtype != 'sqlite' or d.filepath != filepath]
+            self._update_widgets()
+
+    def choose_datasource(self):
+        """One of the data sources of redvypr, e.g. a TimescaleDB server."""
+        sources = {d.summary(): d for d in self.device.redvypr.datasource_registry.datasources}
+        if not sources:
+            QtWidgets.QMessageBox.information(self, 'Data sources', 'No data source is configured in redvypr.')
+            return
+        name, ok = QtWidgets.QInputDialog.getItem(self, 'Data source', 'Replay', list(sources), 0, False)
+        if ok:
+            self.add_database(sources[name])
+
+    def start_clicked(self):
+        if self.startbutton.isChecked():
+            self.widgets_to_config()
+            self.status_label.setText('')
+        super().start_clicked()
+
+    def read_status(self):
+        while True:
+            try:
+                status = self.device.statusqueue.get_nowait()
+            except queue.Empty:
+                return
+            self.show_status(status)
+
+    def show_status(self, status: dict):
+        text = f"{status['packets_published']} of {status['packets_total']} packets published"
+        if status['finished']:
+            text += ', finished'
+        if status['error']:
+            text = status['error']
+        self.status_label.setStyleSheet('color: #d04437' if status['error'] else '')
+        self.status_label.setText(text)
