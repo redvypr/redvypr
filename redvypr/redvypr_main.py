@@ -345,7 +345,8 @@ def redvypr_main():
         logger.debug(
             'Available screen size: {:d} x {:d} using {:d} x {:d}'.format(rect.width(), rect.height(), width, height))
         ex = redvyprMainWidget(width=width, height=height, config=config, hostname=hostname, loglevel=loglevel_redvypr,
-                               theme=args.theme)
+                               theme=args.theme,
+                               config_folder=os.path.dirname(os.path.abspath(args.config)) if args.config else None)
 
         sys.exit(app.exec_())
 

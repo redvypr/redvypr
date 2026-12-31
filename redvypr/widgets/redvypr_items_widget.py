@@ -1522,6 +1522,8 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
                 progress.close()
         self.set_status(f'{n} items loaded from {path} in {seconds:.1f} s, '
                         f'attachments: {self.attachments_text()}')
+        if self.redvypr.library_duplicates_text():
+            self.set_status(self.redvypr.library_duplicates_text(), error=True)
         return n
 
     def save_library(self, path=None):

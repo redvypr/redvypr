@@ -53,7 +53,8 @@ _logo_file = files.logo_file
 _icon_file = files.icon_file
 
 class RedvyprSaveFileDialog(QtWidgets.QDialog):
-    def __init__(self, parent=None,default_file="",default_name_filters=("YAML Files (*.yaml)", "All Files (*)")):
+    def __init__(self, parent=None,default_file="",default_name_filters=("YAML Files (*.yaml)", "All Files (*)"),
+                 folder=None):
         super().__init__(parent)
 
         self.setWindowTitle("Save configuration")
@@ -66,6 +67,8 @@ class RedvyprSaveFileDialog(QtWidgets.QDialog):
         self.file_dialog = QtWidgets.QFileDialog(self)
         self.file_dialog.setAcceptMode(QtWidgets.QFileDialog.AcceptMode.AcceptSave)
         self.file_dialog.setFileMode(QtWidgets.QFileDialog.FileMode.AnyFile)
+        if folder:
+            self.file_dialog.setDirectory(folder)
         self.file_dialog.selectFile(default_file)
         self.file_dialog.setNameFilters(default_name_filters)
         self.file_dialog.setDefaultSuffix("yaml")
@@ -327,6 +330,9 @@ class redvyprWidget(QtWidgets.QWidget):
         else:
             config_tmp_obj = config
 
+        # folder of the configuration (main window), else the one redvypr was started in
+        self.config_folder = os.getcwd()
+
         self.__init_params__ = {
             'width': width, 'height': height,
             'config_without_devices': config_tmp_obj,
@@ -405,10 +411,18 @@ class redvyprWidget(QtWidgets.QWidget):
         """
         c = self.__init_params__
         # Configuration comes later after all widgets are initialized
-        self.redvypr = redvypr.Redvypr(hostname=hostname,
-                                       config=c["config_without_devices"],
-                                       redvypr_device_scan=c["redvypr_device_scan"],
-                                       loglevel=c["loglevel"])
+        progress = None
+        if getattr(c["config_without_devices"], 'metadata_libraries', None):
+            from redvypr.widgets.load_progress import LoadProgress
+            progress = LoadProgress(None, 'redvypr: loading libraries', cancel=False)
+        try:
+            self.redvypr = redvypr.Redvypr(hostname=hostname,
+                                           config=c["config_without_devices"],
+                                           redvypr_device_scan=c["redvypr_device_scan"],
+                                           loglevel=c["loglevel"], library_progress=progress)
+        finally:
+            if progress is not None:
+                progress.close()
         self.redvypr.device_path_changed.connect(self.__populate_devicepathlistWidget)
         self.redvypr.device_added.connect(self._add_device_gui)
 
@@ -564,9 +578,10 @@ class redvyprWidget(QtWidgets.QWidget):
         """
         funcname = self.__class__.__name__ + '.load_config():'
         logger.debug(funcname)
-        conffile, _ = QtWidgets.QFileDialog.getOpenFileName(self, "QFileDialog.getOpenFileName()", "",
+        conffile, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Load configuration", self.config_folder,
                                                             "Yaml Files (*.yaml);;All Files (*)")
         if conffile:
+            self.config_folder = os.path.dirname(os.path.abspath(conffile))
             self.redvypr.apply_config(conffile)
 
     def save_config(self):
@@ -577,15 +592,17 @@ class redvyprWidget(QtWidgets.QWidget):
         tstr = datetime.datetime.now().strftime('%Y-%m-%d_%H%M%S')
         fname_suggestion = 'config_' + self.redvypr.hostinfo[
             'host'] + '_' + tstr + '.yaml'
-        dialog = RedvyprSaveFileDialog(self, default_file=fname_suggestion)
+        dialog = RedvyprSaveFileDialog(self, default_file=fname_suggestion, folder=self.config_folder)
         if dialog.exec():
             fname_full = dialog.selectedFiles()
             options = dialog.get_custom_option()
             autostart_save = options['autostart']
             loglevel_save = options['loglevel']
             save_metadata = options['save_metadata']  # Check if metadata shall be saved
-
-        self.redvypr.save_config(fname=fname_full, add_metadata=save_metadata, set_loglevel=loglevel_save, autostart=autostart_save)
+            if fname_full:
+                self.config_folder = os.path.dirname(os.path.abspath(fname_full))
+                self.redvypr.save_config(fname=fname_full, add_metadata=save_metadata, set_loglevel=loglevel_save,
+                                         autostart=autostart_save)
 
     def open_metadata_window(self, tab=None):
         """
@@ -1265,7 +1282,8 @@ class redvyprWidget(QtWidgets.QWidget):
 #
 #
 class redvyprMainWidget(QtWidgets.QMainWindow):
-    def __init__(self, width=None,height=None,config=None,hostname=None,loglevel=None,redvypr_device_scan=None, theme=None):
+    def __init__(self, width=None,height=None,config=None,hostname=None,loglevel=None,redvypr_device_scan=None, theme=None,
+                 config_folder=None):
         super(redvyprMainWidget, self).__init__()
         # self.setGeometry(0, 0, width, height)
 
@@ -1279,6 +1297,8 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
                                             redvypr_device_scan=redvypr_device_scan,
                                             loglevel=loglevel)
         self.setCentralWidget(self.redvypr_widget)
+        if config_folder:      # where the dialogs for configurations begin
+            self.redvypr_widget.config_folder = config_folder
         self.redvypr_widget.redvypr.theme_override = theme
         self.redvypr_widget.redvypr.apply_theme()
         quitAction = QtGui.QAction("&Quit", self)

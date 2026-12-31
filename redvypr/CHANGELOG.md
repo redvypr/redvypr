@@ -40,6 +40,13 @@ redvypr changelog
   can be given a library ("New item" dialog), attachments go to the folder of the inventory of
   the item. `name` and `description` in `redvypr_library.yaml` are shown in the Overview.
   The item list has a column and a filter for the library.
+- Loading the libraries of the configuration at the start is shown in the terminal and in a
+  progress window. Deleted entries of these libraries count as unsaved changes now.
+- The dialogs to load and save a configuration begin in the folder of the configuration, else in
+  the folder redvypr was started in. Cancelling "Save config" raised an error.
+- Entries in several loaded libraries (e.g. a library and a copy of it): "Save libraries" could
+  delete the files of one of them. Changes now go into the first loaded one, the others stay as
+  they are, and a warning names them.
 - Color theme of the gui: Settings > Theme (system, light, dark), saved as `gui: {theme: ...}` in the
   configuration; `--theme` sets it for one start. Qt 6.8 or newer is required.
 - Address dialog: flat table of the datastreams with a text filter (tree still available), double

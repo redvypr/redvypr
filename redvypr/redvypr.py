@@ -486,7 +486,8 @@ class Redvypr(QtCore.QObject):
     hostconfig_changed_signal = QtCore.pyqtSignal()  # Signal notifying if the configuration of the host changed (hostname, hostinfo_opt)
     datasources_changed_signal = QtCore.pyqtSignal()  # Signal notifying that a data source was added, changed or removed
 
-    def __init__(self,config=None,hostname=None,nogui=False,loglevel=None,redvypr_device_scan=None):
+    def __init__(self,config=None,hostname=None,nogui=False,loglevel=None,redvypr_device_scan=None,
+                 library_progress=None):
         """
 
         Parameters
@@ -550,6 +551,7 @@ class Redvypr(QtCore.QObject):
         self._library_saved = {}            # address -> (library, fingerprint) as in the files
         self._library_unsaved = set()       # addresses differing from the files
         self._library_touched = set()       # changed since the last check (filled by distribute_data)
+        self._library_members = {}          # library -> addresses in its files
         self.item_type_paths = list(getattr(config, 'item_type_paths', None) or [])  # see redvypr.item_types
         self.item_attachments_path = getattr(config, 'item_attachments_path', None)  # see redvypr.item_attachments
         self.properties = {}  # Properties that are distributed with the device
@@ -582,15 +584,7 @@ class Redvypr(QtCore.QObject):
                 f'Added {len(config.metadata.keys())} entries from config to metadata {len(self.deviceinfo_all['metadata'].keys())} local entries.')
             #print("Metadata done")
         # Item library files: into the metadata, entries tagged 'library:<file>'
-        for path in config.metadata_libraries or []:
-            try:
-                storage = redvypr_metadata_sources.load_metadata_library(path, type_paths=self.item_type_paths,
-                                                                        name=self.library_name(path))
-                redvypr.metadata.do_metadata({'_metadata': storage}, self.deviceinfo_all,
-                                             auto_add_packetfilter=False)
-                self.metadata_libraries.append(path)
-            except Exception:
-                logger.warning(f'could not load the item library {path}', exc_info=True)
+        self._load_configured_libraries(config.metadata_libraries or [], library_progress)
 
 
         # Create the RedvyprAddresses
@@ -1656,6 +1650,36 @@ class Redvypr(QtCore.QObject):
                                                              progress=progress, name=self.library_name(path))
         return self._add_library_storage(path, storage, progress)
 
+    def _load_configured_libraries(self, paths: list, progress=None):
+        """
+        Loads the libraries of the configuration at the start, reported in the log (and to
+        progress(text, done, total), e.g. a progress dialog).
+        """
+        for number, path in enumerate(paths, 1):
+            what = f'item library {number}/{len(paths)} {path}'
+            logger.info(f'Loading {what} ...')
+            start = last = time.monotonic()
+
+            def report(text, done=0, total=0):
+                nonlocal last
+                if total and time.monotonic() - last >= 1:
+                    last = time.monotonic()
+                    logger.info(f'  {done} / {total} files')
+                if progress is not None:
+                    progress(f'Library {number}/{len(paths)}: {text}', done, total)
+            try:
+                storage = redvypr_metadata_sources.load_metadata_library(
+                    path, type_paths=self.item_type_paths, progress=report, name=self.library_name(path))
+                self._remember_library(path, storage)
+                redvypr.metadata.do_metadata({'_metadata': storage}, self.deviceinfo_all,
+                                             auto_add_packetfilter=False)
+                self.metadata_libraries.append(path)
+                logger.info(f'Loaded {what}: {len(storage)} entries in {time.monotonic() - start:.1f} s')
+                if self.library_duplicates_text():
+                    logger.warning(self.library_duplicates_text())
+            except Exception:
+                logger.warning(f'could not load the item library {path}', exc_info=True)
+
     # --- which library an entry belongs to ---
     def library_names(self, extra: str | None = None) -> dict:
         """{path: name in the source tags} of the loaded libraries (and of extra)."""
@@ -1683,8 +1707,80 @@ class Redvypr(QtCore.QObject):
         else:
             self._library_targets[address] = path
 
+    def library_duplicates(self) -> dict:
+        """
+        {address: [libraries]} of the entries that are in several loaded libraries (e.g. in a
+        library and in a copy of it), in the order of loading. Changes of such an entry are
+        saved into the first one, the others keep theirs.
+        """
+        found = {}
+        for path in self.metadata_libraries:
+            for addr in self._library_members.get(path, ()):
+                found.setdefault(addr, []).append(path)
+        return {addr: paths for addr, paths in found.items() if len(paths) > 1}
+
+    def library_duplicates_text(self) -> str:
+        """A warning about the entries in several libraries, '' without any."""
+        groups = {}
+        for paths in self.library_duplicates().values():
+            groups[tuple(paths)] = groups.get(tuple(paths), 0) + 1
+        return '; '.join(f'{n} entries are in {" and in ".join(paths)}: changes are saved into {paths[0]} only'
+                         for paths, n in groups.items())
+
+    def _own_entries(self, path: str, entries: list) -> list:
+        """The entries of an address without those coming from other libraries only."""
+        names = self.library_names(extra=path)
+        own = f'library:{names[path]}'
+        others = {f'library:{n}' for n in names.values()} - {own}
+        out = []
+        for e in entries:
+            sources = {str(s).split(' (', 1)[0]
+                       for s in redvypr_metadata_sources.sources_of(e.get('constraints'))}
+            if own in sources or not sources & others:
+                out.append(e)
+        return out or list(entries)
+
+    def _assign_entries(self, storage: dict, libraries: list, defaults=None, names=None) -> dict:
+        """assign_library_entries(); an entry of several libraries goes to the first one."""
+        assigned = redvypr_metadata_sources.assign_library_entries(
+            storage, libraries, defaults, names=names, targets=self._library_target_paths())
+        for addr, paths in self.library_duplicates().items():
+            if addr in storage:
+                for addresses in assigned.values():
+                    if addr in addresses:
+                        addresses.remove(addr)
+                assigned.setdefault(paths[0], []).append(addr)
+        return assigned
+
+    def _library_content(self, path: str, storage: dict, assigned: dict, duplicates: dict) -> tuple:
+        """
+        (storage, addresses) to write into a library: the assigned ones; of the entries in
+        several libraries the first one gets its own values and the changes, the others keep
+        what their files hold.
+        """
+        addresses = set(assigned.get(path, []))
+        here = [a for a, paths in duplicates.items() if path in paths and a in storage]
+        if not here:
+            return storage, addresses
+        content = dict(storage)
+        files = None
+        for addr in here:
+            if duplicates[addr][0] == path:
+                content[addr] = self._own_entries(path, storage[addr])
+            else:
+                if files is None:
+                    files = redvypr_metadata_sources.read_library_storage(path)
+                if addr not in files:
+                    continue
+                content[addr] = files[addr]
+            addresses.add(addr)
+        return content, addresses
+
     def library_of(self, address: str) -> str | None:
         """The library an entry belongs to: loaded from, chosen or saved into; None if not known."""
+        for path in self.metadata_libraries:      # in several: the first one
+            if address in self._library_members.get(path, ()):
+                return path
         entries = self.deviceinfo_all.get('metadata', {}).get(address) or []
         owner = redvypr_metadata_sources.library_owner([e for e in list(entries) if isinstance(e, dict)])
         if owner is not None:
@@ -1693,9 +1789,8 @@ class Redvypr(QtCore.QObject):
 
     def entry_libraries(self) -> dict:
         """{address: library} of all items, item types and calibrations (where they are saved)."""
-        assigned = redvypr_metadata_sources.assign_library_entries(
-            self._copy_metadata(), self.metadata_libraries, self.library_default_files(),
-            targets=self._library_target_paths())
+        assigned = self._assign_entries(self._copy_metadata(), self.metadata_libraries,
+                                        self.library_default_files())
         return {addr: path for path, addrs in assigned.items() for addr in addrs}
 
     def default_library(self, itemtype: str) -> str | None:
@@ -1711,13 +1806,19 @@ class Redvypr(QtCore.QObject):
 
     def _remember_library(self, path: str, storage: dict, addresses=None):
         """The entries of these addresses (default all) of a storage are now in the file path."""
+        order = {p: n for n, p in enumerate(self.metadata_libraries)}
         for addr, (_kind, entries) in redvypr_metadata_sources.library_entries(storage).items():
             if addresses is None or addr in addresses:
+                self._library_members.setdefault(path, set()).add(addr)
+                saved = self._library_saved.get(addr)
+                if saved and order.get(saved[0], len(order)) < order.get(path, len(order)):
+                    continue        # also in an earlier library, which counts
                 self._library_saved[addr] = (path, redvypr_metadata_sources.entries_fingerprint(entries))
                 self._library_touched.add(addr)
 
     def _forget_library(self, path: str):
         """Drops the remembered state of a library (before it is remembered again)."""
+        self._library_members.pop(path, None)
         for addr in [a for a, (p, _f) in self._library_saved.items() if p == path]:
             del self._library_saved[addr]
             self._library_touched.add(addr)
@@ -1731,10 +1832,13 @@ class Redvypr(QtCore.QObject):
         touched = list(self._library_touched)
         self._library_touched.difference_update(touched)
         storage = self.deviceinfo_all.get('metadata', {})
+        duplicates = self.library_duplicates() if touched else {}
         for addr in touched:
             saved = self._library_saved.get(addr)
             try:
                 entries = list(storage.get(addr) or [])
+                if addr in duplicates:
+                    entries = self._own_entries(duplicates[addr][0], entries)
                 found = redvypr_metadata_sources.library_entries({addr: entries}).get(addr)
                 current = redvypr_metadata_sources.entries_fingerprint(found[1]) if found else None
             except RuntimeError:        # changed while reading: next time
@@ -1754,8 +1858,7 @@ class Redvypr(QtCore.QObject):
         storage = self._copy_metadata() if storage is None else storage
         libraries = list(self.metadata_libraries)
         unsaved = set(self.library_unsaved())
-        assigned = redvypr_metadata_sources.assign_library_entries(storage, libraries,
-                                                                   targets=self._library_target_paths())
+        assigned = self._assign_entries(storage, libraries)
         out = {}
         for path in libraries:
             addresses = set(assigned.get(path, []))
@@ -1774,6 +1877,8 @@ class Redvypr(QtCore.QObject):
         self.redvyprreplyqueue.get()
         if path not in self.metadata_libraries:
             self.metadata_libraries.append(path)
+        if self.library_duplicates_text():
+            logger.warning(self.library_duplicates_text())
         return len(storage)
 
     def save_metadata_library(self, path: str | None = None) -> int:
@@ -1792,11 +1897,11 @@ class Redvypr(QtCore.QObject):
         libraries = list(self.metadata_libraries)
         if path not in libraries:
             libraries.insert(0, path)      # save as: the new entries go here
-        assigned = redvypr_metadata_sources.assign_library_entries(
-            storage, libraries, names=self.library_names(extra=path), targets=self._library_target_paths())
-        n = redvypr_metadata_sources.save_metadata_library(path, storage, addresses=set(assigned.get(path, [])))
+        assigned = self._assign_entries(storage, libraries, names=self.library_names(extra=path))
+        content, addresses = self._library_content(path, storage, assigned, self.library_duplicates())
+        n = redvypr_metadata_sources.save_metadata_library(path, content, addresses=addresses)
         self._forget_library(path)
-        self._remember_library(path, storage, addresses=set(assigned.get(path, [])))
+        self._remember_library(path, content, addresses=addresses)
         if path not in self.metadata_libraries:
             self.metadata_libraries.append(path)
         return n
@@ -2133,8 +2238,7 @@ class Redvypr(QtCore.QObject):
             progress('Collecting the entries', 0, 0)
         defaults = self.library_default_files()
         storage = self._copy_metadata()
-        assigned = redvypr_metadata_sources.assign_library_entries(storage, self.metadata_libraries, defaults,
-                                                                   targets=self._library_target_paths())
+        assigned = self._assign_entries(storage, self.metadata_libraries, defaults)
         for path, addrs in assigned.items():
             if addrs and path not in self.metadata_libraries:
                 if os.path.exists(path):
@@ -2142,17 +2246,17 @@ class Redvypr(QtCore.QObject):
                 else:
                     self.metadata_libraries.append(path)
         storage = self._copy_metadata()
-        assigned = redvypr_metadata_sources.assign_library_entries(storage, self.metadata_libraries, defaults,
-                                                                   targets=self._library_target_paths())
+        assigned = self._assign_entries(storage, self.metadata_libraries, defaults)
+        duplicates = self.library_duplicates()      # before the libraries are forgotten one by one
         saved = {}
         self.last_save = {}
         for path in list(self.metadata_libraries):
             self.last_save[path] = {}
-            saved[path] = redvypr_metadata_sources.save_metadata_library(path, storage,
-                                                                     addresses=set(assigned.get(path, [])),
+            content, addresses = self._library_content(path, storage, assigned, duplicates)
+            saved[path] = redvypr_metadata_sources.save_metadata_library(path, content, addresses=addresses,
                                                                      progress=progress, stats=self.last_save[path])
             self._forget_library(path)
-            self._remember_library(path, storage, addresses=set(assigned.get(path, [])))
+            self._remember_library(path, content, addresses=addresses)
         return saved
 
     def _reader_metadata_sources(self):
