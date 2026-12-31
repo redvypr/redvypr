@@ -10,6 +10,7 @@ import redvypr.widgets.standard_device_widgets
 from redvypr.device import RedvyprDevice, device_start_standard
 from redvypr.devices.plot.TablePlotWidget import TablePlotWidget, ConfigTablePlot
 from redvypr.devices.plot.XYPlotWidget import XYPlotWidget, ConfigXYplot
+from redvypr.devices.plot.map_plot import MapPlotWidget, ConfigMapPlot
 from redvypr.devices.plot.pcolor_plot import PcolorPlotWidget, ConfigPcolorPlot
 
 logger = logging.getLogger('redvypr.device.dashboard')
@@ -21,7 +22,8 @@ display_name = 'Dashboard'  # shown in "Add Device"
 #: plot type -> (name shown, widget, configuration)
 PLOT_TYPES = {'XY-Plot': ('XY plot', XYPlotWidget, ConfigXYplot),
               'Datatable': ('Table', TablePlotWidget, ConfigTablePlot),
-              'PColorPlot': ('Color plot (pcolor)', PcolorPlotWidget, ConfigPcolorPlot)}
+              'PColorPlot': ('Color plot (pcolor)', PcolorPlotWidget, ConfigPcolorPlot),
+              'Map': ('Map', MapPlotWidget, ConfigMapPlot)}
 LOCATIONS = ('right', 'bottom', 'left', 'top')
 
 
@@ -33,10 +35,10 @@ class DeviceBaseConfig(pydantic.BaseModel):
 
 
 class PlotConfig(pydantic.BaseModel):
-    plottype: typing.Literal['XY-Plot', 'Datatable', 'PColorPlot'] = pydantic.Field(default='XY-Plot')
+    plottype: typing.Literal['XY-Plot', 'Datatable', 'PColorPlot', 'Map'] = pydantic.Field(default='XY-Plot')
     docklabel: str = pydantic.Field(default='Dock')
     location: typing.Literal['left', 'right', 'top', 'bottom'] = pydantic.Field(default='left')
-    config: typing.Optional[typing.Union[ConfigXYplot, ConfigTablePlot, ConfigPcolorPlot]] = \
+    config: typing.Optional[typing.Union[ConfigXYplot, ConfigTablePlot, ConfigPcolorPlot, ConfigMapPlot]] = \
         pydantic.Field(default=None, discriminator='type')
 
 

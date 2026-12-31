@@ -7,4 +7,5 @@ from . import TablePlotWidget
 from . import table
 from . import rawdata_display
 from . import pcolor_plot
+from . import map_plot
 redvypr_devicemodule = True

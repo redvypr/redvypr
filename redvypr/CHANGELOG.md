@@ -7,6 +7,8 @@ redvypr changelog
 ## [unreleased] -
 
 ### Added
+- New device `map_plot` (Map), also in the dashboard: live tracks of positions on a map with shorelines
+  (GSHHG), graticule and projections for regions and the world. New dependency: `pyproj`.
 - Devices can have a readable name (`display_name`), which is shown in "Add Device".
 - "Add Device": flat table (Device, Category, Module, Description) or tree, with a text filter;
   double click or Enter adds the device.

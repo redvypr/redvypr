@@ -35,6 +35,7 @@ dependencies = ['pyaml',
 	     'dulwich',
 	     'keyring',
 	     'merge3',
+	     'pyproj',
 	     ]
 requires-python = ">=3.12"
 readme = "README.md"
@@ -67,4 +68,4 @@ include-package-data = false
 exclude = ["test*","doc*","venv*","pyinstaller","examples*"]
 
 [tool.setuptools.package-data]
-"*" = ["VERSION","icon/*","utils/csv2dict/*.yaml"]
+"*" = ["VERSION","icon/*","utils/csv2dict/*.yaml","gshhg/*"]

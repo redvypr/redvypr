@@ -44,7 +44,7 @@ def test_filter(app, tree):
     everything = rows(w)
     assert 'XY plot' in everything and 'serial' in everything
     w.filter_edit.setText('PLOT')
-    assert set(rows(w)) == {'XY plot', 'Table', 'Pcolor plot', 'Dashboard', 'Raw data display'}
+    assert set(rows(w)) == {'XY plot', 'Table', 'Pcolor plot', 'Map', 'Dashboard', 'Raw data display'}
     w.filter_edit.setText('raw writer')
     assert rows(w) == ['Raw data writer']
     assert w.devicetree.currentItem().text(0) == 'Raw data writer' and w.addbtn.isEnabled()

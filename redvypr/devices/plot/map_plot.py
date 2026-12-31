@@ -1,0 +1,833 @@
+"""
+Map with shorelines, graticule and the tracks of positions, live from datastreams.
+
+The projections and shorelines are in map_geography.
+"""
+import collections
+import logging
+import re
+import typing
+
+import numpy as np
+import pydantic
+import pyqtgraph
+from pydantic_extra_types import Color as pydColor
+from PyQt6 import QtCore, QtGui, QtWidgets
+
+from redvypr.device import device_start_standard
+from redvypr.devices.plot import map_geography as geography
+from redvypr.devices.plot.subscriptions import PlotSubscriptions
+from redvypr.redvypr_address import RedvyprAddress
+from redvypr.redvypr_datadict import RedvyprDatadict, check_for_command
+from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetStartonly
+
+redvypr_devicemodule = True
+display_name = 'Map'  # shown in "Add Device"
+
+logger = logging.getLogger('redvypr.device.map_plot')
+logger.setLevel(logging.INFO)
+
+TRACK_COLORS = ('red', 'blue', 'darkorange', 'purple', 'green', 'black')
+#: Order of the layers. Rasters (GeoTIFF, bathymetry) and contour lines belong between land and shoreline
+Z_OCEAN, Z_LAND, Z_SHORELINE, Z_GRATICULE, Z_TRACK, Z_POSITION = 0, 10, 40, 50, 60, 70
+
+
+class ConfigMapTrack(pydantic.BaseModel):
+    name: str = pydantic.Field(default='Track', description='Name of the track, shown next to the position')
+    lat_addr: RedvyprAddress = pydantic.Field(default=RedvyprAddress('lat'), description='Latitude [degrees, north is positive]')
+    lon_addr: RedvyprAddress = pydantic.Field(default=RedvyprAddress('lon'), description='Longitude [degrees, east is positive], in the same packet as the latitude')
+    heading_addr: RedvyprAddress = pydantic.Field(default=RedvyprAddress(''), description='Optional heading or course [degrees from north, clockwise], in the same packet as the latitude')
+    color: pydColor = pydantic.Field(default=pydColor('red'), description='Color of the track')
+    linewidth: float = pydantic.Field(default=2.0, ge=0, description='Width of the line, 0: no line')
+    pointsize: float = pydantic.Field(default=0.0, ge=0, description='Size of a point at each position, 0: no points')
+    markersize: float = pydantic.Field(default=14.0, ge=0, description='Size of the marker at the latest position, 0: no marker')
+    show_name: bool = pydantic.Field(default=True, description='Show the name at the latest position')
+    buffersize: int = pydantic.Field(default=20000, ge=1, description='Number of positions shown')
+
+
+class ConfigMapPlot(pydantic.BaseModel):
+    type: typing.Literal['Map'] = pydantic.Field(default='Map')
+    dt_update: float = pydantic.Field(default=0.5, description='Update time of the map [s]')
+    projection: typing.Literal['auto', 'mercator', 'utm', 'laea', 'lcc', 'north_polar', 'south_polar', 'equirectangular', 'robinson', 'mollweide', 'equal_earth', 'custom'] = pydantic.Field(default='auto', description='auto: Robinson for the world, Lambert azimuthal equal area centred at the region for smaller regions')
+    projection_custom: str = pydantic.Field(default='EPSG:3035', description='EPSG code or PROJ text for the projection custom')
+    lon_min: float = pydantic.Field(default=-180, description='West border of the region')
+    lon_max: float = pydantic.Field(default=180, description='East border of the region, a region from 170 to -170 crosses the dateline')
+    lat_min: float = pydantic.Field(default=-90, ge=-90, le=90, description='South border of the region')
+    lat_max: float = pydantic.Field(default=90, ge=-90, le=90, description='North border of the region')
+    shoreline: typing.Literal['auto', 'c', 'l', 'i', 'h', 'f', 'off'] = pydantic.Field(default='auto', description='Resolution of the shoreline (crude, low, intermediate, high, full), auto: depends on the zoom')
+    shoreline_folder: str = pydantic.Field(default='', description='Folder with further GSHHG files (gshhs_i.b, gshhs_h.b, gshhs_f.b)')
+    show_graticule: bool = pydantic.Field(default=True, description='Show meridians and parallels')
+    color_ocean: pydColor = pydantic.Field(default=pydColor('#cfe3f1'), description='Color of the water')
+    color_land: pydColor = pydantic.Field(default=pydColor('#d9d2b8'), description='Color of the land')
+    color_shoreline: pydColor = pydantic.Field(default=pydColor('#555555'), description='Color of the shoreline')
+    color_graticule: pydColor = pydantic.Field(default=pydColor('#8090a8'), description='Color of the graticule')
+    follow: str = pydantic.Field(default='', description='Name of the track whose latest position is kept in the view')
+    tracks: typing.List[ConfigMapTrack] = pydantic.Field(default_factory=list)
+
+
+class DeviceBaseConfig(pydantic.BaseModel):
+    publishes: bool = False
+    subscribes: bool = True
+    description: str = 'Map with shorelines and live tracks of positions'
+    gui_icon: str = 'ph.map-trifold'
+
+
+class DeviceCustomConfig(ConfigMapPlot):
+    pass
+
+
+# Use the standard start function as the start function
+start = device_start_standard
+
+
+def qcolor(color) -> QtGui.QColor:
+    return QtGui.QColor(*color.as_rgb_tuple(alpha=False))
+
+
+def find_positions(datastreams) -> list:
+    """
+    Pairs of latitude and longitude in a list of datastreams: list of (name, latitude address,
+    longitude address).
+    """
+    streams = {}
+    for stream in datastreams:
+        address = RedvyprAddress(stream)
+        if address.datakey:
+            streams[(str(address.datakey), address.device, address.packetid, address.host)] = address
+    found = {}
+    for (key, *source), address in streams.items():
+        match = re.search(r'(?<![a-zA-Z])lat(itude)?(?![a-zA-Z])', key, re.IGNORECASE)
+        if match is None:
+            continue
+        lat = match.group(0)
+        lon = 'lon' + ('gitude' if match.group(1) else '')
+        lon = lon.upper() if lat.isupper() else lon.capitalize() if lat[0].isupper() else lon
+        other = streams.get((key[:match.start()] + lon + key[match.end():], *source))
+        if other is not None:
+            texts = [a.to_address_string('k,d,i') for a in (address, other)]
+            found[tuple(texts)] = f'{address.device} ({address.packetid})' if address.packetid != address.device \
+                else str(address.device)
+    return [(name, *texts) for texts, name in found.items()]
+
+
+class MapAxis(pyqtgraph.AxisItem):
+    """Border of the map with the longitudes or latitudes of the graticule."""
+
+    def __init__(self, orientation):
+        super().__init__(orientation)
+        self.setTicks([[]])
+        self.setStyle(tickLength=-5)
+
+    def set_marks(self, marks):
+        self.setTicks([marks])
+
+
+class Track:
+    """The positions of one track and the items which show them."""
+
+    def __init__(self, config: ConfigMapTrack):
+        self.config = config
+        self.positions = collections.deque(maxlen=config.buffersize)
+        self.heading = None
+        self.rejected = 0
+        self.changed = True
+        self.key = None
+        self.line = pyqtgraph.PlotCurveItem()
+        self.points = pyqtgraph.ScatterPlotItem()
+        self.marker = pyqtgraph.ScatterPlotItem()
+        self.label = pyqtgraph.TextItem(anchor=(0, 1))
+        for item, z in ((self.line, Z_TRACK), (self.points, Z_TRACK + 1), (self.marker, Z_POSITION),
+                        (self.label, Z_POSITION + 1)):
+            item.setZValue(z)
+        self.apply_config()
+
+    @property
+    def items(self):
+        return self.line, self.points, self.marker, self.label
+
+    @staticmethod
+    def key_of(config) -> tuple:
+        return str(config.lat_addr), str(config.lon_addr)
+
+    def apply_config(self):
+        config = self.config
+        key = self.key_of(config)
+        if self.key not in (None, key):        # other datastreams: another track
+            self.clear()
+        self.key = key
+        if self.positions.maxlen != config.buffersize:
+            self.positions = collections.deque(self.positions, maxlen=config.buffersize)
+        color = qcolor(config.color)
+        self.line.setPen(pyqtgraph.mkPen(color, width=config.linewidth))
+        self.points.setBrush(pyqtgraph.mkBrush(color))
+        self.points.setPen(None)
+        self.label.setText(config.name, color=color)
+        self.changed = True
+
+    def clear(self):
+        self.positions.clear()
+        self.heading = None
+        self.changed = True
+
+    def add_data(self, data) -> bool:
+        """Adds the positions of a packet, False if it has none. Raises ValueError if they are no positions."""
+        config = self.config
+        if not (config.lat_addr.datakey and config.lon_addr.datakey):
+            return False
+        if not (config.lat_addr.matches_packetfilter(data) and config.lon_addr.matches_packetfilter(data)):
+            return False
+        rdata = RedvyprDatadict(data)
+        try:
+            lat, lon = rdata[config.lat_addr], rdata[config.lon_addr]
+        except (KeyError, IndexError, TypeError):
+            return False
+        if lat is None or lon is None:
+            return False
+        try:
+            lat, lon = (np.atleast_1d(np.asarray(v, dtype=float)).ravel() for v in (lat, lon))
+        except (ValueError, TypeError):
+            raise ValueError('latitude or longitude are no numbers') from None
+        if len(lat) != len(lon):
+            raise ValueError(f'{len(lat)} latitudes, but {len(lon)} longitudes')
+        # nan: the receiver has no position, a gap in the track
+        with np.errstate(invalid='ignore'):
+            wrong = (np.abs(lat) > 90) | (np.abs(lon) > 360) | np.isinf(lat) | np.isinf(lon)
+        for values in zip(lon[~wrong].tolist(), lat[~wrong].tolist()):
+            if values[0] != values[0] or values[1] != values[1]:
+                values = (np.nan, np.nan)
+                if self.positions and self.positions[-1][0] != self.positions[-1][0]:
+                    continue
+            self.positions.append(values)
+        self.heading = None
+        if config.heading_addr.datakey and config.heading_addr.matches_packetfilter(data):
+            try:
+                heading = float(np.atleast_1d(rdata[config.heading_addr])[-1])
+                self.heading = heading if np.isfinite(heading) else None
+            except (KeyError, IndexError, TypeError, ValueError):
+                pass
+        self.changed = True
+        if wrong.any():
+            raise ValueError(f'lat {lat[wrong][0]}, lon {lon[wrong][0]} is not a position in degrees')
+        return True
+
+    @property
+    def last_position(self):
+        """The latest valid position (lon, lat)."""
+        for lon, lat in reversed(self.positions):
+            if lon == lon:
+                return lon, lat
+        return None
+
+    def redraw(self, projection):
+        self.changed = False
+        config = self.config
+        x, y, connect = np.empty(0), np.empty(0), np.empty(0, dtype=bool)
+        if self.positions:
+            x, y, connect = projection.line(*np.asarray(self.positions).T)
+        ok = np.isfinite(x)
+        if config.linewidth > 0 and connect.any():
+            # The points outside are not connected with anything, their coordinates do not matter
+            self.line.setData(np.where(ok, x, x[ok][0]), np.where(ok, y, y[ok][0]), connect=connect)
+            self.line.setVisible(True)
+        else:
+            self.line.setVisible(False)
+        if config.pointsize > 0:
+            self.points.setData(x[ok], y[ok], size=config.pointsize)
+        self.points.setVisible(config.pointsize > 0)
+        position = self.last_position
+        px, py = projection.forward(*position) if position is not None else (np.array([np.nan]),) * 2
+        there = bool(np.isfinite(px[0]))
+        self.marker.setVisible(there and config.markersize > 0)
+        self.label.setVisible(there and config.show_name)
+        if there:
+            angle = None if self.heading is None else geography.screen_angle(projection, *position, self.heading)
+            self.marker.setData([px[0]], [py[0]], size=config.markersize * (1 if angle is None else 1.6),
+                                symbol='o' if angle is None else arrow_symbol(angle),
+                                brush=pyqtgraph.mkBrush(qcolor(config.color)), pen=pyqtgraph.mkPen('w', width=1.5))
+            self.label.setPos(px[0], py[0])
+
+
+def arrow_symbol(angle) -> QtGui.QPainterPath:
+    """Arrow in a direction, degrees clockwise from up."""
+    path = QtGui.QPainterPath()
+    path.addPolygon(QtGui.QPolygonF([QtCore.QPointF(*p) for p in ((0, -.5), (.32, .45), (0, .25), (-.32, .45))]))
+    path.closeSubpath()
+    return QtGui.QTransform().rotate(angle).map(path)
+
+
+class TrackDialog(QtWidgets.QDialog):
+    """Datastreams and appearance of a track."""
+
+    def __init__(self, config: ConfigMapTrack, redvypr=None, device=None, parent=None, title='Track'):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.config, self.redvypr, self.device = config, redvypr, device
+        layout = QtWidgets.QFormLayout(self)
+        self.found = QtWidgets.QComboBox()
+        self.found.addItem('Choose ...', None)
+        for name, lat, lon in find_positions(redvypr.get_datastreams() if redvypr is not None else []):
+            self.found.addItem(f'{name}: {RedvyprAddress(lat).datakey}, {RedvyprAddress(lon).datakey}', (name, lat, lon))
+        self.found.activated.connect(self._found_chosen)
+        layout.addRow('Positions received' if self.found.count() > 1 else 'No positions received yet', self.found)
+        self.found.setEnabled(self.found.count() > 1)
+        self.name = QtWidgets.QLineEdit(config.name)
+        layout.addRow('Name', self.name)
+        self.addresses = {}
+        for key, label in (('lat_addr', 'Latitude'), ('lon_addr', 'Longitude'), ('heading_addr', 'Heading (optional)')):
+            edit = QtWidgets.QLineEdit(str(getattr(config, key)) if getattr(config, key).datakey else '')
+            edit.setMinimumWidth(350)
+            button = QtWidgets.QPushButton('...')
+            button.clicked.connect(lambda _c=False, e=edit, t=label: self._choose(e, t))
+            row = QtWidgets.QHBoxLayout()
+            row.addWidget(edit, 1)
+            row.addWidget(button)
+            layout.addRow(label, row)
+            self.addresses[key] = edit
+        self.color = pyqtgraph.ColorButton(color=qcolor(config.color))
+        layout.addRow('Color', self.color)
+        self.numbers = {}
+        for key, label in (('linewidth', 'Width of the line'), ('pointsize', 'Size of the points'),
+                           ('markersize', 'Size of the marker')):
+            spin = QtWidgets.QDoubleSpinBox(maximum=100, decimals=1, value=getattr(config, key))
+            layout.addRow(label, spin)
+            self.numbers[key] = spin
+        self.buffersize = QtWidgets.QSpinBox(minimum=1, maximum=10_000_000, value=config.buffersize)
+        layout.addRow('Number of positions', self.buffersize)
+        self.show_name = QtWidgets.QCheckBox(checked=config.show_name)
+        layout.addRow('Show the name', self.show_name)
+        self.message = QtWidgets.QLabel()
+        self.message.setStyleSheet('color: red')
+        layout.addRow(self.message)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
+                                             QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def _found_chosen(self, _index):
+        chosen = self.found.currentData()
+        if chosen is not None:
+            self.name.setText(chosen[0])
+            self.addresses['lat_addr'].setText(chosen[1])
+            self.addresses['lon_addr'].setText(chosen[2])
+
+    def _choose(self, edit, title):
+        from redvypr.widgets.redvypr_address_widget import RedvyprAddressWidget
+        self.address_widget = RedvyprAddressWidget(redvypr=self.redvypr, device=self.device)
+        self.address_widget.setWindowTitle(title)
+        self.address_widget.setWindowModality(QtCore.Qt.WindowModality.ApplicationModal)
+        self.address_widget.apply.connect(lambda d: edit.setText(str(d['datastream_address'])))
+        self.address_widget.show()
+
+    def accept(self):
+        addresses = {}
+        for key, edit in self.addresses.items():
+            try:
+                addresses[key] = RedvyprAddress(edit.text().strip())
+            except Exception as e:
+                self.message.setText(f'{edit.text()}: {e}')
+                return
+        if not (addresses['lat_addr'].datakey and addresses['lon_addr'].datakey):
+            self.message.setText('Latitude and longitude are needed')
+            return
+        for key, address in addresses.items():
+            setattr(self.config, key, address)
+        self.config.name = self.name.text().strip() or 'Track'
+        self.config.color = pydColor(self.color.color().name())
+        for key, spin in self.numbers.items():
+            setattr(self.config, key, spin.value())
+        self.config.buffersize = self.buffersize.value()
+        self.config.show_name = self.show_name.isChecked()
+        super().accept()
+
+
+class RegionDialog(QtWidgets.QDialog):
+    def __init__(self, region, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('Region of the map')
+        layout = QtWidgets.QFormLayout(self)
+        self.edits = []
+        for label, value, limit in (('West', region.lon_min, 360), ('East', region.lon_max, 360),
+                                    ('South', region.lat_min, 90), ('North', region.lat_max, 90)):
+            spin = QtWidgets.QDoubleSpinBox(minimum=-limit, maximum=limit, decimals=4, value=value, suffix=' °')
+            layout.addRow(label, spin)
+            self.edits.append(spin)
+        layout.addRow(QtWidgets.QLabel('West and south are negative. 170 to -170 crosses the dateline.'))
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
+                                             QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def values(self):
+        return [spin.value() for spin in self.edits]
+
+
+class MapPlotWidget(QtWidgets.QWidget):
+    def __init__(self, config=None, redvypr_device=None):
+        super().__init__()
+        self.config = config if config is not None else ConfigMapPlot()
+        self.device = redvypr_device
+        self.redvypr = None if redvypr_device is None else redvypr_device.redvypr
+        self._subscriptions = PlotSubscriptions(redvypr_device)
+        self.projection = None
+        self.tracks = []            # Track, in the order of config.tracks
+        self.warned = set()
+        self._projection_key = None
+        self._bounds = None         # the part of the map to be shown, until the user moves or zooms
+        self._shoreline_key = None
+        self._shoreline_region = None
+        self.shoreline_resolution = None
+        self.create_widgets()
+        self.redraw_timer = QtCore.QTimer(self)
+        self.redraw_timer.timeout.connect(self.redraw_if_changed)
+        # The background is drawn again when zooming and moving has ended
+        self.view_timer = QtCore.QTimer(self, singleShot=True, interval=150)
+        self.view_timer.timeout.connect(self.update_background)
+        self.plotwidget.sigRangeChanged.connect(lambda *_args: self.view_timer.start())
+        # The size is not known before the window is shown, and the ratio of the axes is fixed
+        self.plotwidget.plotItem.vb.sigResized.connect(self._resized)
+        self.plotwidget.plotItem.vb.sigRangeChangedManually.connect(self._moved_by_user)
+        self.applyConfig()
+
+    def create_widgets(self):
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.axes = {side: MapAxis(side) for side in ('left', 'bottom')}
+        self.plotwidget = pyqtgraph.PlotWidget(axisItems=self.axes)
+        self.plotwidget.setAspectLocked(True)
+        self.plotwidget.hideButtons()
+        self.plotwidget.disableAutoRange()
+        self.ocean = QtWidgets.QGraphicsPathItem()
+        self.ocean.setZValue(Z_OCEAN)
+        self.graticule = QtWidgets.QGraphicsPathItem()
+        self.graticule.setZValue(Z_GRATICULE)
+        self.areas, self.shorelines = [], []
+        for level in range(1, 5):           # land, lakes, islands in lakes, ponds on these islands
+            area, line = QtWidgets.QGraphicsPathItem(), QtWidgets.QGraphicsPathItem()
+            area.setPen(pyqtgraph.mkPen(None))
+            area.setZValue(Z_LAND + level)
+            line.setZValue(Z_SHORELINE)
+            self.areas.append(area)
+            self.shorelines.append(line)
+        for item in (self.ocean, self.graticule, *self.areas, *self.shorelines):
+            self.plotwidget.addItem(item, ignoreBounds=True)
+        layout.addWidget(self.plotwidget, 1)
+        self.status = QtWidgets.QLabel(' ')
+        layout.addWidget(self.status)
+        self.plotwidget.scene().sigMouseMoved.connect(self.mouse_moved)
+        self.menu = self.plotwidget.plotItem.vb.menu
+        self.menu.clear()
+        self.menu.aboutToShow.connect(self.fill_menu)
+        self.fill_menu()
+
+    # --- menu ---
+    def fill_menu(self):
+        menu = self.menu
+        menu.clear()
+        menu.addAction('Add track ...').triggered.connect(self.add_track_dialog)
+        self.tracks_menu = menu.addMenu('Tracks')
+        self.tracks_menu.setEnabled(bool(self.config.tracks))
+        self.follow_menu = menu.addMenu('Follow')
+        self.follow_menu.setEnabled(bool(self.config.tracks))
+        self._choices(self.follow_menu, [('', 'Off')] + [(t.name, t.name) for t in self.config.tracks],
+                      self.config.follow, self.set_follow)
+        for track in self.config.tracks:
+            submenu = self.tracks_menu.addMenu(track.name)
+            submenu.addAction('Settings ...').triggered.connect(lambda _c=False, t=track: self.track_dialog(t))
+            submenu.addAction('Clear').triggered.connect(lambda _c=False, t=track: self.clear_tracks(t))
+            submenu.addAction('Remove').triggered.connect(lambda _c=False, t=track: self.remove_track(t))
+        if self.config.tracks:
+            self.tracks_menu.addSeparator()
+            self.tracks_menu.addAction('Clear all').triggered.connect(lambda _c=False: self.clear_tracks())
+        menu.addSeparator()
+        region = menu.addMenu('Region')
+        region.addAction('Show region').triggered.connect(lambda _c=False: self.show_region())
+        region.addAction('Show all tracks').triggered.connect(lambda _c=False: self.show_tracks())
+        region.addAction('Use current view as region').triggered.connect(lambda _c=False: self.use_view())
+        region.addAction('World').triggered.connect(lambda _c=False: self.set_region(*geography.WORLD))
+        region.addAction('Set region ...').triggered.connect(self.region_dialog)
+        projections = menu.addMenu('Projection')
+        self._choices(projections, [(k, v) for k, v in geography.PROJECTIONS.items() if k != 'custom'],
+                      self.config.projection, self.set_projection)
+        custom = projections.addAction(geography.PROJECTIONS['custom'] + ' ...')
+        custom.setCheckable(True)
+        custom.setChecked(self.config.projection == 'custom')
+        custom.triggered.connect(self.custom_projection_dialog)
+        shoreline = menu.addMenu('Shoreline')
+        available = geography.shoreline_files(self.config.shoreline_folder)
+        names = [(r, name) for r, name in geography.RESOLUTION_NAMES.items() if r == 'auto' or r in available]
+        self._choices(shoreline, names + [('off', 'Off')], self.config.shoreline, self.set_shoreline)
+        shoreline.addSeparator()
+        shoreline.addAction('Folder with higher resolutions ...').triggered.connect(self.shoreline_folder_dialog)
+        shoreline.addAction('Download page (GSHHG, "binary files")').triggered.connect(
+            lambda _c=False: QtGui.QDesktopServices.openUrl(QtCore.QUrl(geography.GSHHG_URL)))
+        graticule = menu.addAction('Graticule')
+        graticule.setCheckable(True)
+        graticule.setChecked(self.config.show_graticule)
+        graticule.triggered.connect(self.set_graticule)
+        menu.addAction('All settings ...').triggered.connect(self.settings_dialog)
+
+    @staticmethod
+    def _choices(menu, choices, current, function):
+        for key, name in choices:
+            action = menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(key == current)
+            action.triggered.connect(lambda _c=False, key=key: function(key))
+
+    # --- configuration ---
+    def applyConfig(self):
+        config = self.config
+        try:
+            region = geography.Region.create(config.lon_min, config.lon_max, config.lat_min, config.lat_max)
+            key = (config.projection, region, config.projection_custom if config.projection == 'custom' else '')
+            if key != self._projection_key:
+                self.projection = geography.Projection(config.projection, region, config.projection_custom)
+        except ValueError as e:
+            self.show_message(str(e))
+            logger.warning(str(e))
+            if self.projection is None:
+                self.projection = geography.Projection()
+                key = None
+            else:
+                key = self._projection_key
+        # Tracks: the ones that stay keep their positions
+        old = {id(track.config): track for track in self.tracks}
+        self.tracks = []
+        for trackconfig in config.tracks:
+            track = old.pop(id(trackconfig), None)
+            if track is None:       # the configuration was replaced by a changed copy
+                same = [i for i, t in old.items() if t.key == Track.key_of(trackconfig)
+                        and not any(t.config is c for c in config.tracks)]
+                if same:
+                    track = old.pop(same[0])
+                    track.config = trackconfig
+            if track is None:
+                track = Track(trackconfig)
+                for item in track.items:
+                    self.plotwidget.addItem(item, ignoreBounds=True)
+            else:
+                track.apply_config()
+            self.tracks.append(track)
+        for track in old.values():
+            for item in track.items:
+                self.plotwidget.removeItem(item)
+        addresses = []
+        for track in config.tracks:
+            addresses += [a for a in (track.lat_addr, track.lon_addr, track.heading_addr) if a.datakey]
+        self._subscriptions.set(addresses)
+        # Appearance
+        ocean, land = qcolor(config.color_ocean), qcolor(config.color_land)
+        self.ocean.setBrush(pyqtgraph.mkBrush(ocean))
+        self.ocean.setPen(pyqtgraph.mkPen(qcolor(config.color_graticule)))
+        for i, (area, line) in enumerate(zip(self.areas, self.shorelines)):
+            area.setBrush(pyqtgraph.mkBrush(ocean if i % 2 else land))
+            line.setPen(pyqtgraph.mkPen(qcolor(config.color_shoreline)))
+        self.graticule.setPen(pyqtgraph.mkPen(qcolor(config.color_graticule)))
+        self.plotwidget.setBackground('w')
+        self._shoreline_key = None
+        if key != self._projection_key or key is None:
+            self._projection_key = key
+            x, y = self.projection.outline()
+            self.ocean.setPath(pyqtgraph.arrayToQPath(x, y, finiteCheck=True))
+            for track in self.tracks:
+                track.changed = True
+            self.show_region()
+        self.redraw_timer.start(max(50, int(config.dt_update * 1000)))
+        self.update_background()
+        self.redraw_if_changed()
+
+    def unsubscribe(self):
+        """Removes the subscriptions of this plot (it is closed)."""
+        self.redraw_timer.stop()
+        self.view_timer.stop()
+        self._subscriptions.clear()
+
+    def set_projection(self, name: str, custom: str = ''):
+        if name == 'custom' and custom:
+            try:                # keep the old one if it is wrong
+                geography.Projection('custom', self.projection.region, custom)
+            except ValueError as e:
+                self.show_message(str(e))
+                return
+            self.config.projection_custom = custom
+        self.config.projection = name
+        self.applyConfig()
+
+    def set_region(self, lon_min, lon_max, lat_min, lat_max):
+        try:
+            region = geography.Region.create(lon_min, lon_max, lat_min, lat_max)
+        except ValueError as e:
+            self.show_message(str(e))
+            return
+        self.config.lon_min, self.config.lon_max, self.config.lat_min, self.config.lat_max = map(float, region)
+        if self._projection_key is not None and self._projection_key[1] == region:
+            self.show_region()
+        self.applyConfig()
+
+    def set_shoreline(self, resolution: str):
+        self.config.shoreline = resolution
+        self.applyConfig()
+
+    def set_graticule(self, show: bool):
+        self.config.show_graticule = bool(show)
+        self.applyConfig()
+
+    def set_follow(self, name: str):
+        self.config.follow = name
+        self.follow_track()
+
+    def add_track(self, lat_addr, lon_addr, name='', **settings) -> ConfigMapTrack:
+        names = [track.name for track in self.config.tracks]
+        if not name:
+            n = len(names) + 1
+            while f'Track {n}' in names:
+                n += 1
+            name = f'Track {n}'
+        settings.setdefault('color', self.next_color())
+        track = ConfigMapTrack(name=name, lat_addr=RedvyprAddress(lat_addr), lon_addr=RedvyprAddress(lon_addr), **settings)
+        self.config.tracks.append(track)
+        self.applyConfig()
+        return track
+
+    def next_color(self):
+        used = [qcolor(track.color).name() for track in self.config.tracks]
+        free = [c for c in TRACK_COLORS if qcolor(pydColor(c)).name() not in used]
+        return pydColor(free[0] if free else TRACK_COLORS[len(used) % len(TRACK_COLORS)])
+
+    def remove_track(self, track: ConfigMapTrack):
+        self.config.tracks = [t for t in self.config.tracks if t is not track]
+        if self.config.follow == track.name:
+            self.config.follow = ''
+        self.applyConfig()
+
+    def clear_tracks(self, trackconfig=None):
+        for track in self.tracks:
+            if trackconfig is None or track.config is trackconfig:
+                track.clear()
+        self.redraw_if_changed()
+
+    # --- dialogs ---
+    def add_track_dialog(self):
+        config = ConfigMapTrack(name=f'Track {len(self.config.tracks) + 1}', color=self.next_color(),
+                                lat_addr=RedvyprAddress(''), lon_addr=RedvyprAddress(''))
+        dialog = TrackDialog(config, self.redvypr, self.device, self, 'Add track')
+        if dialog.exec():
+            self.config.tracks.append(config)
+            self.applyConfig()
+
+    def track_dialog(self, track: ConfigMapTrack):
+        old = track.name
+        if TrackDialog(track, self.redvypr, self.device, self, f'Track {track.name}').exec():
+            if self.config.follow == old:
+                self.config.follow = track.name
+            self.applyConfig()
+
+    def region_dialog(self):
+        dialog = RegionDialog(self.projection.region, self)
+        if dialog.exec():
+            self.set_region(*dialog.values())
+
+    def custom_projection_dialog(self):
+        text, ok = QtWidgets.QInputDialog.getText(self, 'Projection', 'EPSG code (e.g. 3035) or PROJ text',
+                                                  text=self.config.projection_custom)
+        if ok and text.strip():
+            self.set_projection('custom', text.strip())
+
+    def shoreline_folder_dialog(self):
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, 'Folder with the files gshhs_i.b, gshhs_h.b, gshhs_f.b',
+                                                            self.config.shoreline_folder)
+        if folder:
+            self.config.shoreline_folder = folder
+            found = geography.shoreline_files(folder)
+            self.applyConfig()
+            if not any(path.startswith(folder) for path in found.values()):
+                self.show_message(f'No files gshhs_?.b in {folder}')
+
+    def settings_dialog(self):
+        from redvypr.widgets.pydantic_config_widget import pydanticConfigWidget
+        self.config_widget = pydanticConfigWidget(self.config, configname='map', redvypr=self.redvypr)
+        self.config_widget.config_changed_flag.connect(self.applyConfig)
+        self.config_widget.show()
+
+    # --- view ---
+    def show_message(self, text: str):
+        self.status.setText(text)
+
+    def mouse_moved(self, position):
+        vb = self.plotwidget.plotItem.vb
+        if not vb.sceneBoundingRect().contains(position):
+            return
+        point = vb.mapSceneToView(position)
+        lon, lat = self.projection.inverse(point.x(), point.y())
+        self.status.setText(f'{geography.format_lat(lat[0])}  {geography.format_lon(lon[0])}    '
+                            f'({lat[0]:.5f}, {float(geography.wrap(lon[0])):.5f})' if np.isfinite(lon[0]) else ' ')
+
+    def show_bounds(self, x0, x1, y0, y1, padding=0.03):
+        self._bounds = (x0, x1, y0, y1, padding)
+        self.plotwidget.setRange(xRange=(x0, x1), yRange=(y0, y1), padding=padding)
+        self.view_timer.start()
+
+    def _resized(self, *_args):
+        if self._bounds is not None:
+            self.show_bounds(*self._bounds)
+
+    def _moved_by_user(self, *_args):
+        self._bounds = None
+
+    def show_region(self):
+        self.show_bounds(*self.projection.region_bounds(self.projection.region))
+
+    def show_tracks(self):
+        found = [projected for track in self.tracks if track.positions
+                 for projected in [np.asarray(self.projection.forward(*np.asarray(track.positions).T))]]
+        if found:
+            x, y = np.concatenate(found, axis=1)
+            ok = np.isfinite(x)
+            if ok.any():
+                x, y = x[ok], y[ok]
+                least = 200 / self.projection.unit      # a single position: some 100 m around it
+                dx, dy = max(least - np.ptp(x), 0) / 2, max(least - np.ptp(y), 0) / 2
+                self.show_bounds(x.min() - dx, x.max() + dx, y.min() - dy, y.max() + dy, padding=0.1)
+                return True
+        self.show_message('There are no positions in this map')
+        return False
+
+    def view_region(self):
+        (x0, x1), (y0, y1) = self.plotwidget.viewRange()
+        return self.projection.view_region(x0, x1, y0, y1)
+
+    def use_view(self):
+        """The region seen now becomes the region of the configuration, the projection is fitted to it."""
+        region = self.view_region()
+        if region is not None:
+            lat = [round(v, 5) for v in region[2:]]
+            self.set_region(round(region[0], 5), round(region[1], 5), *lat)
+
+    def follow_track(self):
+        """Moves the view if the latest position of the track is near its border or outside."""
+        for track in self.tracks:
+            if self.config.follow and track.config.name == self.config.follow and track.last_position is not None:
+                x, y = (float(v[0]) for v in self.projection.forward(*track.last_position))
+                (x0, x1), (y0, y1) = self.plotwidget.viewRange()
+                if np.isfinite(x) and not (abs(x - (x0 + x1) / 2) < 0.4 * (x1 - x0)
+                                           and abs(y - (y0 + y1) / 2) < 0.4 * (y1 - y0)):
+                    self.show_bounds(x - (x1 - x0) / 2, x + (x1 - x0) / 2, y - (y1 - y0) / 2, y + (y1 - y0) / 2,
+                                     padding=0)
+                return
+
+    # --- background ---
+    def update_background(self):
+        """Shoreline and graticule for the current view."""
+        region = self.view_region()
+        if region is None:
+            return
+        self.update_shoreline(region)
+        self.update_graticule(region)
+
+    def update_shoreline(self, region):
+        (x0, x1), _y = self.plotwidget.viewRange()
+        config = self.config
+        files = {} if config.shoreline == 'off' else geography.shoreline_files(config.shoreline_folder)
+        resolution = geography.choose_resolution((x1 - x0) * self.projection.unit, files, config.shoreline)
+        self.shoreline_resolution = resolution
+        seen = self._shoreline_region
+        inside = resolution in ('c', 'l', None) or (
+            seen is not None and seen.lat_min <= region.lat_min and seen.lat_max >= region.lat_max
+            and seen.width <= 8 * region.width
+            and (seen.width >= 360 or (region.lon_min - seen.lon_min) % 360 + region.width <= seen.width))
+        if (resolution, files.get(resolution)) == self._shoreline_key and inside:
+            return
+        areas, box = {}, None
+        if resolution is not None:
+            if resolution not in ('c', 'l'):    # the finer ones only around the view
+                d = self.projection.domain
+                dlon, dlat = region.width / 2, region.height / 2
+                lons = (region.lon_min - dlon, region.lon_max + dlon)
+                if self.projection.limit is None:
+                    lons = max(lons[0], d.lon_min), min(lons[1], d.lon_max)
+                elif lons[1] - lons[0] >= 360:
+                    lons = d.lon_min, d.lon_max
+                box = geography.Region(*lons, max(region.lat_min - dlat, d.lat_min), min(region.lat_max + dlat, d.lat_max))
+            try:
+                areas = geography.shoreline_areas(self.projection, geography.load_shoreline(files[resolution]), box)
+            except (OSError, ValueError) as e:
+                self.warn_once(f'Shoreline: {e}')
+                self.show_message(f'Shoreline: {e}')
+        for level, (area, line) in enumerate(zip(self.areas, self.shorelines), start=1):
+            if level in areas:
+                x, y, fill, draw = areas[level]
+                path = pyqtgraph.arrayToQPath(x, y, fill, finiteCheck=False)
+                path.setFillRule(QtCore.Qt.FillRule.OddEvenFill)
+                area.setPath(path)
+                line.setPath(pyqtgraph.arrayToQPath(x, y, draw, finiteCheck=False))
+            else:
+                area.setPath(QtGui.QPainterPath())
+                line.setPath(QtGui.QPainterPath())
+        self._shoreline_key = (resolution, files.get(resolution))
+        self._shoreline_region = box
+
+    def update_graticule(self, region):
+        lons, lats, (x, y, connect) = geography.graticule(self.projection, region)
+        ok = np.isfinite(x)
+        if self.config.show_graticule and ok.any():
+            self.graticule.setPath(pyqtgraph.arrayToQPath(np.where(ok, x, 0), np.where(ok, y, 0), connect,
+                                                          finiteCheck=False))
+        else:
+            self.graticule.setPath(QtGui.QPainterPath())
+        (x0, x1), (y0, y1) = self.plotwidget.viewRange()
+        n = 200
+        along_x, along_y = np.linspace(x0, x1, n), np.linspace(y0, y1, n)
+        step = min([1.0] + [float(np.diff(v).min()) for v in (lons, lats) if len(v) > 1])
+        settings = {'minutes': step >= 1 / 60 - 1e-9, 'decimals': max(0, int(np.ceil(-np.log10(step) - 1e-9)))}
+        marks = [(np.interp(i, np.arange(n), along_x), geography.format_lon(v, **settings))
+                 for i, v in geography.crossings(self.projection, along_x, np.full(n, y0), lons, 'lon')]
+        self.axes['bottom'].set_marks(marks)
+        marks = [(np.interp(i, np.arange(n), along_y), geography.format_lat(v, **settings))
+                 for i, v in geography.crossings(self.projection, np.full(n, x0), along_y, lats, 'lat')]
+        self.axes['left'].set_marks(marks)
+
+    # --- data ---
+    def warn_once(self, message: str):
+        if message not in self.warned:
+            self.warned.add(message)
+            logger.warning(message)
+
+    def update_data(self, data):
+        if check_for_command(data) is not None:
+            return
+        for track in self.tracks:
+            try:
+                track.add_data(data)
+            except ValueError as e:
+                if track.rejected == 0:
+                    logger.warning(f'{track.config.name}: {e} (reported once)')
+                track.rejected += 1
+
+    update_plot = update_data       # name used by the dashboard
+
+    def redraw_if_changed(self):
+        changed = [track for track in self.tracks if track.changed]
+        for track in changed:
+            track.redraw(self.projection)
+        if changed and self.config.follow:
+            self.follow_track()
+
+
+class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.mapplot = MapPlotWidget(redvypr_device=self.device, config=self.device.custom_config)
+        self.layout.addWidget(self.mapplot)
+        self.device.config_changed_signal.connect(self.config_changed)
+
+    def config_changed(self):
+        self.mapplot.config = self.device.custom_config
+        self.mapplot.applyConfig()
+
+    def update_data(self, data):
+        try:
+            self.mapplot.update_data(data)
+        except Exception:
+            logger.info('Could not update data', exc_info=True)
