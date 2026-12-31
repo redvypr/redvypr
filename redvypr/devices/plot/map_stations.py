@@ -29,6 +29,39 @@ MOST_NAMES = 300        # names drawn at the same time
 NO_LIBRARY = 'no library, only in the configuration'
 
 
+def draw_labels(mapplot, labels, x, y, shown, texts, z, boxes=None) -> np.ndarray:
+    """
+    Texts at points of the map, only the ones in the view which do not cover each other or boxes. labels: list of
+    the TextItem, they are used again. Returns the boxes with the new ones: (left, right, top, bottom) in pixels.
+    """
+    needed, boxes = [], np.empty((0, 4)) if boxes is None else boxes
+    if shown.any():
+        (x0, x1), (y0, y1) = mapplot.plotwidget.viewRange()
+        width, height = mapplot.viewbox.viewPixelSize()
+        metrics = QtGui.QFontMetricsF(mapplot.font())
+        for i in np.nonzero(shown & (x > x0) & (x < x1) & (y > y0) & (y < y1))[0]:
+            left, top = (x[i] - x0) / width, (y1 - y[i]) / height
+            right, bottom = left + metrics.horizontalAdvance(texts[i]) + 12, top + metrics.height()
+            if ((boxes[:, 0] < right) & (boxes[:, 1] > left) & (boxes[:, 2] < bottom) & (boxes[:, 3] > top)).any():
+                continue
+            boxes = np.vstack([boxes, (left, right, top, bottom)])
+            needed.append(i)
+            if len(needed) == MOST_NAMES:
+                break
+    while len(labels) < len(needed):
+        item = pyqtgraph.TextItem(color='#202020', anchor=(-0.05, 0.1))
+        item.setZValue(z)
+        mapplot.plotwidget.addItem(item, ignoreBounds=True)
+        labels.append(item)
+    for item, i in zip(labels, needed):
+        item.setText(texts[i])
+        item.setPos(x[i], y[i])
+        item.setVisible(True)
+    for item in labels[len(needed):]:
+        item.setVisible(False)
+    return boxes
+
+
 class StationDialog(QtWidgets.QDialog):
     """The fields of a station. The result is in 'station' and 'library'."""
 
@@ -430,6 +463,8 @@ class StationTool(QtCore.QObject):
         self._distances_updated = self._status_updated = 0.0
         self._unsaved = None
         self.names = []                 # TextItem
+        self.label_boxes = None         # where names are, see draw_labels()
+        self.changed = None             # function called after drawing
         self.list_window = None
         self.points = pyqtgraph.ScatterPlotItem(pxMode=True)
         self.points.setZValue(Z_STATIONS)
@@ -725,36 +760,18 @@ class StationTool(QtCore.QObject):
         self.points.setData(self._x[self._shown], self._y[self._shown], size=sizes, symbol='t1', brush=brushes, pen=pens)
         self.draw_names()
         self._show_target()
+        if self.changed is not None:
+            self.changed()
 
     def draw_names(self):
         """The names of the stations in the view which do not cover each other."""
-        view, needed = self.map.viewbox, []
-        if self.map.config.show_station_names and self._shown.any():
-            (x0, x1), (y0, y1) = self.map.plotwidget.viewRange()
-            width, height = view.viewPixelSize()
-            metrics = QtGui.QFontMetricsF(self.map.font())
-            seen = self._shown & (self._x > x0) & (self._x < x1) & (self._y > y0) & (self._y < y1)
-            boxes = np.empty((0, 4))
-            for i in np.nonzero(seen)[0]:
-                left, top = (self._x[i] - x0) / width, (y1 - self._y[i]) / height
-                right, bottom = left + metrics.horizontalAdvance(self.stations[i].id) + 12, top + metrics.height()
-                if ((boxes[:, 0] < right) & (boxes[:, 1] > left) & (boxes[:, 2] < bottom) & (boxes[:, 3] > top)).any():
-                    continue
-                boxes = np.vstack([boxes, (left, right, top, bottom)])
-                needed.append(i)
-                if len(needed) == MOST_NAMES:
-                    break
-        while len(self.names) < len(needed):
-            item = pyqtgraph.TextItem(color='#202020', anchor=(-0.05, 0.1))
-            item.setZValue(Z_STATIONS + 1)
-            self.map.plotwidget.addItem(item, ignoreBounds=True)
-            self.names.append(item)
-        for item, i in zip(self.names, needed):
-            item.setText(self.stations[i].id)
-            item.setPos(self._x[i], self._y[i])
-            item.setVisible(True)
-        for item in self.names[len(needed):]:
-            item.setVisible(False)
+        shown = self._shown if self.map.config.show_station_names else np.zeros(len(self.stations), dtype=bool)
+        self.label_boxes = draw_labels(self.map, self.names, self._x, self._y, shown, [s.id for s in self.stations],
+                                       Z_STATIONS + 1)
+
+    def names_shown(self) -> set:
+        """The names of the stations with a symbol on the map."""
+        return {s.id for s, shown in zip(self.stations, self._shown) if shown}
 
     def nearest(self, x, y) -> tuple:
         """(station, distance in pixels) of the station shown nearby, (None, None) without."""

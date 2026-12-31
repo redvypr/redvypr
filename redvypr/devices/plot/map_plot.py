@@ -20,7 +20,7 @@ from redvypr import geodesy
 from redvypr.device import device_start_standard
 from redvypr.devices.plot import map_geography as geography
 from redvypr.devices.plot import map_raster as raster
-from redvypr.devices.plot import map_stations
+from redvypr.devices.plot import map_events, map_stations
 from redvypr.devices.plot import map_tools as tools
 from redvypr.devices.plot.subscriptions import PlotSubscriptions
 from redvypr.redvypr_address import RedvyprAddress
@@ -107,7 +107,9 @@ class ConfigMapPlot(pydantic.BaseModel):
     show_stations: bool = pydantic.Field(default=True, description='Show the stations of the metadata')
     show_station_names: bool = pydantic.Field(default=True, description='Show the names of the stations, as far as there is space')
     show_station_state: bool = pydantic.Field(default=True, description='Show which stations have running or finished events')
-    station_size: float = pydantic.Field(default=10.0, gt=0, description='Size of the symbols of the stations')
+    show_events: bool = pydantic.Field(default=True, description='Show the events which are not at a station of the map')
+    show_event_names: bool = pydantic.Field(default=True, description='Show the names of these events, as far as there is space')
+    station_size: float = pydantic.Field(default=10.0, gt=0, description='Size of the symbols of the stations and events')
     station_library: str = pydantic.Field(default='', description='Active station library: new stations are saved there')
     station_libraries: typing.List[ConfigMapStationLibrary] = pydantic.Field(default_factory=list, description='Appearance of the stations of each library')
     rasters: typing.List[ConfigMapRaster] = pydantic.Field(default_factory=list, description='Raster layers, the last one is on top')
@@ -966,6 +968,8 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.cursor_tool = tools.Cursor(self)
         self.measure = tools.MeasureTool(self)
         self.stations = map_stations.StationTool(self)
+        self.events = map_events.EventTool(self)
+        self.stations.changed = self.events.redraw
         layout.addWidget(self.measure)
         layout.addWidget(self.stations.move_bar)
         row = QtWidgets.QHBoxLayout()
@@ -992,6 +996,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         menu.clear()
         self.fill_position_menu(menu)
         self.stations.fill_menu(menu)
+        self.events.fill_menu(menu)
         menu.addSeparator()
         menu.addAction('Add track ...').triggered.connect(self.add_track_dialog)
         self.tracks_menu = menu.addMenu('Tracks')
@@ -1167,6 +1172,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.redraw_timer.stop()
         self.view_timer.stop()
         self.stations.stop()
+        self.events.stop()
         self._subscriptions.clear()
         self.loader.stop()
 
@@ -1468,15 +1474,19 @@ class MapPlotWidget(QtWidgets.QWidget):
             return
         lat, lon = here
         text = f'{geography.format_lat(lat)}  {geography.format_lon(lon)}    ({lat:.5f}, {lon:.5f})'
-        station = self.stations.text_at(point.x(), point.y())
-        self.status.setText('    '.join(([station] if station else []) + [text]
+        found = [t for t in (self.stations.text_at(point.x(), point.y()), self.events.text_at(point.x(), point.y())) if t]
+        self.status.setText('    '.join(found + [text]
                                         + self.layer_values(point.x(), point.y())))
 
     # --- tools ---
     def mouse_clicked(self, event):
-        if not self.measure.active or event.button() != QtCore.Qt.MouseButton.LeftButton:
+        if event.button() != QtCore.Qt.MouseButton.LeftButton or \
+                not self.viewbox.sceneBoundingRect().contains(event.scenePos()):
             return
-        if not self.viewbox.sceneBoundingRect().contains(event.scenePos()):
+        if not self.measure.active:
+            point = self.viewbox.mapSceneToView(event.scenePos())
+            if self.events.clicked(point.x(), point.y()):
+                event.accept()
             return
         event.accept()
         if event.double():              # the first click of it has added the last point
@@ -1592,6 +1602,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         """Raster layers, shoreline and graticule for the current view."""
         self.update_rasters()
         self.stations.draw_names()
+        self.events.draw_names()
         region = self.view_region()
         if region is None:
             return
@@ -1688,6 +1699,7 @@ class MapPlotWidget(QtWidgets.QWidget):
             track.redraw(self.projection)
         if self.stations.update() or changed:
             self.measure.refresh()
+        self.events.update()
         self.update_track_colorbars()
         if changed and self.config.follow:
             self.follow_track()

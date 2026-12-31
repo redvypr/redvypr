@@ -92,6 +92,13 @@ The state is computed from the events that are loaded, the stations themselves a
 for the next cruise: unload the library with the old events. An event keeps the planned position of its station, also if the station
 is moved or removed afterwards.
 
+An event does not need a station. *Events*, *New event here* creates one at the clicked position, *New event at <ship>* one
+at the latest position of a track. The dialog asks for name, type, start, end and comment and offers a station which is
+less than 2 km away. An event is running (its end is open), a moment (e.g. a note) or has an end. It is shown as a
+diamond: orange while it is running, grey afterwards, with a line to its end position. The menu of the
+diamond (right click) ends, edits or removes it, a left click shows the details. Events at a station which is on the map are
+shown by the station only. An event that was started at a ship gets the position of the ship as its end position.
+
 The device ``event`` (Measurement) shows and edits the events and suggests the nearest station. New events go into the library chosen
 there, e.g. ``EMB300_events.yaml``. It has to be saved, like a station library. Only new events follow the live position
 and time, an existing one is changed only by hand or with *Auto update*.

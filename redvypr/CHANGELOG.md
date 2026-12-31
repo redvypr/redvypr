@@ -25,6 +25,8 @@ redvypr changelog
   when redvypr is closed.
 - Single metadata entries can be deleted: `rem_metadata(..., constraint_entries=[{'valid_from': ...}], values=[...])`
   and *Delete entries ...* in the tab *Datastreams* of the Metadata window.
+- Map: events can be created anywhere (*Events*, *New event here*, *New event at <ship>*), not only at stations. They
+  are shown on the map and can be ended, edited and removed there.
 - Metadata libraries can be unloaded. A library can be made for certain item types: other items are not saved into it.
 - New device `test_position` (Test position): lat, lon, course and speed of a simulated ship.
 - Devices can have a readable name (`display_name`), which is shown in "Add Device".
