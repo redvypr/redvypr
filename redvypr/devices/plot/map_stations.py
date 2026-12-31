@@ -16,6 +16,7 @@ from redvypr import geodesy
 from redvypr import items as redvypr_items
 from redvypr import metadata_sources, stations
 from redvypr.devices.plot import map_tools as tools
+from redvypr.stations import same_path
 
 logger = logging.getLogger('redvypr.device.map_stations')
 logger.setLevel(logging.INFO)
@@ -24,10 +25,6 @@ Z_STATIONS = 65         # above the tracks, below the ships
 COLORS = ('#1a7f37', '#8250df', '#bc4c00', '#0969da', '#6e7781', '#a40e26')
 MOST_NAMES = 300        # names drawn at the same time
 NO_LIBRARY = 'no library, only in the configuration'
-
-
-def same_path(a, b) -> bool:
-    return bool(a) == bool(b) and os.path.normcase(os.path.abspath(a or '.')) == os.path.normcase(os.path.abspath(b or '.'))
 
 
 class StationDialog(QtWidgets.QDialog):

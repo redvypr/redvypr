@@ -6,8 +6,10 @@ import time
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
+import yaml
 from PyQt6 import QtWidgets
 
+from redvypr import events, metadata_sources
 from redvypr.devices.measurement import event as event_device
 from redvypr.devices.measurement.event_definitions import EventBaseConfig
 from redvypr.redvypr_main_widget import redvyprMainWidget
@@ -38,21 +40,21 @@ def packet(lat, lon, t):
 
 
 def test_existing_event_keeps_its_values(app):
-    old = EventBaseConfig(name='old', num=1, lat=-60.123456789, lon=-30.5, tstart=T0)
+    old = events.new_event(name='old', num=1, lat=-60.123456789, lon=-30.5, tstart=T0)
     editor = event_device.EventConfigEditor(old)
     saved = []
     editor.config_updated.connect(saved.append)
     editor.new_data([packet(54, 12, T0.timestamp() + 1000)])
     editor.save_to_config()
     assert (saved[0].lat, saved[0].lon, saved[0].tstart, saved[0].tend) == (old.lat, old.lon, T0, None)
-    assert saved[0].uuid == old.uuid and saved[0].tmodified is not None
+    assert saved[0].uuid == old.uuid
     editor.check_live.setChecked(True)
     editor.new_data([packet(54, 12, T0.timestamp() + 1000)])
     assert editor.position == (54, 12) and editor.start.time == T0
 
 
 def test_new_event_follows_the_data(app):
-    editor = event_device.EventConfigEditor(EventBaseConfig(name='CTD 09', num=9), new=True)
+    editor = event_device.EventConfigEditor(events.new_event(name='CTD 09', num=9), new=True)
     saved = []
     editor.config_updated.connect(saved.append)
     assert editor.position is None
@@ -68,7 +70,7 @@ def test_new_event_follows_the_data(app):
 
 
 def test_editor_checks_the_values(app):
-    editor = event_device.EventConfigEditor(EventBaseConfig(name='a', tstart=T0))
+    editor = event_device.EventConfigEditor(events.new_event(name='a', tstart=T0))
     saved = []
     editor.config_updated.connect(saved.append)
     editor.save_to_config()
@@ -113,3 +115,64 @@ def test_live_data_of_a_device(app, main):
     assert main.device.thread_running() and main.device._live
     main.widget.close_tab(1)
     assert not main.device._live and wait_for(app, lambda: not main.device.thread_running())
+
+
+def add(main, **fields):
+    main.widget.on_event_config_updated(events.new_event(**fields))
+
+
+def table(main, column=2):
+    model = main.widget.event_model
+    return [model.data(model.index(i, column)) for i in range(model.rowCount())]
+
+
+def test_events_are_items_in_a_library(app, main, tmp_path, monkeypatch):
+    r, widget = main.r, main.widget
+    add(main, name='first', num=1, tstart=T0, lat=54.5, lon=12)
+    event, = events.of_redvypr(r)
+    assert event.id.endswith(event.uuid[:8]) and event.running and event.position == (54.5, 12)
+    assert [e.name for e in main.device.custom_config.events] == ['first']      # no library yet
+    path = widget.create_library(str(tmp_path / 'EMB300_events.yaml'))
+    assert events.active_library(r) == path == main.device.custom_config.event_library
+    assert r.library_of(event.address) == path and 'not saved' in widget.library_box.currentText()
+    add(main, name='second', num=2)
+    assert table(main) == ['first', 'second'] and events.next_number(events.of_redvypr(r)) == 3
+    widget.save_libraries()
+    assert main.device.custom_config.events == [] and 'not saved' not in widget.library_box.currentText()
+    assert len(events.in_storage(metadata_sources.read_library_storage(path))) == 2
+    # a change is written with its history
+    events.add(r, event.model_copy(update={'tend': T0 + datetime.timedelta(hours=1)}))
+    widget.refresh()
+    assert not events.of_redvypr(r)[0].running and len(events.of_redvypr(r)) == 2
+    assert [e.name for e in main.device.custom_config.events] == ['first']      # not saved
+    widget.event_table.selectRow(1)
+    monkeypatch.setattr(QtWidgets.QMessageBox, 'question', lambda *a: QtWidgets.QMessageBox.StandardButton.Yes)
+    widget.remove_measurement()
+    assert table(main) == ['first']
+
+
+def test_configuration_of_before(app, main, tmp_path):
+    """Events which were stored in the configuration become items, also with the metadata not saved."""
+    old = [dict(EventBaseConfig(name='a', num=3, tstart=T0, tcreated=T0, lat=1, lon=2).model_dump(mode='json')),
+           dict(EventBaseConfig(name='b', num=4, contacts=[{'first_name': 'X'}]).model_dump(mode='json'))]
+    for event in old:
+        event['datastream'] = '@'
+    r = main.r
+    for _i in range(2):
+        r.add_device(devicemodulename='redvypr.devices.measurement.event', custom_config=event_device.DeviceCustomConfig.model_validate({'events': old}))
+        assert sorted(e.name for e in events.of_redvypr(r)) == ['a', 'b']       # not twice
+    found = {e.name: e for e in events.of_redvypr(r)}
+    assert (found['a'].num, found['a'].position, found['a'].uuid) == (3, (1, 2), old[0]['uuid'])
+    assert found['b'].contacts[0]['first_name'] == 'X'
+    fname = str(tmp_path / 'config.yaml')
+    r.save_config(fname, add_metadata=False)
+    with open(fname) as f:
+        saved = yaml.safe_load(f)
+    again = saved['devices'][-1]['custom_config']['events']
+    assert sorted(e['name'] for e in again) == ['a', 'b']
+    # read in another instance
+    other = redvyprMainWidget(width=800, height=600, hostname='events2')
+    r2 = other.redvypr_widget.redvypr
+    r2.load_config(fname)
+    assert wait_for(app, lambda: len(events.of_redvypr(r2)) == 2)
+    assert {e.id for e in events.of_redvypr(r2)} == {e.id for e in found.values()}

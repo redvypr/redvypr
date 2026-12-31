@@ -85,15 +85,6 @@ class EventBaseConfig(pydantic.BaseModel):
     attachments: typing.List[AttachmentMetadata] = pydantic.Field(default_factory=list,
                                                   description="Attachments of files like photos, reports etc.")
 
-    def create_redvypr_address(self) -> 'RedvyprAddress':
-        caldate = self.calibration_date.isoformat()
-        series = self.series
-        astr = f"@i:calibration and calibration_type=='{self.calibration_type}' and calibration_date==dt({caldate}) and manufacturer_sn=='{self.manufacturer_sn}'"
-        if len(series) > 0:
-            astr += f" and series=='{series}'"
-        raddr = RedvyprAddress(astr)
-        return raddr
-
     @field_validator('tstart', 'tend', 'tcreated', 'tmodified')
     @classmethod
     def ensure_utc(cls, v):

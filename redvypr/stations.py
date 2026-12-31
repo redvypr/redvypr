@@ -8,6 +8,7 @@ import copy
 import csv
 import io
 import json
+import os
 import re
 import time
 import typing
@@ -55,28 +56,34 @@ def in_storage(storage: dict) -> typing.List[Station]:
             if isinstance(s, Station) and s.position is not None]
 
 
-def of_redvypr(redvypr) -> typing.List[Station]:
-    """The stations of a redvypr instance. Only their part of the metadata is copied."""
-    storage = {}
+def same_path(a, b) -> bool:
+    return bool(a) == bool(b) and os.path.normcase(os.path.abspath(a or '.')) == os.path.normcase(os.path.abspath(b or '.'))
+
+
+def storage_of_type(redvypr, itemtype: str) -> dict:
+    """A copy of the part of the metadata of a redvypr instance which belongs to one item type."""
     for _i in range(5):
         try:
             metadata = redvypr.deviceinfo_all.get('metadata', {})
-            storage = {a: copy.deepcopy(metadata[a]) for a in list(metadata)
-                       if f"'{Station.ITEMTYPE}'" in a and a in metadata}
-            break
+            return {a: copy.deepcopy(metadata[a]) for a in list(metadata) if f"'{itemtype}'" in a and a in metadata}
         except (RuntimeError, KeyError):        # changed by the distribution thread while copying
             time.sleep(0.001)
-    return in_storage(storage)
+    return {}
 
 
-def libraries(redvypr) -> list:
-    """The loaded libraries made for stations, then the ones which contain stations."""
+def of_redvypr(redvypr) -> typing.List[Station]:
+    """The stations of a redvypr instance."""
+    return in_storage(storage_of_type(redvypr, Station.ITEMTYPE))
+
+
+def libraries(redvypr, itemtype: str = Station.ITEMTYPE) -> list:
+    """The loaded libraries made for stations (or another item type), then the ones which contain some."""
     made_for, others = [], []
     for path in redvypr.metadata_libraries:
-        if Station.ITEMTYPE in (metadata_sources.library_itemtypes(path) or []):
+        if itemtype in (metadata_sources.library_itemtypes(path) or []):
             made_for.append(path)
-        elif any((redvypr_items.parse_item_address(a) or ('',))[0] == Station.ITEMTYPE
-                 for a in redvypr.library_addresses(path) if f"'{Station.ITEMTYPE}'" in a):
+        elif any((redvypr_items.parse_item_address(a) or ('',))[0] == itemtype
+                 for a in redvypr.library_addresses(path) if f"'{itemtype}'" in a):
             others.append(path)
     return made_for + others
 

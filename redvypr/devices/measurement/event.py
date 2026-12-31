@@ -1,22 +1,21 @@
 import datetime
 import math
+import os
 from PyQt6 import QtWidgets, QtCore, QtGui
 import logging
 import sys
 
-import redvypr.metadata
 from redvypr.device import RedvyprDeviceCustomConfig, RedvyprDevice
-from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetStartonly, RedvyprdevicewidgetSimple
-from redvypr.widgets.redvypr_metadata_widget import MetadataWidget
-from redvypr.widgets.redvypr_address_widget import RedvyprAddressWidget, RedvyprMultipleAddressesWidget
+from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetStartonly
+from redvypr.widgets.redvypr_address_widget import RedvyprAddressWidget
 from redvypr.redvypr_datadict import check_for_command
-from .event_definitions import EventBaseConfig, DatastreamBaseConfig
+from redvypr.widgets.redvypr_items_widget import LIBRARY_FILTER, unload_with_question
+from .event_definitions import EventBaseConfig
 import pydantic
 import typing
 import qtawesome
-import uuid
 import re
-from redvypr import geodesy
+from redvypr import events, geodesy, stations
 from redvypr.redvypr_address import RedvyprAddress
 
 logging.basicConfig(stream=sys.stderr)
@@ -32,7 +31,9 @@ class DeviceBaseConfig(pydantic.BaseModel):
 
 
 class DeviceCustomConfig(RedvyprDeviceCustomConfig):
-    events: typing.List[EventBaseConfig] = pydantic.Field(default_factory=list)
+    events: typing.List[EventBaseConfig] = pydantic.Field(
+        default_factory=list, description='Copies of the events which are not in a library file')
+    event_library: typing.Optional[str] = pydantic.Field(default=None, description='Library into which new events are saved')
 
 
 def start(device_info, config=None, dataqueue=None, datainqueue=None, statusqueue=None):
@@ -82,75 +83,31 @@ class Device(RedvyprDevice):
         elif not wanted and self.thread_running():
             self.thread_stop()
 
-    def create_address_string_from_event(self, event):
-        address_str = f"@i:event__{event.uuid} and d:event_metadata"
-        return address_str
-    def add_event_to_metadata(self, event):
-        funcname = __name__ + '.add_event_to_metadata()'
-        print(f"{funcname}")
-        #print(f"Measurement:{measurement}")
-        address_str = self.create_address_string_from_event(event)
-        meta_address = RedvyprAddress(address_str)
-        meta_address_str = meta_address.to_address_string()
-        metadata = event.model_dump()
-        #print("Adding metadata",metadata)
-        self.redvypr.set_metadata(meta_address_str, metadata=metadata)
-        # Try to remove the measurement metadata entries in all datastreams
-        self.redvypr.rem_metadata("@", metadata_keys=[meta_address_str], mode="matches")
-        for addr_datastream, metadata_datastream in metadata["datastreams"].items():
-            print(f"Adding metadata to datastream {addr_datastream}")
-            #print("Metadata",metadata_datastream)
-            #metadata_datastream_submit = {meta_address_str:metadata_datastream}
-            # Do not send the whole metadata, but a link to the metadata
-            metadata_datastream_submit = {meta_address_str:f'["datastreams"][{addr_datastream}]'}
-            #print("Adding",metadata_datastream_submit)
-            self.redvypr.set_metadata(addr_datastream,metadata=metadata_datastream_submit)
-
-    def load_events_from_metadata(self):
+    # --- the events are items of the metadata (redvypr.events) ---
+    def take_over_config_events(self):
         """
-        Retrieves all event metadata from redvypr and reconstructs Event objects.
-        Returns a list of validated event objects.
+        Writes the events of the configuration into the metadata, with the time of their last change: a newer
+        state in the metadata stays.
         """
-        funcname = __name__ + '.load_events_from_metadata()'
-        print(f"{funcname}")
-
-        # 1. Define the search pattern based on your address string logic
-        # We look for anything starting with 'event__' and containing 'event_metadata'
-        search_pattern = "@d:event_metadata"
-
-        # 2. Fetch all matching metadata from redvypr
-        # This returns a dict: {address_string: metadata_dict}
-        all_metadata = redvypr.get_metadata(search_pattern)
-
-        events = []
-
-        if not all_metadata:
-            print("No events found in metadata.")
-            return events
-
-        for addr_str, metadata_content in all_metadata.items():
+        known = {e.id: e for e in events.of_redvypr(self.redvypr)}
+        for config in self.custom_config.events:
             try:
-                # 3. Reconstruct the object via Pydantic
-                # Since you saved it using model_dump(), model_validate() is the safest way back
-                # Replace 'EventBaseConfig' with your actual Pydantic model class name
-                event_obj = EventBaseConfig.model_validate(metadata_content)
-                events.append(event_obj)
-                print(f"Successfully loaded event: {event_obj.uuid}")
+                event = events.from_config(config)
+            except ValueError:
+                logger.warning(f'Event {config.name} ({config.uuid}) is not valid', exc_info=True)
+                continue
+            old = known.get(event.id)
+            if old is None or (event.tmodified and old.tmodified and event.tmodified > old.tmodified):
+                t = event.tmodified or event.tcreated or event.tstart or datetime.datetime.now(datetime.timezone.utc)
+                self.redvypr.add_items([event], valid_from=t, library=events.active_library(self.redvypr))
 
-            except Exception as e:
-                print(f"Error validating event metadata at {addr_str}: {e}")
-
-        return events
-
-    def rem_event_from_metadata(self, event):
-        funcname = __name__ + '.rem_measurement_from_metadata()'
-        print(f"{funcname}")
-        address_str = self.create_address_string_from_event(event)
-        # Delete the whole entry
-        print(f"Deleting metadata entry for event:{address_str}")
-        self.redvypr.rem_metadata(address_str, metadata_keys=[], constraint_entries=[])
-        for addr_datastream, metadata_datastream in event.datastreams.items():
-            self.redvypr.rem_metadata(addr_datastream, metadata_keys=[address_str])
+    def list_events(self) -> list:
+        """The events of the metadata. The ones which are not in a library file are also kept in the configuration."""
+        found = events.of_redvypr(self.redvypr)
+        unsaved = set(self.redvypr.library_unsaved())
+        self.custom_config.events[:] = [EventBaseConfig.model_validate(e.model_dump(exclude_none=True))
+                                        for e in found if e.address in unsaved or self.redvypr.library_of(e.address) is None]
+        return found
 
 
 class EventTableModel(QtCore.QAbstractTableModel):
@@ -167,9 +124,9 @@ class EventTableModel(QtCore.QAbstractTableModel):
         "lat": "Latitude"
     }
 
-    def __init__(self, events: typing.List[EventBaseConfig]):
+    def __init__(self, event_list=()):
         super().__init__()
-        self.event_list = events
+        self.event_list = list(event_list)
         self._all_columns = list(self.COLUMN_MAP.keys())
 
     def rowCount(self, parent=QtCore.QModelIndex()):
@@ -191,6 +148,8 @@ class EventTableModel(QtCore.QAbstractTableModel):
             return val.strftime('%Y-%m-%d %H:%M')
         if val is None:
             return ""
+        if isinstance(val, float):
+            return f'{val:.5f}'
         return str(val)
 
     def headerData(self, section, orientation, role):
@@ -198,8 +157,10 @@ class EventTableModel(QtCore.QAbstractTableModel):
             return self.COLUMN_MAP[self._all_columns[section]]
         return None
 
-    def refresh(self):
-        self.layoutChanged.emit()
+    def set_events(self, event_list):
+        self.beginResetModel()
+        self.event_list = list(event_list)
+        self.endResetModel()
 
 def to_qdatetime(t: datetime.datetime) -> QtCore.QDateTime:
     return QtCore.QDateTime.fromSecsSinceEpoch(math.floor(t.timestamp()), QtCore.Qt.TimeSpec.UTC)
@@ -219,7 +180,7 @@ class TimeControl(QtWidgets.QWidget):
         self.edit.setTimeSpec(QtCore.Qt.TimeSpec.UTC)
         self.edit.setDisplayFormat("yyyy-MM-dd HH:mm:ss 'UTC'")
         self.step = QtWidgets.QDoubleSpinBox(minimum=0, maximum=9999, value=10)
-        self.step.setFixedWidth(60)
+        self.step.setFixedWidth(100)
         self.unit = QtWidgets.QComboBox()
         self.unit.addItems(list(self.UNITS))
         self.earlier, self.later = QtWidgets.QPushButton('-'), QtWidgets.QPushButton('+')
@@ -294,7 +255,7 @@ class EventConfigEditor(QtWidgets.QWidget):
     config_updated = QtCore.pyqtSignal(object)
     request_close = QtCore.pyqtSignal()
 
-    def __init__(self, config: EventBaseConfig, parent=None, device=None, new=False):
+    def __init__(self, config: events.Event, parent=None, device=None, new=False):
         super().__init__(parent)
         self.device = device
         self.new = new
@@ -325,7 +286,7 @@ class EventConfigEditor(QtWidgets.QWidget):
         self.base_form = QtWidgets.QFormLayout(base_group)
         self.edit_name = QtWidgets.QLineEdit()
         self.combo_type = QtWidgets.QComboBox(editable=True)
-        self.combo_type.addItems(EventBaseConfig.default_event_types)
+        self.combo_type.addItems(events.EVENT_TYPES)
         self.edit_num = QtWidgets.QSpinBox(minimum=0, maximum=99999)
         self.edit_description = QtWidgets.QLineEdit()
         self.base_form.addRow('Event Name:', self.edit_name)
@@ -334,7 +295,7 @@ class EventConfigEditor(QtWidgets.QWidget):
         self.base_form.addRow('Description:', self.edit_description)
         self.layout.addWidget(base_group)
 
-        self.time_sec, time_content = self.create_section('Time & Duration', checked=True)
+        self.time_sec, time_content = self.create_section('Time && Duration', checked=True)
         form = QtWidgets.QFormLayout(time_content)
         self.start = TimeControl(self.choose_address)
         self.end = TimeControl(self.choose_address)
@@ -343,7 +304,7 @@ class EventConfigEditor(QtWidgets.QWidget):
         form.addRow('End:', self.end)
         self.layout.addWidget(self.time_sec)
 
-        self.loc_sec, loc_content = self.create_section('Location & Coordinates', checked=True)
+        self.loc_sec, loc_content = self.create_section('Location && Coordinates', checked=True)
         self.location_form = form = QtWidgets.QFormLayout(loc_content)
         self.edit_loc = QtWidgets.QLineEdit()
         self.edit_lat = QtWidgets.QLineEdit(placeholderText='54.5083 or 54 30.5 N, empty: unknown')
@@ -400,7 +361,7 @@ class EventConfigEditor(QtWidgets.QWidget):
 
     # --- fields ---
     def load_config_into_ui(self):
-        self.edit_name.setText(self.config.name)
+        self.edit_name.setText(self.config.name or '')
         self.combo_type.setCurrentText(self.config.eventtype)
         self.edit_num.setValue(self.config.num)
         self.edit_description.setText(self.config.description or '')
@@ -437,14 +398,14 @@ class EventConfigEditor(QtWidgets.QWidget):
         start, end = self.start.time, self.end.time
         if start is not None and end is not None and end < start:
             raise ValueError('The end is before the start')
-        return {'name': self.edit_name.text(), 'eventtype': self.combo_type.currentText(), 'num': self.edit_num.value(),
+        return {'name': self.edit_name.text().strip() or None, 'eventtype': self.combo_type.currentText(), 'num': self.edit_num.value(),
                 'description': self.edit_description.text().strip() or None, 'tstart': start, 'tend': end,
                 'location': self.edit_loc.text().strip() or None, 'lat': lat, 'lon': lon}
 
     def save_to_config(self, close_after: bool = True):
         """Validates the values and emits the event."""
         try:
-            values = {**self.config.model_dump(), **self.fields(), 'tmodified': datetime.datetime.now(datetime.timezone.utc)}
+            values = {**self.config.model_dump(), **self.fields()}
             event = type(self.config).model_validate(values)
         except ValueError as e:         # also the ValidationError of pydantic
             self.message.setText(str(e))
@@ -459,10 +420,9 @@ class EventConfigEditor(QtWidgets.QWidget):
     def _prepare_next_event(self, saved):
         """A new event with the next number, the other fields as in the last one."""
         number = saved.num + 1
-        name = re.sub(rf'(?<!\d)0*{saved.num}$', lambda m: str(number).zfill(len(m.group())), saved.name)
-        self.config = saved.model_copy(update={
-            'uuid': str(uuid.uuid4()), 'num': number, 'name': name, 'tstart': None, 'tend': None, 'lat': None, 'lon': None,
-            'tcreated': datetime.datetime.now(datetime.timezone.utc), 'tmodified': None})
+        name = re.sub(rf'(?<!\d)0*{saved.num}$', lambda m: str(number).zfill(len(m.group())), saved.name or '')
+        kept = saved.model_dump(exclude={'id', 'uuid', 'tstart', 'tend', 'lat', 'lon', 'tcreated', 'tmodified', 'attachments'})
+        self.config = events.new_event(**{**kept, 'num': number, 'name': name})
         self.new = True
         self.load_config_into_ui()
         self.begin_live()
@@ -579,7 +539,13 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
         # Setup Permanent Dashboard Tabs
         self.setup_event_list_dashboard()  # Permanent Tab 0
 
-        #self.redvypr.metadata_changed_signal.connect(self.check_for_remote_measurements)
+        self._dirty, self._library_state = False, None
+        self.device.take_over_config_events()
+        self.refresh()
+        self.device.redvypr.metadata_changed_signal.connect(self._metadata_changed)
+        self.refresh_timer = QtCore.QTimer(self)
+        self.refresh_timer.timeout.connect(self._refresh_if_changed)
+        self.refresh_timer.start(1000)
 
 
     def setup_event_list_dashboard(self):
@@ -591,8 +557,7 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
 
         # Tabelle und Model initialisieren
         self.event_table = QtWidgets.QTableView()
-        # Wir nutzen die Liste direkt aus der custom_config
-        self.event_model = EventTableModel(self.custom_config.events)
+        self.event_model = EventTableModel()
         self.event_table.setModel(self.event_model)
 
         # Header-Kontextmenü für Spalten-Sichtbarkeit
@@ -627,23 +592,24 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
         rem_m_btn.setIcon(qtawesome.icon('fa5s.trash-alt'))
         rem_m_btn.clicked.connect(self.remove_measurement)
 
-        sync_btn = QtWidgets.QPushButton(" Sync to Metadata")
-        sync_btn.setIcon(qtawesome.icon('fa5s.sync'))
-        sync_btn.setToolTip("Upload all local events to Redvypr metadata")
-        sync_btn.clicked.connect(self.sync_events_to_remote)
-
-        load_btn = QtWidgets.QPushButton(" Load from Metadata")
-        load_btn.setIcon(qtawesome.icon('fa5s.cloud-download-alt'))
-        load_btn.setToolTip("Fetch all events from Redvypr metadata")
-        load_btn.clicked.connect(self.load_events_from_remote)
-
-        btn_lay.addWidget(sync_btn)
-        btn_lay.addWidget(load_btn)
         btn_lay.addWidget(add_m_btn)
         btn_lay.addWidget(rem_m_btn)
 
         m_lay.addWidget(self.event_table)
         m_lay.addLayout(btn_lay)
+        library_lay = QtWidgets.QHBoxLayout()
+        self.library_box = QtWidgets.QComboBox()
+        self.library_box.setToolTip('Library into which new events are saved')
+        self.library_box.activated.connect(lambda _i: self.set_library(self.library_box.currentData()))
+        library_lay.addWidget(QtWidgets.QLabel('Library of new events'))
+        library_lay.addWidget(self.library_box, 1)
+        self.library_buttons = {}
+        for name, function in (('New ...', self.create_library_dialog), ('Load ...', self.load_library_dialog),
+                               ('Save', self.save_libraries), ('Unload', self.unload_library)):
+            button = self.library_buttons[name] = QtWidgets.QPushButton(name)
+            button.clicked.connect(lambda _c=False, f=function: f())
+            library_lay.addWidget(button)
+        m_lay.addLayout(library_lay)
         layout.addWidget(m_group)
 
         self.tabs.addTab(container, qtawesome.icon('fa5s.layer-group'), "Events")
@@ -675,73 +641,122 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
             idx = self.event_model._all_columns.index(name)
             self.event_table.setColumnHidden(idx, True)
 
+    def selected_events(self) -> list:
+        return [self.event_model.event_list[i.row()] for i in self.event_table.selectionModel().selectedRows()]
+
     def remove_measurement(self):
-        indices = self.event_table.selectionModel().selectedRows()
-        if not indices:
+        found = self.selected_events()
+        if not found:
             return
+        text = f'event {found[0].name or found[0].num}' if len(found) == 1 else f'{len(found)} events'
+        if QtWidgets.QMessageBox.question(self, 'Remove events', f'Remove {text} with the history?') == \
+                QtWidgets.QMessageBox.StandardButton.Yes:
+            for event in found:
+                self.device.redvypr.remove_item(event.ref)
+            self.refresh()
 
-        # Von hinten löschen, damit die Indices stabil bleiben
-        for index in sorted(indices, reverse=True):
-            del self.custom_config.events[index.row()]
+    # --- events and libraries ---
+    def _metadata_changed(self):
+        self._dirty = True
 
-        self.event_model.refresh()
+    def _refresh_if_changed(self):
+        if self._dirty:
+            self.refresh()
+        elif self.isVisible():
+            self.update_libraries()         # e.g. saved in the Metadata window
 
-    def sync_events_to_remote(self):
-        """Push all local events from custom_config to the Redvypr metadata store."""
-        if not self.custom_config.events:
-            QtWidgets.QMessageBox.information(self, "Sync", "No local events to sync.")
-            return
+    def refresh(self):
+        """Reads the events of the metadata, the selection stays."""
+        self._dirty = False
+        found = self.device.list_events()
+        if [e.model_dump() for e in found] != [e.model_dump() for e in self.event_model.event_list]:
+            selected = {e.id for e in self.selected_events()}
+            self.event_model.set_events(found)
+            mode = QtCore.QItemSelectionModel.SelectionFlag.Select | QtCore.QItemSelectionModel.SelectionFlag.Rows
+            for i, event in enumerate(found):
+                if event.id in selected:
+                    self.event_table.selectionModel().select(self.event_model.index(i, 0), mode)
+        self.update_libraries()
 
-        reply = QtWidgets.QMessageBox.question(
-            self, "Sync Metadata",
-            f"Do you want sync {len(self.custom_config.events)} events to metadata?",
-            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No
-        )
+    def update_libraries(self):
+        r = self.device.redvypr
+        found, active = events.libraries(r), events.active_library(r)
+        changes = [len(r.library_unsaved_of(p)) for p in found]
+        state = [r.library_label(p) + (f' ({n} not saved)' if n else '') for p, n in zip(found, changes)], found, active
+        if state != self._library_state:
+            self._library_state = state
+            self.library_box.clear()
+            for label, path in zip(state[0], found):
+                self.library_box.addItem(label, path)
+            if not found:
+                self.library_box.addItem('no library, only in the configuration', None)
+            self.library_box.setCurrentIndex(max(self.library_box.findData(active), 0))
+            self.library_buttons['Unload'].setEnabled(bool(found))
+        self.library_buttons['Save'].setEnabled(any(changes))
 
-        if reply == QtWidgets.QMessageBox.StandardButton.Yes:
+    def set_library(self, path):
+        self.custom_config.event_library = path
+        self.update_libraries()
+
+    def _folder(self) -> str:
+        active = events.active_library(self.device.redvypr)
+        return os.path.dirname(active) if active else ''
+
+    def create_library(self, path):
+        """Creates a library for events. The events which are in no library are saved into it."""
+        r = self.device.redvypr
+        free = [e.address for e in events.of_redvypr(r) if r.library_of(e.address) is None]
+        path = events.create_library(r, path)
+        if free:
+            r.set_entries_library(free, path)
+        self.set_library(path)
+        self.refresh()
+        return path
+
+    def create_library_dialog(self):
+        path, _filter = QtWidgets.QFileDialog.getSaveFileName(
+            self, 'New event library', os.path.join(self._folder(), 'events.yaml'), 'YAML (*.yaml)',
+            options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
+        if path:
             try:
-                for event in self.custom_config.events:
-                    # Calling the method we defined in the Device class earlier
-                    self.device.add_event_to_metadata(event)
-                QtWidgets.QMessageBox.information(self, "Success",
-                                                  "Metadata sync complete.")
+                self.create_library(path if path.lower().endswith(('.yaml', '.yml')) else path + '.yaml')
+            except FileExistsError:
+                QtWidgets.QMessageBox.warning(self, 'New event library', f'{path} exists already. Load it, or choose '
+                                              'another name.')
+            except OSError as e:
+                QtWidgets.QMessageBox.critical(self, 'New event library', str(e))
+
+    def load_library(self, path):
+        self.device.redvypr.load_metadata_library(path)
+        if any(stations.same_path(path, p) for p in events.libraries(self.device.redvypr)):
+            self.set_library(path)
+        self.refresh()
+
+    def load_library_dialog(self):
+        path, _filter = QtWidgets.QFileDialog.getOpenFileName(self, 'Load event library', self._folder(), LIBRARY_FILTER)
+        if path:
+            try:
+                self.load_library(path)
             except Exception as e:
-                QtWidgets.QMessageBox.critical(self, "Error", f"Sync failed: {e}")
+                logger.warning(f'{path} not loaded', exc_info=True)
+                QtWidgets.QMessageBox.critical(self, 'Load event library', f'{path} is not loaded: {e}')
 
-    def load_events_from_remote(self):
-        """Fetch events from Redvypr metadata and merge them into the local list."""
-        try:
-            # Using the 'load' method from the Device class
-            remote_events = self.device.load_events_from_metadata()
+    def save_libraries(self):
+        """Saves all libraries with changed events."""
+        r = self.device.redvypr
+        for path in events.libraries(r):
+            if r.library_unsaved_of(path):
+                try:
+                    r.save_metadata_library(path)
+                except Exception as e:
+                    logger.warning(f'{path} not saved', exc_info=True)
+                    QtWidgets.QMessageBox.critical(self, 'Event library', f'{path} is not saved: {e}')
+        self.refresh()
 
-            if not remote_events:
-                QtWidgets.QMessageBox.information(self, "Load",
-                                                  "No events found in metadata")
-                return
-
-            # Avoid duplicates by checking UUIDs
-            local_uuids = [e.uuid for e in self.custom_config.events]
-            new_count = 0
-
-            for r_event in remote_events:
-                if r_event.uuid not in local_uuids:
-                    self.custom_config.events.append(r_event)
-                    new_count += 1
-                else:
-                    # Optional: Update existing local event with remote data
-                    idx = local_uuids.index(r_event.uuid)
-                    self.custom_config.events[idx] = r_event
-
-            if new_count > 0 or remote_events:
-                self.event_model.refresh()
-                QtWidgets.QMessageBox.information(
-                    self, "Load Complete",
-                    f"Loaded {len(remote_events)} events ({new_count} were new)."
-                )
-
-        except Exception as e:
-            QtWidgets.QMessageBox.critical(self, "Error",
-                                           f"Failed to load metadata: {e}")
+    def unload_library(self):
+        path = self.library_box.currentData()
+        if path and unload_with_question(self, self.device.redvypr, path):
+            self.refresh()
 
     # --- Measurement Logic ---
 
@@ -750,13 +765,8 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
         if new:
             # Erstelle ein neues Event-Objekt mit Standardwerten
             # Wir berechnen die nächste Nummer basierend auf der Liste
-            next_num = max([e.num for e in self.custom_config.events],
-                           default=0) + 1
-            event_to_edit = EventBaseConfig(
-                name=f"New Event {next_num}",
-                num=next_num,
-                tcreated=datetime.datetime.now(datetime.timezone.utc)
-            )
+            next_num = events.next_number(self.event_model.event_list)
+            event_to_edit = events.new_event(name=f"New Event {next_num}", num=next_num)
         else:
             # Bestehendes Event aus der Auswahl holen
             index = self.event_table.currentIndex()
@@ -764,7 +774,7 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
                 QtWidgets.QMessageBox.information(self, "Selection",
                                                   "Please select an event to edit.")
                 return
-            event_to_edit = self.custom_config.events[index.row()]
+            event_to_edit = self.event_model.event_list[index.row()]
 
         # Den Editor instanziieren (wir nutzen die Klasse von vorhin)
         editor = EventConfigEditor(config=event_to_edit, device=self.device, new=new)
@@ -782,18 +792,10 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
         new_tab_index = self.tabs.addTab(editor, icon, title)
         self.tabs.setCurrentIndex(new_tab_index)
 
-    def on_event_config_updated(self, updated_config):
-        """Replaces the event with the same uuid, or adds a new one."""
-        events = self.custom_config.events
-        for i, event in enumerate(events):
-            if event.uuid == updated_config.uuid:
-                events[i] = updated_config
-                break
-        else:
-            events.append(updated_config)
-
-        # Tabelle im Haupt-Tab aktualisieren
-        self.event_model.refresh()
+    def on_event_config_updated(self, event):
+        """Writes a new or changed event into the metadata."""
+        events.add(self.device.redvypr, event)
+        self.refresh()
 
     def close_active_editor_tab(self, widget):
         """Schließt den Tab, der das spezifische Widget enthält."""
