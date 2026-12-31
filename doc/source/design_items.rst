@@ -584,20 +584,26 @@ Three kinds live at special addresses: **items** (things, with their tree),
 sensors, found by serial number and type). Item libraries (files and
 directories) hold exactly these three kinds; all other metadata (units of
 channels, the setup of a device, ...) stay in the instance and the data
-databases.
+databases. An item is an entry with a type and a unique name: things, but also
+stations and events (``Item.HIDDEN_FIELDS`` leaves the fields of things out of
+their form).
+
+The window shows this as two areas: **Datastreams & Setup** (what describes the
+data of this redvypr, saved in the configuration) and **Library** (what is used
+in several configurations, saved in library files).
 
 One entry point "Metadata" (button in the main window, Tools menu
 "Metadata ..."; it replaces "Edit Metadata" and "Items") with a bar shared by
 all tabs (libraries: load file/folder, save as, list; "Save libraries";
 "Git ..."; the state time) and the tabs:
 
-* **Generic**: the metadata table (``RedvyprMetadataTable``: address, key,
+* **Datastreams** (area Datastreams & Setup): the metadata table (``RedvyprMetadataTable``: address, key,
   value, validity, sortable, filters in the column heads, new entries),
   without the entries of items, item types and calibrations unless the box
   "Items, item types, calibrations" is ticked; "Query ..." opens the query
   tool (``MetadataWidget``: an address at a time or as a timeline; Tools
   menu "Query metadata ...").
-* **Items**: the Items window embedded (tree or flat list, form, history,
+* **Items** (area Library): the Items window embedded (tree or flat list, form, history,
   calibrations and attachments of the item).
 * **Item types**: the type editor; "From item" takes the item selected in
   the tab Items; "Show items" shows the items of the type in the tab Items
@@ -645,7 +651,7 @@ kind and no folder scheme for them (a measurement is small and has its
 database; if they are wanted in a library later: one file per measurement,
 YAML or SQLite by its suffix).
 
-"Add metadata ..." in the tab Generic: datastream (chosen, preset from the
+"Add metadata ..." in the tab Datastreams: datastream (chosen, preset from the
 selected row), scope (all data, host, device, channel: ``scope_address()``
 leaves the run-specific parts out), key, value, valid from (default now),
 optional until and the box "persistent" (on); ``Redvypr.add_metadata(...,

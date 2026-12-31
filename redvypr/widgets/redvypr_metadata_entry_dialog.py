@@ -1,5 +1,5 @@
 """
-Dialog for metadata of a datastream (Metadata window, tab Generic, "Add metadata ...").
+Dialog for metadata of a datastream (Metadata window, tab Datastreams, "Add metadata ...").
 
 Scope: all data, the host, the device or the channel of a datastream, e.g. the location or the user
 of a host from a time on; the address is made by redvypr.metadata.scope_address(). An entry marked

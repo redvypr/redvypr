@@ -49,6 +49,11 @@ class Quantity(pydantic.BaseModel):
     date: typing.Optional[str] = None
 
 
+#: Fields which only make sense for things, see Item.HIDDEN_FIELDS
+FIELDS_OF_THINGS = ('sn', 'owner', 'custodian', 'date_produced', 'manufacturer', 'mpn', 'batch', 'hw_revision', 'order',
+                    'parent', 'slot', 'built_into', 'deviceid', 'sensorid', 'device')
+
+
 class Item(pydantic.BaseModel):
     """
     Generic item. Specific types derive from it, set ITEMTYPE and REVISION and
@@ -67,6 +72,8 @@ class Item(pydantic.BaseModel):
     # {slot: {'accepts': [itemtypes], 'label': text}}. Only a suggestion for the
     # slot of an item (see slot_options()); 'accepts' empty/missing: any type.
     SLOTS: typing.ClassVar[dict] = {}
+    # Fields a form does not show as long as they are empty, e.g. FIELDS_OF_THINGS for a type which is no thing
+    HIDDEN_FIELDS: typing.ClassVar[tuple] = ()
 
     itemtype: str = pydantic.Field(default='item', description='Type of the item')
     id: str = pydantic.Field(default='', description='Serial number or name, unique per item type')

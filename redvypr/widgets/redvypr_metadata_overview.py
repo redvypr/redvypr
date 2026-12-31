@@ -53,7 +53,7 @@ def open_folder(path: str) -> bool:
 class RedvyprMetadataOverview(QtWidgets.QWidget):
     """Counts, libraries and attachment folder of a redvypr instance."""
 
-    # target: ('items', type or None), ('itemtypes', None), ('calibrations', None), ('generic', None)
+    # target: ('items', type or None), ('itemtypes', None), ('calibrations', None), ('generic', None), ('library', None)
     target_requested = QtCore.pyqtSignal(str, object)
     load_requested = QtCore.pyqtSignal(bool)      # True: a folder
     _git_read = QtCore.pyqtSignal(int, object)
@@ -123,20 +123,22 @@ class RedvyprMetadataOverview(QtWidgets.QWidget):
         self._read_git()
 
     def _show_counts(self, counts):
-        expanded = self.counts.topLevelItemCount() == 0 or self.counts.topLevelItem(0).isExpanded()
+        expanded = self.counts.topLevelItemCount() == 0 or self.counts.topLevelItem(1).child(0).isExpanded()
         self.counts.clear()
 
         def row(parent, text, number, target, arg=None):
             node = QtWidgets.QTreeWidgetItem(parent, [text, str(number)])
             node.setData(0, ROLE_TARGET, (target, arg))
             return node
-        top = row(self.counts, 'Items', sum(counts['items'].values()), 'items')
+        row(self.counts, 'Datastreams & Setup (addresses with metadata)', counts['generic'], 'generic')
+        library = row(self.counts, 'Library', '', 'library')
+        library.setExpanded(True)
+        top = row(library, 'Items', sum(counts['items'].values()), 'items')
         for itemtype, n in counts['items'].items():
             row(top, itemtype, n, 'items', itemtype)
         top.setExpanded(expanded)
-        row(self.counts, 'Item types defined in the libraries', counts['itemtypes'], 'itemtypes')
-        row(self.counts, 'Calibrations', counts['calibrations'], 'calibrations')
-        row(self.counts, 'Generic (addresses with other metadata)', counts['generic'], 'generic')
+        row(library, 'Item types defined in the libraries', counts['itemtypes'], 'itemtypes')
+        row(library, 'Calibrations', counts['calibrations'], 'calibrations')
         self.counts.resizeColumnToContents(1)
 
     def _show_libraries(self, storage):

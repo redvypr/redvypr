@@ -145,10 +145,10 @@ def test_item_list_shows_and_filters_the_library(two):
     assert list(rows()) == ['ntc_sensor/n1']
 
 
-def test_one_library_has_no_library_column(app, tmp_path):
+def test_one_library_has_no_library_filter(app, tmp_path):
     library, _files = inventory(tmp_path, 'one', 'one_files', 'one')
     r = redvypr.Redvypr(hostname='libs1', nogui=True)
     r.load_metadata_library(library)
     widget = RedvyprItemsWidget(r)
     widget.refresh()
-    assert widget.tree.isColumnHidden(5) and widget.library_filter.isHidden()
+    assert not widget.tree.isColumnHidden(5) and widget.library_filter.isHidden()

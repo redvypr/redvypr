@@ -3,17 +3,20 @@ The Metadata window: one entry point for the metadata of redvypr (design note
 doc/source/design_items.rst, section "The Metadata window").
 
 All metadata are entries ``address -> key = value, valid from ... until``.
-Three kinds live at special addresses and have their own tabs:
+The window has two areas:
 
-* **Items** (``@i:'item' and d:'<type>' and di:'<id>'``): things such as
-  loggers, boards, sensors, with their tree, calibrations and attachments;
+**Datastreams & Setup**: everything which describes the data of this redvypr (units of channels, location,
+the setup of a device). It is saved in the configuration.
+
+**Library**: entries with a type and a unique name, which are used in several configurations. They are saved
+in library files:
+
+* **Items** (``@i:'item' and d:'<type>' and di:'<id>'``): loggers, boards, sensors, stations,
+  events, ... with their tree, calibrations and attachments;
 * **Item types** (``@i:'itemtype' and d:'<type>'``): the fields of a type;
 * **Calibrations** (key ``calibration``): calibration results of sensors.
 
-**Generic** shows all other entries (e.g. units of channels, the setup of a
-device), optionally the special ones as well. Item libraries (files and
-directories holding items, item types and calibrations), git and the state
-time are shared by all tabs and are in the bar at the top.
+The libraries, git and the state time are shared by all tabs and are in the bar at the top.
 """
 
 import datetime
@@ -28,11 +31,14 @@ from redvypr.widgets.load_progress import LoadProgress
 
 logger = logging.getLogger('redvypr.widgets.metadata_window')
 
-TABS = ('Overview', 'Generic', 'Items', 'Item types', 'Calibrations')
+SETUP, LIBRARY = 'Datastreams & Setup', 'Library'
+#: The tabs and their tabs
+TABS = {'Overview': (), SETUP: ('Datastreams',), LIBRARY: ('Items', 'Item types', 'Calibrations')}
+OLD_NAMES = {'generic': 'datastreams'}
 
 
 class RedvyprMetadataWindow(QtWidgets.QWidget):
-    """Metadata of a redvypr instance: tabs Overview, Generic, Items, Item types, Calibrations."""
+    """Metadata of a redvypr instance: Overview, Datastreams & Setup, Library (see TABS)."""
 
     def __init__(self, redvypr_instance, parent=None, tab: typing.Optional[str] = None):
         super().__init__(parent)
@@ -112,10 +118,28 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
         self.overview.target_requested.connect(self.open_target)
         self.overview.load_requested.connect(lambda folder: self.load_library(folder=folder))
         self.tabs = QtWidgets.QTabWidget()
-        for widget, name in ((self.overview, 'Overview'), (generic_tab, 'Generic'), (self.items, 'Items'), (self.types, 'Item types'),
-                             (self.calibrations, 'Calibrations')):
-            self.tabs.addTab(widget, name)
-        self.tabs.currentChanged.connect(self._tab_changed)
+        widgets = {'Overview': self.overview, 'Datastreams': generic_tab, 'Items': self.items, 'Item types': self.types,
+                   'Calibrations': self.calibrations}
+        hints = {SETUP: 'Describes the data of this redvypr. Saved in the configuration.',
+                 LIBRARY: 'Can be used in several configurations. Saved in library files; as long as an entry is in no '
+                          'file, it is saved in the configuration.'}
+        self.areas = {}         # name -> its tabs
+        for area, names in TABS.items():
+            if not names:
+                self.tabs.addTab(widgets[area], area)
+                continue
+            inner = self.areas[area] = QtWidgets.QTabWidget()
+            for name in names:
+                inner.addTab(widgets[name], name)
+            inner.currentChanged.connect(lambda _i: self._tab_changed())
+            page = QtWidgets.QWidget()
+            page_layout = QtWidgets.QVBoxLayout(page)
+            hint = QtWidgets.QLabel(hints[area], wordWrap=True)
+            hint.setStyleSheet('color: gray')
+            page_layout.addWidget(hint)
+            page_layout.addWidget(inner, 1)
+            self.tabs.addTab(page, area.replace('&', '&&'))
+        self.tabs.currentChanged.connect(lambda _i: self._tab_changed())
 
         self.status = QtWidgets.QLabel('')
         self.status.setWordWrap(True)
@@ -144,12 +168,26 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
 
     # --- tabs ---
     def show_tab(self, name: str):
-        """Shows a tab by name ('Generic', 'Items', 'Item types', 'Calibrations')."""
-        for i in range(self.tabs.count()):
-            if self.tabs.tabText(i).lower() == name.lower():
+        """Shows a tab by the name of an area or a tab of it ('Datastreams', 'Items', ...), see TABS."""
+        wanted = OLD_NAMES.get(name.lower(), name.lower())
+        for i, (area, names) in enumerate(TABS.items()):
+            if area.lower() == wanted:
                 self.tabs.setCurrentIndex(i)
-                return self.tabs.widget(i)
+                return self.current_tab()[1]
+            for j, inner in enumerate(names):
+                if inner.lower() == wanted:
+                    self.areas[area].setCurrentIndex(j)
+                    self.tabs.setCurrentIndex(i)
+                    return self.current_tab()[1]
         raise ValueError(f'no tab {name!r}, one of {TABS}')
+
+    def current_tab(self) -> tuple:
+        """(name, widget) of the tab which is seen, inside of its area."""
+        area = list(TABS)[self.tabs.currentIndex()]
+        if area not in self.areas:
+            return area, self.tabs.currentWidget()
+        inner = self.areas[area]
+        return TABS[area][inner.currentIndex()], inner.currentWidget()
 
     def open_target(self, target: str, itemtype=None):
         """A number of the overview was clicked."""
@@ -160,7 +198,8 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
             else:
                 self.show_items_of_type(itemtype)
         else:
-            self.show_tab({'itemtypes': 'Item types', 'calibrations': 'Calibrations', 'generic': 'Generic'}[target])
+            self.show_tab({'itemtypes': 'Item types', 'calibrations': 'Calibrations', 'generic': 'Datastreams',
+                           'library': LIBRARY}[target])
 
     def show_item(self, ref: str):
         """Shows an item in the tab Items."""
@@ -206,8 +245,8 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
                 return node
         return None
 
-    def _tab_changed(self, index):
-        w = self.tabs.widget(index)
+    def _tab_changed(self):
+        _name, w = self.current_tab()
         if hasattr(w, 'refresh'):
             try:
                 w.refresh()

@@ -25,6 +25,9 @@ redvypr changelog
 - "Add Device": flat table (Device, Category, Module, Description) or tree, with a text filter;
   double click or Enter adds the device.
 ### Changed
+- Metadata window: two areas, *Datastreams & Setup* (before: Generic, saved in the configuration) and *Library*
+  (items, item types, calibrations, saved in library files). The column Library is always shown, also for entries which
+  are in no file yet. Stations and events do not show fields like manufacturer.
 - Devices renamed: XYPlotDevice -> xy_plot, TablePlotDevice -> table, PcolorPlotDevice -> pcolor_plot,
   plot -> dashboard, rawdatadisp -> rawdata_display, csvwriter -> csv_writer, xlsxwriter -> xlsx_writer,
   netcdfwriter -> netcdf_writer, rawdatawriter -> rawdata_writer, rawdatareplay -> rawdata_replay,

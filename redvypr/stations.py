@@ -26,6 +26,7 @@ class Station(redvypr_items.Item):
     """A named position. The id is the name shown on a map."""
     ITEMTYPE: typing.ClassVar[str] = 'station'
     REVISION: typing.ClassVar[int] = 1
+    HIDDEN_FIELDS: typing.ClassVar[tuple] = redvypr_items.FIELDS_OF_THINGS
     lat: typing.Optional[float] = pydantic.Field(default=None, ge=-90, le=90,
                                                  description='Latitude [degrees, north is positive]')
     lon: typing.Optional[float] = pydantic.Field(default=None, ge=-360, le=360,

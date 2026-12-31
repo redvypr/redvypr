@@ -606,7 +606,7 @@ class redvyprWidget(QtWidgets.QWidget):
 
     def open_metadata_window(self, tab=None):
         """
-        Opens the Metadata window (tabs Overview, Generic, Items, Item types, Calibrations),
+        Opens the Metadata window (Overview, Datastreams & Setup, Library),
         one per redvypr window; tab: the tab to show (default Overview).
         """
         from redvypr.widgets.redvypr_metadata_window import RedvyprMetadataWindow
@@ -623,8 +623,8 @@ class redvyprWidget(QtWidgets.QWidget):
         return win
 
     def open_edit_metadata_widget(self):
-        """The Metadata window at the tab Generic (former 'Edit Metadata')."""
-        return self.open_metadata_window('Generic')
+        """The Metadata window at the tab Datastreams (former 'Edit Metadata')."""
+        return self.open_metadata_window('Datastreams')
 
     def open_items_widget(self):
         """The Metadata window at the tab Items (former 'Items' window)."""

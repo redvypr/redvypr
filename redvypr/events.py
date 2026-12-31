@@ -23,6 +23,7 @@ class Event(redvypr_items.Item):
     """
     ITEMTYPE: typing.ClassVar[str] = 'event'
     REVISION: typing.ClassVar[int] = 1
+    HIDDEN_FIELDS: typing.ClassVar[tuple] = redvypr_items.FIELDS_OF_THINGS
     num: int = pydantic.Field(default=0, description='Event number')
     eventtype: str = pydantic.Field(default='generic', description='e.g. station, mooring, measurement')
     tstart: typing.Optional[datetime.datetime] = pydantic.Field(default=None, description='Start')

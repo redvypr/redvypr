@@ -16,6 +16,7 @@ import typing
 import yaml
 from PyQt6 import QtCore, QtGui, QtWidgets
 
+import redvypr.events, redvypr.stations      # noqa: F401, E401, they register their item types
 import redvypr.items as ritems
 import redvypr.item_types as ritem_types
 import redvypr.metadata_sources as ritem_sources
@@ -27,6 +28,7 @@ logger = logging.getLogger('redvypr.widgets.items')
 ROLE_REF = QtCore.Qt.ItemDataRole.UserRole + 1
 ROLE_SLOT = QtCore.Qt.ItemDataRole.UserRole + 2     # free slot row of the tree: (reference of the owner, slot)
 UTC = datetime.timezone.utc
+NOT_IN_A_FILE = 'not in a file yet'      # in the column Library
 # Fields not edited in the form (address, bookkeeping)
 FORM_SKIP = ('itemtype', 'id', 'type_revision', 'attachments')
 # Fields not edited in the form but in their own tab: taken over from the stored item when saving
@@ -745,7 +747,7 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         self.type_filter.blockSignals(False)
         itemtype = self.type_filter.currentData()
 
-        # with several libraries: a column and a filter for them
+        # the column Library, with several ones also a filter
         libraries = list(self.redvypr.metadata_libraries)
         several = len(libraries) > 1
         current_library = self.library_filter.currentData()
@@ -759,10 +761,19 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         self.library_filter.blockSignals(False)
         self.library_filter.setVisible(several)
         self.library_filter_label.setVisible(several)
-        self.tree.setColumnHidden(5, not several)
         library = self.library_filter.currentData() if several else None
-        of_address = self.redvypr.entry_libraries() if several else {}
+        of_address = self.redvypr.entry_libraries() if libraries else {}
         library_of = {i.ref: of_address.get(i.address) for i in all_items}
+        unsaved = set(self.redvypr.library_unsaved())
+        address_of = {i.ref: i.address for i in all_items}
+
+        def library_text(ref):
+            if ref not in address_of:           # a free slot
+                return ''
+            path = library_of[ref]
+            if path is None:
+                return NOT_IN_A_FILE
+            return labels.get(path, os.path.basename(path)) + (' (not saved)' if address_of[ref] in unsaved else '')
 
         needle = self.search_words()
         full_items = all_items          # the slots are taken from all items, also while searching
@@ -782,7 +793,7 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
                 return nodes[item.ref]
             sn = getattr(item, 'sn', None) or ''
             w = QtWidgets.QTreeWidgetItem([item.ref, str(sn), item.name or '', item.slot or '', item.status or '',
-                                           labels.get(library_of.get(item.ref), '')])
+                                           library_text(item.ref)])
             w.setData(0, ROLE_REF, item.ref)
             nodes[item.ref] = w
             return w
@@ -805,7 +816,7 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
                     self.tree.addTopLevelItem(node(item))
         self._add_slot_rows(full_items, nodes)      # also in the flat list, with a type filter and a search
         for ref, w in nodes.items():               # incl. the rows added for the slots
-            w.setText(5, labels.get(library_of.get(ref), ''))
+            w.setText(5, library_text(ref))
         self.tree.expandAll()
         for c in range(self.tree.columnCount()):
             self.tree.resizeColumnToContents(c)
@@ -966,7 +977,7 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
                            f'{kind}{rev})<br>{item.address}')
         self.title.setToolTip('Click the type to see its definition')
         for key, finfo in cls.model_fields.items():
-            if key in FORM_SKIP:
+            if key in FORM_SKIP or key in cls.HIDDEN_FIELDS and getattr(item, key) in (None, ''):
                 continue
             extra = finfo.json_schema_extra if isinstance(finfo.json_schema_extra, dict) else {}
             self._add_row(key, getattr(item, key), _base_type(finfo.annotation), finfo.description,

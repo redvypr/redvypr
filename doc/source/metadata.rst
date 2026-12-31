@@ -15,6 +15,23 @@ The functions are in :mod:`redvypr.metadata`; the ``Redvypr`` object has the
 methods ``add_metadata()``, ``get_metadata()`` and ``rem_metadata()``.
 
 
+.. _metadata_window:
+
+The Metadata window
+-------------------
+
+The button *Metadata* opens a window with two areas:
+
+**Datastreams & Setup**
+   What describes the data of this redvypr: units, descriptions, the location of a device. It is saved in the
+   configuration.
+
+**Library**
+   What is used in several configurations, passed on or kept: *Items* (sensors, loggers, stations, events, ...),
+   *Item types* (their fields) and *Calibrations*. They are saved in library files. The column *Library* shows
+   the file of each item. An item which is *not in a file yet* is saved in the configuration.
+
+
 Adding and reading metadata
 ---------------------------
 
