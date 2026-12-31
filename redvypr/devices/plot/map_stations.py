@@ -12,7 +12,7 @@ import pyqtgraph
 from pydantic_extra_types import Color as pydColor
 from PyQt6 import QtCore, QtGui, QtWidgets
 
-from redvypr import geodesy
+from redvypr import events, geodesy
 from redvypr import items as redvypr_items
 from redvypr import metadata_sources, stations
 from redvypr.devices.plot import map_tools as tools
@@ -23,6 +23,8 @@ logger.setLevel(logging.INFO)
 
 Z_STATIONS = 65         # above the tracks, below the ships
 COLORS = ('#1a7f37', '#8250df', '#bc4c00', '#0969da', '#6e7781', '#a40e26')
+FAR = 2000.0            # distance of a ship from a station [m] which is asked for
+OLD = 60.0              # age of a position [s] which is asked for
 MOST_NAMES = 300        # names drawn at the same time
 NO_LIBRARY = 'no library, only in the configuration'
 
@@ -286,7 +288,7 @@ class _Cell(QtWidgets.QTableWidgetItem):
 class StationList(QtWidgets.QWidget):
     """All stations with distance, course and time of travel from a ship or the cursor."""
     COLUMNS = ('Name', 'Type', 'Group', 'Order', 'Latitude', 'Longitude', 'Depth [m]', 'Distance', 'Course', 'Travel',
-               'Library')
+               'State', 'Events', 'Last event', 'Library')
     DISTANCE = 7
 
     def __init__(self, tool):
@@ -294,7 +296,7 @@ class StationList(QtWidgets.QWidget):
         self.tool = tool
         self.setWindowTitle('Stations')
         self.resize(1000, 500)
-        self.filter = QtWidgets.QLineEdit(placeholderText='Filter (name, type, group, library)', clearButtonEnabled=True)
+        self.filter = QtWidgets.QLineEdit(placeholderText='Filter (name, type, group, state, library)', clearButtonEnabled=True)
         self.filter.textChanged.connect(self.apply_filter)
         self.reference = QtWidgets.QComboBox()
         self.reference.setToolTip('Distance, course and time of travel are the ones from here')
@@ -358,6 +360,10 @@ class StationList(QtWidgets.QWidget):
                      _Cell(geodesy.format_angle(s.lat, 'NS', style), s.lat),
                      _Cell(geodesy.format_angle(s.lon, 'EW', style), s.lon),
                      _Cell('' if s.depth is None else f'{s.depth:g}', s.depth), _Cell(), _Cell(), _Cell()]
+            found = self.tool.events_of(s.id)
+            last = max((e.tend or e.tstart for e in found if e.tstart or e.tend), default=None)
+            cells += [_Cell(self.tool.state(s.id), self.tool.state(s.id)), _Cell(str(len(found)) if found else '', len(found)),
+                      _Cell(f'{last:%Y-%m-%d %H:%M}' if last else '', last.timestamp() if last else None)]
             library = self.tool.library_of(s)
             cells.append(_Cell(self.tool.label(library) if library else '', library))
             for j, cell in enumerate(cells):
@@ -402,7 +408,7 @@ class StationList(QtWidgets.QWidget):
     def apply_filter(self, *_args):
         needle = self.filter.text().strip().lower()
         for i in range(self.table.rowCount()):
-            texts = [self.table.item(i, j).text().lower() for j in (0, 1, 2, len(self.COLUMNS) - 1)]
+            texts = [self.table.item(i, j).text().lower() for j in (0, 1, 2, self.COLUMNS.index('State'), len(self.COLUMNS) - 1)]
             self.table.setRowHidden(i, bool(needle) and not any(needle in t for t in texts))
 
 
@@ -416,6 +422,7 @@ class StationTool(QtCore.QObject):
         self.stations = []
         self.last = {}                  # type and group of the last new station
         self._libraries_of = {}         # name -> library
+        self._events = {}               # name -> events at the station
         self._x = self._y = np.empty(0)
         self._shown = np.empty(0, dtype=bool)
         self._state = None
@@ -490,12 +497,14 @@ class StationTool(QtCore.QObject):
             # new ones without a chosen library: where they will be saved
             assigned = self.redvypr.entry_libraries()
             of = {s.id: of[s.id] or assigned.get(s.address) for s in found}
-        state = [s.model_dump() for s in found], of, list(self.redvypr.metadata_libraries)
+        at_stations = events.by_station(events.of_redvypr(self.redvypr))
+        state = [s.model_dump() for s in found], of, list(self.redvypr.metadata_libraries), \
+            {name: [e.model_dump() for e in at_stations[name]] for name in at_stations}
         self.update_status()
         if state == self._state:
             return False
         self._state = state
-        self.stations, self._libraries_of = found, of
+        self.stations, self._libraries_of, self._events = found, of, at_stations
         if self.moving is not None and self.get(self.moving) is None:
             self.cancel_move()
         self.redraw()
@@ -571,6 +580,40 @@ class StationTool(QtCore.QObject):
             if 'depth' in f'{layer.config.variable} {layer.config.name}'.lower():
                 return round(value, 1)
         return None
+
+    # --- events at the stations (redvypr.events) ---
+    def events_of(self, name) -> list:
+        return self._events.get(name, [])
+
+    def state(self, name) -> str:
+        return events.station_state(self.events_of(name))
+
+    def start_event(self, name, ship=None):
+        """Starts an event at a station. ship: an entry of the ships() of the map. Asks if it is far away."""
+        station = self.get(name)
+        ship_name, position, age = ship or (None, None, None)
+        distance = geodesy.distance_course(*station.position, *position)[0] if position is not None else None
+        doubts = []
+        if distance is not None and distance > FAR:
+            doubts.append(f'{ship_name} is {geodesy.format_distance(distance)} away from {name}.')
+        if age is not None and age > OLD:
+            doubts.append(f'The position of {ship_name} is {geodesy.format_duration(age)} old.')
+        if doubts and QtWidgets.QMessageBox.question(self.map, 'Start event', ' '.join(doubts) + ' Start the event?') != \
+                QtWidgets.QMessageBox.StandardButton.Yes:
+            return None
+        event = events.start_at_station(self.redvypr, station, position, ship_name)
+        self.refresh()
+        where = '' if distance is None else f', {geodesy.format_distance(distance)} from the station'
+        self.map.show_message(f'Event {event.name} started{where}')
+        return event
+
+    def finish_event(self, event):
+        """Ends an event, with the position of the ship it was started with if this is up to date."""
+        ships = {name: position for name, position, age in self.map.ships() if age <= OLD}
+        event = events.finish(self.redvypr, event, ships.get(event.platform))
+        self.refresh()
+        self.map.show_message(f'Event {event.name} ended')
+        return event
 
     # --- libraries ---
     def libraries(self) -> list:
@@ -669,8 +712,17 @@ class StationTool(QtCore.QObject):
             & np.isfinite(self._x)
         brushes = [pyqtgraph.mkBrush(QtGui.QColor(*styles[self.library_of(s)].color.as_rgb_tuple(alpha=False)))
                    for s, shown in zip(found, self._shown) if shown]
-        self.points.setData(self._x[self._shown], self._y[self._shown], size=config.station_size, symbol='t1',
-                            brush=brushes, pen=pyqtgraph.mkPen('w'))
+        pens, sizes = [], []
+        for i, k in enumerate(np.nonzero(self._shown)[0]):
+            state = self.state(found[k].id) if config.show_station_state else 'open'
+            color = brushes[i].color()
+            if state == 'done':         # hollow
+                pens.append(pyqtgraph.mkPen(color, width=2))
+                brushes[i] = pyqtgraph.mkBrush(255, 255, 255, 160)
+            else:
+                pens.append(pyqtgraph.mkPen('#ff8c00', width=3) if state == 'running' else pyqtgraph.mkPen('w'))
+            sizes.append(config.station_size * (1.5 if state == 'running' else 1.0))
+        self.points.setData(self._x[self._shown], self._y[self._shown], size=sizes, symbol='t1', brush=brushes, pen=pens)
         self.draw_names()
         self._show_target()
 
@@ -717,7 +769,8 @@ class StationTool(QtCore.QObject):
         station, _distance = self.nearest(x, y)
         if station is None:
             return ''
-        more = [station.name, station.station_type, station.group, None if station.depth is None else f'{station.depth:g} m']
+        more = [station.name, station.station_type, station.group, None if station.depth is None else f'{station.depth:g} m',
+                {'open': None}.get(self.state(station.id), self.state(station.id))]
         text = ', '.join(t for t in more if t)
         return f'{station.id} ({text})' if text else station.id
 
@@ -910,6 +963,15 @@ class StationTool(QtCore.QObject):
         if station is not None:
             name = station.id
             sub = self.station_menu = menu.addMenu(f'Station {name}')
+            for event in self.events_of(name):
+                if event.running:
+                    action(sub, f'End event {event.name or event.num}', lambda e=event: self.finish_event(e))
+            ships = mapplot.ships()
+            for ship in ships:
+                action(sub, 'Start event here' + (f' ({ship[0]})' if len(ships) > 1 else ''), lambda s=ship: self.start_event(name, s))
+            if not ships:
+                action(sub, 'Start event here (without a position)', lambda: self.start_event(name))
+            sub.addSeparator()
             action(sub, 'Edit ...', lambda: self.edit_dialog(name))
             action(sub, 'Move', lambda: self.begin_move(name))
             action(sub, 'Measure from here', lambda: mapplot.measure.begin(tools.Point(*station.position, name, self.follow(name))))
@@ -926,6 +988,7 @@ class StationTool(QtCore.QObject):
         action(sub, 'List ...', self.show_list)
         check(sub, 'Show stations', mapplot.config.show_stations, lambda on: self._set('show_stations', on))
         check(sub, 'Show names', mapplot.config.show_station_names, lambda on: self._set('show_station_names', on))
+        check(sub, 'Show running and done', mapplot.config.show_station_state, lambda on: self._set('show_station_state', on))
         sub.addSeparator()
         action(sub, 'New station library ...', self.create_library_dialog)
         action(sub, 'Load station library ...', self.load_library_dialog)

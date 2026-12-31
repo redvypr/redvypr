@@ -15,6 +15,8 @@ redvypr changelog
 - Map: measure distances, courses and the time of travel; cursor, copy positions.
 - Map: stations (CTD casts, moorings, waypoints) as items of the metadata in station libraries: create, move,
   list with distance and time of travel, import (with preview) and export of CSV.
+- Events at stations: *Start event here* and *End event* in the menu of a station on the map, open, running and done
+  stations differ on the map and in the list. The editor of an event suggests the nearest station.
 - event: events are items of the metadata (type `event`), with history and saved in event libraries. Events in
   existing configurations are taken over. Before, "Sync to Metadata" and "Load from Metadata" raised errors.
 - Metadata libraries can be unloaded. A library can be made for certain item types: other items are not saved into it.

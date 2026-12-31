@@ -1,5 +1,6 @@
 """Stations as items, in libraries and on the map."""
 import os
+import time
 import types
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -8,7 +9,7 @@ import pytest
 from PyQt6 import QtCore, QtWidgets
 
 import redvypr
-from redvypr import geodesy, items, metadata_sources, stations
+from redvypr import events, geodesy, items, metadata_sources, stations
 from redvypr.devices.plot import map_plot, map_stations
 from redvypr.redvypr_main_widget import redvyprMainWidget
 
@@ -261,3 +262,52 @@ def test_saved_configuration(app, tmp_path):
     plot = loaded.redvypr_widget.redvypr.devices[-1]['device'].redvyprdevicewidget.mapplot
     plot.redraw_if_changed()
     assert names(plot) == ['Saved station'] and plot.stations.status.text() == 'Stations: My stations'
+
+
+def test_events_at_a_station(app, plot, r, monkeypatch):
+    tool = plot.stations
+    r.add_items([stations.new_station('TF1', 54.5, 12.25), stations.new_station('TF2', 55.5, 14)])
+    tool.refresh()
+    ship = ('Ship', (54.501, 12.25), 1.0)
+    monkeypatch.setattr(plot, 'ships', lambda: [ship])
+    asked = []
+    answer = [QtWidgets.QMessageBox.StandardButton.No]
+    monkeypatch.setattr(QtWidgets.QMessageBox, 'question', lambda *a: asked.append(a[2]) or answer[0])
+
+    def menu():
+        plot.viewbox.menu_position = at(plot, 54.5, 12.25)
+        plot.fill_menu()
+        return {a.text(): a for a in tool.station_menu.actions()}
+    assert 'Start event here' in menu()
+    menu()['Start event here'].trigger()
+    event, = events.of_redvypr(r)
+    assert (event.station, event.position, event.platform, event.eventtype) == ('TF1', ship[1], 'Ship', 'station')
+    assert tool.state('TF1') == 'running' and tool.state('TF2') == 'open' and not asked
+    assert 'running' in tool.text_at(*at(plot, 54.5, 12.25))
+    sizes = [p.size() for p in tool.points.points()]
+    assert sizes[0] > sizes[1]
+    menu()[f'End event {event.name}'].trigger()
+    event, = events.of_redvypr(r)
+    assert not event.running and (event.lat_end, event.lon_end) == ship[1] and tool.state('TF1') == 'done'
+    # too far away or an old position: a question
+    assert tool.start_event('TF2', ship) is None and 'away' in asked[0]
+    assert tool.start_event('TF1', ('Ship', ship[1], 600.0)) is None and 'old' in asked[1]
+    answer[0] = QtWidgets.QMessageBox.StandardButton.Yes
+    assert tool.start_event('TF2', ship).num == 2
+    monkeypatch.setattr(plot, 'ships', lambda: [])
+    assert 'Start event here (without a position)' in menu()
+    tool.show_list()
+    table, state = tool.list_window.table, tool.list_window.COLUMNS.index('State')
+    rows = {table.item(i, 0).text(): [table.item(i, j).text() for j in (state, state + 1)] for i in range(2)}
+    assert rows == {'TF1': ['done', '1'], 'TF2': ['running', '1']}
+    tool.list_window.filter.setText('running')
+    assert tool.list_window.shown() == ['TF2']
+
+
+def test_age_of_the_position_of_a_ship(app, plot):
+    plot.add_track('lat', 'lon', name='Ship')
+    assert plot.ships() == []
+    packet = {'lat': 54.0, 'lon': 12.0, '_redvypr': {'t': time.time() - 100}}
+    plot.tracks[0].add_data(packet)
+    (name, position, age), = plot.ships()
+    assert (name, position) == ('Ship', (54, 12)) and 99 < age < 110

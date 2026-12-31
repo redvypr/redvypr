@@ -106,6 +106,7 @@ class ConfigMapPlot(pydantic.BaseModel):
     measure_speed: float = pydantic.Field(default=10.0, ge=0, description='Speed for the time of travel along a measured distance [knots], 0: do not show it')
     show_stations: bool = pydantic.Field(default=True, description='Show the stations of the metadata')
     show_station_names: bool = pydantic.Field(default=True, description='Show the names of the stations, as far as there is space')
+    show_station_state: bool = pydantic.Field(default=True, description='Show which stations have running or finished events')
     station_size: float = pydantic.Field(default=10.0, gt=0, description='Size of the symbols of the stations')
     station_library: str = pydantic.Field(default='', description='Active station library: new stations are saved there')
     station_libraries: typing.List[ConfigMapStationLibrary] = pydantic.Field(default_factory=list, description='Appearance of the stations of each library')
@@ -1485,6 +1486,15 @@ class MapPlotWidget(QtWidgets.QWidget):
         found = self.tool_point(point.x(), point.y())
         if found is not None:
             self.measure.add(found)
+
+    def ships(self) -> list:
+        """(name, (lat, lon), age of the position [s]) of the tracks with a position."""
+        out = []
+        for track in self.tracks:
+            position = track.last_position
+            if position is not None:
+                out.append((track.config.name, (position[1], position[0]), max(time.time() - track.samples[-1][track.TIME], 0.0)))
+        return out
 
     def snap_targets(self) -> list:
         """(name, function returning (lat, lon) or None) of the things a measured point is taken from."""

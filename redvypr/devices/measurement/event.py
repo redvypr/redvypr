@@ -116,6 +116,7 @@ class EventTableModel(QtCore.QAbstractTableModel):
         "num": "Num",
         "eventtype": "Type",
         "name": "Name",
+        "station": "Station",
         "tstart": "Start Time",
         "tend": "End Time",
         "location": "Location",
@@ -304,15 +305,33 @@ class EventConfigEditor(QtWidgets.QWidget):
         form.addRow('End:', self.end)
         self.layout.addWidget(self.time_sec)
 
+        self.stations = stations.of_redvypr(self.device.redvypr) if self.device is not None else []
+        self.station_box = QtWidgets.QComboBox()
+        self.station_box.addItem('', None)
+        for station in self.stations:
+            self.station_box.addItem(station.id, station.id)
+        self.station_box.currentIndexChanged.connect(self.update_station)
+        self.use_nearest = QtWidgets.QPushButton('Use the nearest')
+        self.use_nearest.clicked.connect(lambda: self.set_station(self.nearest.id))
+        self.nearest = None
+        self.station_text = QtWidgets.QLabel()
+
         self.loc_sec, loc_content = self.create_section('Location && Coordinates', checked=True)
         self.location_form = form = QtWidgets.QFormLayout(loc_content)
         self.edit_loc = QtWidgets.QLineEdit()
         self.edit_lat = QtWidgets.QLineEdit(placeholderText='54.5083 or 54 30.5 N, empty: unknown')
         self.edit_lon = QtWidgets.QLineEdit(placeholderText='12.25 or 12 15 E, empty: unknown')
+        for edit in (self.edit_lat, self.edit_lon):
+            edit.textChanged.connect(self.update_station)
         self.check_live = QtWidgets.QCheckBox('Auto update')
         self.check_live.setToolTip('The position is the one of the datastreams until the event is saved')
         self.address_lat, self.address_lon = QtWidgets.QLineEdit('lat@'), QtWidgets.QLineEdit('lon@')
         self.address_edits = (self.address_lat, self.address_lon)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(self.station_box, 1)
+        row.addWidget(self.station_text, 1)
+        row.addWidget(self.use_nearest)
+        form.addRow('Station:', row)
         form.addRow('Location Label:', self.edit_loc)
         form.addRow('Latitude:', self.edit_lat)
         form.addRow('Longitude:', self.edit_lon)
@@ -368,7 +387,38 @@ class EventConfigEditor(QtWidgets.QWidget):
         self.start.set_time(self.config.tstart)
         self.end.set_time(self.config.tend)
         self.edit_loc.setText(self.config.location or '')
+        self.set_station(self.config.station)
         self.set_position(self.config.lat, self.config.lon)
+        self.update_station()
+
+    def set_station(self, name):
+        if name and self.station_box.findData(name) < 0:        # removed, or its library is not loaded
+            self.station_box.addItem(f'{name} (not known)', name)
+        self.station_box.setCurrentIndex(max(self.station_box.findData(name), 0) if name else 0)
+
+    def linked(self, event):
+        """The event at the chosen station. The same station as before keeps its position of that time."""
+        name = self.station_box.currentData()
+        if name == self.config.station:
+            return event
+        return events.link_station(event, next((s for s in self.stations if s.id == name), None))
+
+    def update_station(self, *_args):
+        """Distance to the chosen station, and the suggestion of the nearest one."""
+        position, name = self.position, self.station_box.currentData()
+        self.nearest, text = None, ''
+        if position is not None:
+            distance = events.distance_to_station(self.linked(self.config.model_copy(
+                update={'lat': position[0], 'lon': position[1]})))
+            if distance is not None:
+                text = f'{geodesy.format_distance(distance)} from here'
+            self.nearest, distance = events.nearest_station(self.stations, position)
+            if self.nearest is not None and self.nearest.id == name:
+                self.nearest = None
+            if self.nearest is not None:
+                text += (', nearest: ' if text else 'Nearest: ') + f'{self.nearest.id}, {geodesy.format_distance(distance)}'
+        self.station_text.setText(text)
+        self.use_nearest.setEnabled(self.nearest is not None)
 
     def set_position(self, lat=None, lon=None):
         for edit, value in ((self.edit_lat, lat), (self.edit_lon, lon)):
@@ -406,7 +456,7 @@ class EventConfigEditor(QtWidgets.QWidget):
         """Validates the values and emits the event."""
         try:
             values = {**self.config.model_dump(), **self.fields()}
-            event = type(self.config).model_validate(values)
+            event = self.linked(type(self.config).model_validate(values))
         except ValueError as e:         # also the ValidationError of pydantic
             self.message.setText(str(e))
             return
@@ -421,7 +471,8 @@ class EventConfigEditor(QtWidgets.QWidget):
         """A new event with the next number, the other fields as in the last one."""
         number = saved.num + 1
         name = re.sub(rf'(?<!\d)0*{saved.num}$', lambda m: str(number).zfill(len(m.group())), saved.name or '')
-        kept = saved.model_dump(exclude={'id', 'uuid', 'tstart', 'tend', 'lat', 'lon', 'tcreated', 'tmodified', 'attachments'})
+        kept = saved.model_dump(exclude={'id', 'uuid', 'tstart', 'tend', 'lat', 'lon', 'lat_end', 'lon_end', 'tcreated', 'tmodified', 'attachments',
+                                        'station', 'station_lat', 'station_lon'})
         self.config = events.new_event(**{**kept, 'num': number, 'name': name})
         self.new = True
         self.load_config_into_ui()

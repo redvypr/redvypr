@@ -9,7 +9,7 @@ import pytest
 import yaml
 from PyQt6 import QtWidgets
 
-from redvypr import events, metadata_sources
+from redvypr import events, metadata_sources, stations
 from redvypr.devices.measurement import event as event_device
 from redvypr.devices.measurement.event_definitions import EventBaseConfig
 from redvypr.redvypr_main_widget import redvyprMainWidget
@@ -176,3 +176,31 @@ def test_configuration_of_before(app, main, tmp_path):
     r2.load_config(fname)
     assert wait_for(app, lambda: len(events.of_redvypr(r2)) == 2)
     assert {e.id for e in events.of_redvypr(r2)} == {e.id for e in found.values()}
+
+
+def test_station_of_an_event(app, main):
+    r = main.r
+    r.add_items([stations.new_station('TF1', 54.5, 12), stations.new_station('TF2', 55.5, 13)])
+    main.widget.open_event_widget(new=True)
+    editor = main.widget.tabs.widget(1)
+    assert editor.station_text.text() == '' and not editor.use_nearest.isEnabled()
+    editor.new_data([packet(54.501, 12, T0.timestamp())])
+    assert editor.nearest.id == 'TF1' and editor.station_text.text().startswith('Nearest: TF1, 111')
+    assert editor.station_box.currentData() is None         # only suggested
+    editor.use_nearest.click()
+    assert editor.station_box.currentData() == 'TF1' and editor.station_text.text().startswith('111')
+    editor.save_to_config()
+    event, = events.of_redvypr(r)
+    assert event.station == 'TF1' and round(events.distance_to_station(event)) == 111
+    assert events.station_state([event]) == 'running'
+    # the station moves and disappears: the event keeps the position of that time
+    r.add_items([stations.new_station('TF1', 50, 12)])
+    r.remove_item('station/TF1')
+    main.widget.event_table.setCurrentIndex(main.widget.event_model.index(0, 0))
+    main.widget.open_event_widget(new=False)
+    editor = main.widget.tabs.widget(1)
+    assert editor.station_box.currentText() == 'TF1 (not known)'
+    editor.save_to_config()
+    event, = events.of_redvypr(r)
+    assert (event.station, event.station_lat) == ('TF1', 54.5)
+    assert events.station_state([]) == 'open' and events.station_state([events.new_event(tend=T0)]) == 'done'

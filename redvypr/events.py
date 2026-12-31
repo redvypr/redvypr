@@ -8,6 +8,7 @@ import uuid as uuid_module
 
 import pydantic
 
+from redvypr import geodesy
 from redvypr import items as redvypr_items
 from redvypr import stations
 
@@ -30,6 +31,12 @@ class Event(redvypr_items.Item):
                                                  description='Latitude at the start [degrees, north is positive]')
     lon: typing.Optional[float] = pydantic.Field(default=None, ge=-360, le=360,
                                                  description='Longitude at the start [degrees, east is positive]')
+    lat_end: typing.Optional[float] = pydantic.Field(default=None, ge=-90, le=90, description='Latitude at the end')
+    lon_end: typing.Optional[float] = pydantic.Field(default=None, ge=-360, le=360, description='Longitude at the end')
+    platform: typing.Optional[str] = pydantic.Field(default=None, description='e.g. the ship whose position it is')
+    station: typing.Optional[str] = pydantic.Field(default=None, description='Name of the station (redvypr.stations)')
+    station_lat: typing.Optional[float] = pydantic.Field(default=None, description='Latitude of the station at that time')
+    station_lon: typing.Optional[float] = pydantic.Field(default=None, description='Longitude of the station at that time')
     tcreated: typing.Optional[datetime.datetime] = pydantic.Field(default=None)
     tmodified: typing.Optional[datetime.datetime] = pydantic.Field(default=None)
     contacts: typing.Optional[list] = pydantic.Field(default=None, description='Persons')
@@ -115,3 +122,67 @@ def active_library(redvypr) -> typing.Optional[str]:
             if stations.same_path(path, chosen):
                 return path
     return found[0] if found else None
+
+
+# --- events at stations -------------------------------------------------------------
+
+def link_station(event: Event, station: typing.Optional[stations.Station]) -> Event:
+    """
+    The event at a station (None: at no one). The position of the station is copied: it stays
+    correct if the station is moved or removed later.
+    """
+    lat, lon = station.position if station is not None and station.position is not None else (None, None)
+    return event.model_copy(update={'station': station.id if station is not None else None,
+                                    'station_lat': lat, 'station_lon': lon})
+
+
+def distance_to_station(event: Event) -> typing.Optional[float]:
+    """Distance of the start of an event from the planned position of its station [m]."""
+    if event.position is None or event.station_lat is None or event.station_lon is None:
+        return None
+    return geodesy.distance_course(event.station_lat, event.station_lon, *event.position)[0]
+
+
+def nearest_station(found: typing.Iterable[stations.Station], position) -> tuple:
+    """(station, distance [m]) of the station next to a position (lat, lon), (None, None) without stations."""
+    distances = [(geodesy.distance_course(*position, *s.position)[0], i, s) for i, s in enumerate(found)
+                 if s.position is not None]
+    if not distances:
+        return None, None
+    distance, _i, station = min(distances)
+    return station, distance
+
+
+def by_station(found: typing.Iterable[Event]) -> dict:
+    """{name of the station: [its events]} in the order of the events."""
+    out = {}
+    for event in found:
+        if event.station:
+            out.setdefault(event.station, []).append(event)
+    return out
+
+
+def station_state(found: typing.Iterable[Event]) -> str:
+    """'running' (an event has started and not ended), 'done' (one has ended) or 'open', of the events of a station."""
+    found = list(found)
+    if any(e.running for e in found):
+        return 'running'
+    return 'done' if any(e.tend is not None for e in found) else 'open'
+
+
+def start_at_station(redvypr, station: stations.Station, position=None, platform=None) -> Event:
+    """Writes a new event which starts now at a station. position: (lat, lon) of the ship, platform: its name."""
+    lat, lon = position or (None, None)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    eventtype = station.station_type if station.station_type in EVENT_TYPES else 'station'
+    number = next_number(of_redvypr(redvypr))
+    event = new_event(num=number, name=f'{station.id} {number}', eventtype=eventtype, tcreated=now, tstart=now, lat=lat, lon=lon,
+                      platform=platform)
+    return add(redvypr, link_station(event, station))
+
+
+def finish(redvypr, event: Event, position=None) -> Event:
+    """Ends an event now. position: (lat, lon) of the ship."""
+    lat, lon = position or (None, None)
+    return add(redvypr, event.model_copy(update={'tend': datetime.datetime.now(datetime.timezone.utc),
+                                                 'lat_end': lat, 'lon_end': lon}))

@@ -82,6 +82,20 @@ are saved in library files:
 The configuration of redvypr contains the path of a library, not its stations. Without a library the stations are
 saved in the configuration. They go into the first station library as soon as there is one.
 
+**Events.** A station is the planned place, an event is what happened there. *Start event here* in the menu of a
+station creates an event with the time of the computer (UTC) and the position of the ship, *End event* finishes it. redvypr asks if
+the ship is more than 2 km away or its position is older than a minute. A station can have any number of events. On the
+map a station is filled if it is open, larger with an orange border while an event is running, and hollow if
+it is done. The list shows the state, the number of events and the time of the last one.
+
+The state is computed from the events that are loaded, the stations themselves are not changed. So a plan can be used again
+for the next cruise: unload the library with the old events. An event keeps the planned position of its station, also if the station
+is moved or removed afterwards.
+
+The device ``event`` (Measurement) shows and edits the events and suggests the nearest station. New events go into the library chosen
+there, e.g. ``EMB300_events.yaml``. It has to be saved, like a station library. Only new events follow the live position
+and time, an existing one is changed only by hand or with *Auto update*.
+
 **CSV.** *Import CSV* reads tables with the separators comma, semicolon, tab or space, with or without a line with
 the names of the columns. Separator and columns are found out and can be changed. A preview shows which
 stations are new, changed (and how far they move) or unchanged, and which lines cannot be read. The positions can be in all
