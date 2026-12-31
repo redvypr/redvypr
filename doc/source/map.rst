@@ -22,6 +22,11 @@ address (see :doc:`addresses`):
 - With a heading (degrees from north) the marker at the latest position is an arrow.
 - ``nan`` is a gap in the track. Values which are no position are left out and reported once.
 
+To try the map without a GPS add the device *Test position*
+(``redvypr.devices.test.test_position``): a simulated ship on the Baltic Sea, which sends ``lat``, ``lon``,
+``cog`` (course) and ``sog`` (speed). It follows waypoints, a circle or a random course, 600 times faster
+than a real one by default.
+
 *Follow* moves the map when the latest position of a track comes close to the border.
 
 Region and projection
@@ -34,6 +39,38 @@ as region* takes over what is seen after zooming, *Set region ...* asks for the 
 *Automatic* uses Robinson for the world, a polar stereographic projection around the poles and
 Lambert azimuthal equal area for everything else. *Custom* takes an EPSG code (``3035``) or a PROJ
 text (``+proj=ortho +lon_0=10 +lat_0=50``).
+
+Raster layers: GeoTIFF, bathymetry, contour lines
+-------------------------------------------------
+
+Raster layers need the package rasterio, which is not installed with redvypr by default:
+
+.. code-block:: bash
+
+   pip install redvypr[map]
+
+*Add raster layer (GeoTIFF, netCDF) ...* adds a file, several layers can be put on top of each other
+(*Raster layers*, *Up* and *Down*). The files can have any coordinate system:
+
+- **GeoTIFF** with values (heights, depths) or as a colored picture, e.g. a nautical chart
+- **netCDF grids** like `GEBCO <https://www.gebco.net>`_ or `EMODnet bathymetry
+  <https://emodnet.ec.europa.eu/en/bathymetry>`_
+- all other formats of GDAL, e.g. ``.asc`` or ``.bag``
+
+The settings of a layer:
+
+- *Color map*: ``topography`` has the coast always at 0, ``bathymetry`` is made for depths.
+- *Color range*: fitted to the values on the map, or fixed, so that the colors do not change with the zoom.
+- *Show values from, to*: other values are transparent. *Water only* keeps the land of the map.
+- *Contour lines*: ``off``, ``auto``, ``every 10`` or a list like ``-100, -50, -20``. The lines are
+  computed from the values. For a layer with lines only switch off *Show colors*.
+
+The value below the mouse is shown next to the position. The files stay where they are, the
+configuration contains their path only.
+
+Only the part of a file which is seen is read, in the background. Very large files are slow when the
+whole file is seen, unless they contain overviews. They are added to a GeoTIFF with
+``rio overview --build 2,4,8,16,32 file.tif`` (this changes the file).
 
 Shoreline
 ---------

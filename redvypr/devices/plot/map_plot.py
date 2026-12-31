@@ -1,10 +1,11 @@
 """
-Map with shorelines, graticule and the tracks of positions, live from datastreams.
+Map with shorelines, graticule, raster layers and the tracks of positions, live from datastreams.
 
-The projections and shorelines are in map_geography.
+The projections and shorelines are in map_geography, the raster layers in map_raster.
 """
 import collections
 import logging
+import os
 import re
 import typing
 
@@ -16,6 +17,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 
 from redvypr.device import device_start_standard
 from redvypr.devices.plot import map_geography as geography
+from redvypr.devices.plot import map_raster as raster
 from redvypr.devices.plot.subscriptions import PlotSubscriptions
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.redvypr_datadict import RedvyprDatadict, check_for_command
@@ -28,8 +30,8 @@ logger = logging.getLogger('redvypr.device.map_plot')
 logger.setLevel(logging.INFO)
 
 TRACK_COLORS = ('red', 'blue', 'darkorange', 'purple', 'green', 'black')
-#: Order of the layers. Rasters (GeoTIFF, bathymetry) and contour lines belong between land and shoreline
-Z_OCEAN, Z_LAND, Z_SHORELINE, Z_GRATICULE, Z_TRACK, Z_POSITION = 0, 10, 40, 50, 60, 70
+#: Order of the layers
+Z_OCEAN, Z_LAND, Z_RASTER, Z_CONTOUR, Z_SHORELINE, Z_GRATICULE, Z_TRACK, Z_POSITION = 0, 10, 20, 30, 40, 50, 60, 70
 
 
 class ConfigMapTrack(pydantic.BaseModel):
@@ -43,6 +45,27 @@ class ConfigMapTrack(pydantic.BaseModel):
     markersize: float = pydantic.Field(default=14.0, ge=0, description='Size of the marker at the latest position, 0: no marker')
     show_name: bool = pydantic.Field(default=True, description='Show the name at the latest position')
     buffersize: int = pydantic.Field(default=20000, ge=1, description='Number of positions shown')
+
+
+class ConfigMapRaster(pydantic.BaseModel):
+    name: str = pydantic.Field(default='Layer', description='Name of the layer')
+    filename: str = pydantic.Field(default='', description='GeoTIFF, netCDF grid (GEBCO, EMODnet) or another format of GDAL')
+    variable: str = pydantic.Field(default='', description='Variable of a netCDF file with several ones, empty: elevation, depth or the first one')
+    band: int = pydantic.Field(default=1, ge=1, description='Band of the file')
+    crs: str = pydantic.Field(default='', description='Coordinate system (EPSG code or PROJ text), only for files which do not contain it')
+    visible: bool = pydantic.Field(default=True, description='Show the layer')
+    show_image: bool = pydantic.Field(default=True, description='Show the values as colors, False: contour lines only')
+    opacity: float = pydantic.Field(default=1.0, ge=0, le=1, description='1: opaque, 0: invisible')
+    colormap: str = pydantic.Field(default='bathymetry', description='bathymetry, topography (coast at 0) or a name of a pyqtgraph color map')
+    level_auto: bool = pydantic.Field(default=True, description='Fit the colors to the values seen on the map')
+    level_min: float = pydantic.Field(default=-100.0, description='Value of the first color, if not automatic')
+    level_max: float = pydantic.Field(default=0.0, description='Value of the last color, if not automatic')
+    valid_min: typing.Optional[float] = pydantic.Field(default=None, description='Smaller values are transparent')
+    valid_max: typing.Optional[float] = pydantic.Field(default=None, description='Larger values are transparent, 0: only the water')
+    contours: str = pydantic.Field(default='off', description='Contour lines: off, auto, every 10 or a list like -100, -50, -20')
+    contour_color: pydColor = pydantic.Field(default=pydColor('#304560'), description='Color of the contour lines')
+    contour_width: float = pydantic.Field(default=1.0, gt=0, description='Width of the contour lines')
+    contour_labels: bool = pydantic.Field(default=True, description='Values at the contour lines')
 
 
 class ConfigMapPlot(pydantic.BaseModel):
@@ -62,13 +85,15 @@ class ConfigMapPlot(pydantic.BaseModel):
     color_shoreline: pydColor = pydantic.Field(default=pydColor('#555555'), description='Color of the shoreline')
     color_graticule: pydColor = pydantic.Field(default=pydColor('#8090a8'), description='Color of the graticule')
     follow: str = pydantic.Field(default='', description='Name of the track whose latest position is kept in the view')
+    show_colorbar: bool = pydantic.Field(default=True, description='Show the colors of the uppermost raster layer')
+    rasters: typing.List[ConfigMapRaster] = pydantic.Field(default_factory=list, description='Raster layers, the last one is on top')
     tracks: typing.List[ConfigMapTrack] = pydantic.Field(default_factory=list)
 
 
 class DeviceBaseConfig(pydantic.BaseModel):
     publishes: bool = False
     subscribes: bool = True
-    description: str = 'Map with shorelines and live tracks of positions'
+    description: str = 'Map with live tracks of positions, shorelines, GeoTIFF and bathymetry'
     gui_icon: str = 'ph.map-trifold'
 
 
@@ -341,6 +366,257 @@ class TrackDialog(QtWidgets.QDialog):
         super().accept()
 
 
+class RasterLayer:
+    """The items of a raster layer: picture, contour lines and their values."""
+
+    def __init__(self, config: ConfigMapRaster, plotwidget):
+        self.config = config
+        self.plotwidget = plotwidget
+        self.image = pyqtgraph.ImageItem(axisOrder='row-major')
+        self.lines = QtWidgets.QGraphicsPathItem()
+        self.labels = []
+        self.rendered = None        # raster.Rendered
+        self.requested = None       # the latest raster.Request
+        self.shown = None           # the request of rendered
+        self.error = ''
+        for item in (self.image, self.lines):
+            plotwidget.addItem(item, ignoreBounds=True)
+
+    @property
+    def source(self) -> tuple:
+        config = self.config
+        return config.filename, config.variable, config.band, config.crs
+
+    @property
+    def style(self) -> raster.Style:
+        config = self.config
+        return raster.Style(config.colormap, config.level_auto, config.level_min, config.level_max, config.valid_min,
+                            config.valid_max, config.contours)
+
+    @property
+    def settled(self) -> bool:
+        """The latest request has been shown."""
+        return self.requested is self.shown
+
+    def set_order(self, number):
+        self.image.setZValue(Z_RASTER + number * 0.01)
+        self.lines.setZValue(Z_CONTOUR + number * 0.01)
+
+    def needs(self, projection, view: raster.View) -> typing.Optional[raster.Request]:
+        """The request for a view of the map, None if what has been requested is sufficient."""
+        old = self.requested
+        if old is not None and old.source == self.source and old.projection is projection:
+            # The range requested before is larger than the view
+            before = old.view
+            scale = ((before.x1 - before.x0) / before.width) / ((view.x1 - view.x0) / view.width)
+            if (before.x0 <= view.x0 and before.x1 >= view.x1 and before.y0 <= view.y0 and before.y1 >= view.y1
+                    and 0.7 < scale < 1.3):
+                if old.style == self.style:
+                    return None
+                return old._replace(style=self.style)
+        dx, dy = (view.x1 - view.x0) * 0.15, (view.y1 - view.y0) * 0.15
+        larger = raster.View(view.x0 - dx, view.x1 + dx, view.y0 - dy, view.y1 + dy,
+                             int(view.width * 1.3), int(view.height * 1.3))
+        return raster.Request(self.source, projection, larger, self.style)
+
+    def show(self, rendered: raster.Rendered):
+        self.rendered = rendered
+        self.error = ''
+        view = rendered.view
+        self.image.setImage(rendered.image, autoLevels=False, levels=(0, 255))
+        self.image.setRect(QtCore.QRectF(view.x0, view.y0, view.x1 - view.x0, view.y1 - view.y0))
+        x, y, connect, _labels = rendered.lines
+        self.lines.setPath(pyqtgraph.arrayToQPath(x, y, connect, finiteCheck=False) if len(x) else QtGui.QPainterPath())
+        self.update_appearance()
+
+    def clear(self):
+        self.rendered = None
+        self.update_appearance()
+
+    def update_appearance(self):
+        config = self.config
+        there = config.visible and self.rendered is not None
+        self.image.setVisible(there and config.show_image)
+        self.image.setOpacity(config.opacity)
+        self.lines.setVisible(there)
+        color = qcolor(config.contour_color)
+        self.lines.setPen(pyqtgraph.mkPen(color, width=config.contour_width))
+        labels = self.rendered.lines[3] if there and config.contour_labels else []
+        while len(self.labels) > len(labels):
+            self.plotwidget.removeItem(self.labels.pop())
+        while len(self.labels) < len(labels):
+            label = pyqtgraph.TextItem(anchor=(0.5, 0.5), fill=(255, 255, 255, 150))
+            font = label.textItem.font()
+            font.setPointSizeF(max(6.0, font.pointSizeF() * 0.85))
+            label.setFont(font)
+            label.setZValue(Z_CONTOUR + 1)
+            self.labels.append(label)
+            self.plotwidget.addItem(label, ignoreBounds=True)
+        for label, (x, y, level) in zip(self.labels, labels):
+            label.setText(f'{level:g}', color=color)
+            label.setPos(x, y)
+
+    def value_at(self, x, y) -> typing.Optional[float]:
+        rendered = self.rendered
+        if rendered is None or rendered.values is None or not self.config.visible:
+            return None
+        view = rendered.view
+        j = int(np.floor((x - view.x0) / (view.x1 - view.x0) * view.width))
+        i = int(np.floor((y - view.y0) / (view.y1 - view.y0) * view.height))
+        if not (0 <= i < view.height and 0 <= j < view.width) or not np.isfinite(rendered.values[i, j]):
+            return None
+        return float(rendered.values[i, j])
+
+    def remove(self):
+        for item in (self.image, self.lines, *self.labels):
+            self.plotwidget.removeItem(item)
+        self.labels = []
+
+
+class ColorBar(QtWidgets.QWidget):
+    """The colors of a raster layer with their values."""
+
+    def __init__(self):
+        super().__init__()
+        self.colormap, self.levels, self.title = None, None, ''
+        self.setFixedWidth(70)
+        self.setVisible(False)
+
+    def set_colors(self, colormap, levels, title=''):
+        self.colormap, self.levels, self.title = colormap, levels, title
+        self.setToolTip(title)
+        self.setVisible(True)
+        self.update()
+
+    def ticks(self) -> list:
+        """(position from 0 to 1, text) of the values."""
+        low, high = self.levels
+        found = []
+        for value in raster.contour_levels('auto', low, high):
+            position = float(raster.color_position(self.colormap, np.array(value), low, high))
+            if 0 <= position <= 1:
+                found.append((position, f'{value:g}'))
+        return found
+
+    def paintEvent(self, _event):
+        if self.levels is None:
+            return
+        painter = QtGui.QPainter(self)
+        margin, width = self.fontMetrics().height(), 16
+        area = QtCore.QRect(4, margin, width, max(1, self.height() - 2 * margin))
+        table = np.ascontiguousarray(raster.lookup_table(self.colormap)[::-1][:, None, :])
+        image = QtGui.QImage(table.tobytes(), 1, len(table), 3, QtGui.QImage.Format.Format_RGB888)
+        painter.drawImage(area, image)
+        painter.setPen(self.palette().color(QtGui.QPalette.ColorRole.WindowText))
+        painter.drawRect(area)
+        last = None
+        for position, text in self.ticks():
+            y = round(area.bottom() - position * area.height())
+            if last is not None and abs(last - y) < margin:
+                continue
+            last = y
+            painter.drawLine(area.right(), y, area.right() + 4, y)
+            painter.drawText(area.right() + 7, y + self.fontMetrics().ascent() // 2, text)
+
+
+class RasterDialog(QtWidgets.QDialog):
+    """File and appearance of a raster layer."""
+
+    def __init__(self, config: ConfigMapRaster, parent=None, title='Layer'):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.config = config
+        layout = QtWidgets.QFormLayout(self)
+        self.name = QtWidgets.QLineEdit(config.name)
+        layout.addRow('Name', self.name)
+        layout.addRow('File', QtWidgets.QLabel(config.filename, wordWrap=True))
+        self.variable = QtWidgets.QComboBox()
+        try:
+            names = list(raster.variables(config.filename))
+        except raster.RasterError as e:
+            names = []
+            logger.warning(str(e))
+        self.variable.addItems(names)
+        if names:
+            self.variable.setCurrentText(config.variable or raster.choose_variable(names))
+            layout.addRow('Variable', self.variable)
+        self.band = QtWidgets.QSpinBox(minimum=1, maximum=100000, value=config.band)
+        layout.addRow('Band', self.band)
+        self.crs = QtWidgets.QLineEdit(config.crs, placeholderText='from the file')
+        self.crs.setToolTip('EPSG code or PROJ text, only for files which do not contain their coordinate system')
+        layout.addRow('Coordinate system', self.crs)
+        self.show_image = QtWidgets.QCheckBox(checked=config.show_image)
+        layout.addRow('Show colors', self.show_image)
+        self.colormap = QtWidgets.QComboBox()
+        self.colormap.addItems(raster.COLORMAPS + [c for c in [config.colormap] if c not in raster.COLORMAPS])
+        self.colormap.setCurrentText(config.colormap)
+        layout.addRow('Color map', self.colormap)
+        self.level_auto = QtWidgets.QCheckBox('fit to the values on the map', checked=config.level_auto)
+        layout.addRow('Color range', self.level_auto)
+        self.levels = [QtWidgets.QDoubleSpinBox(minimum=-1e9, maximum=1e9, decimals=3, value=v)
+                       for v in (config.level_min, config.level_max)]
+        row = QtWidgets.QHBoxLayout()
+        for spin in self.levels:
+            row.addWidget(spin)
+            spin.setEnabled(not config.level_auto)
+            self.level_auto.toggled.connect(lambda auto, s=spin: s.setEnabled(not auto))
+        layout.addRow('From, to', row)
+        self.valid = [QtWidgets.QLineEdit('' if v is None else f'{v:g}', placeholderText='no limit')
+                      for v in (config.valid_min, config.valid_max)]
+        row = QtWidgets.QHBoxLayout()
+        for edit in self.valid:
+            row.addWidget(edit)
+        water = QtWidgets.QPushButton('Water only')
+        water.setToolTip('Values above 0 are transparent')
+        water.clicked.connect(lambda: (self.valid[0].setText(''), self.valid[1].setText('0')))
+        row.addWidget(water)
+        layout.addRow('Show values from, to', row)
+        self.opacity = QtWidgets.QSpinBox(minimum=0, maximum=100, value=round(config.opacity * 100), suffix=' %')
+        layout.addRow('Opacity', self.opacity)
+        self.contours = QtWidgets.QComboBox(editable=True)
+        self.contours.addItems(['off', 'auto', 'every 10', '-100, -50, -20, -10'])
+        self.contours.setCurrentText(config.contours)
+        layout.addRow('Contour lines', self.contours)
+        self.contour_color = pyqtgraph.ColorButton(color=qcolor(config.contour_color))
+        layout.addRow('Color of the lines', self.contour_color)
+        self.contour_width = QtWidgets.QDoubleSpinBox(minimum=0.1, maximum=20, decimals=1, value=config.contour_width)
+        layout.addRow('Width of the lines', self.contour_width)
+        self.contour_labels = QtWidgets.QCheckBox(checked=config.contour_labels)
+        layout.addRow('Values at the lines', self.contour_labels)
+        self.message = QtWidgets.QLabel(wordWrap=True)
+        self.message.setStyleSheet('color: red')
+        layout.addRow(self.message)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
+                                             QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def accept(self):
+        config = self.config
+        variable = self.variable.currentText()
+        try:
+            raster.check_contours(self.contours.currentText())
+            valid = [float(edit.text()) if edit.text().strip() else None for edit in self.valid]
+            # Can the file be shown?
+            raster.RasterSource(config.filename, variable, self.band.value(), self.crs.text().strip()).close()
+        except ValueError as e:
+            self.message.setText(str(e))
+            return
+        config.name = self.name.text().strip() or 'Layer'
+        config.variable, config.band, config.crs = variable, self.band.value(), self.crs.text().strip()
+        config.show_image, config.colormap = self.show_image.isChecked(), self.colormap.currentText()
+        config.level_auto = self.level_auto.isChecked()
+        config.level_min, config.level_max = sorted(spin.value() for spin in self.levels)
+        config.valid_min, config.valid_max = valid
+        config.opacity = self.opacity.value() / 100
+        config.contours = self.contours.currentText().strip()
+        config.contour_color = pydColor(self.contour_color.color().name())
+        config.contour_width = self.contour_width.value()
+        config.contour_labels = self.contour_labels.isChecked()
+        super().accept()
+
+
 class RegionDialog(QtWidgets.QDialog):
     def __init__(self, region, parent=None):
         super().__init__(parent)
@@ -364,6 +640,8 @@ class RegionDialog(QtWidgets.QDialog):
 
 
 class MapPlotWidget(QtWidgets.QWidget):
+    raster_done = QtCore.pyqtSignal(object, object, object)     # RasterLayer, request, result (from the thread)
+
     def __init__(self, config=None, redvypr_device=None):
         super().__init__()
         self.config = config if config is not None else ConfigMapPlot()
@@ -372,6 +650,9 @@ class MapPlotWidget(QtWidgets.QWidget):
         self._subscriptions = PlotSubscriptions(redvypr_device)
         self.projection = None
         self.tracks = []            # Track, in the order of config.tracks
+        self.layers = []            # RasterLayer, in the order of config.rasters
+        self.loader = raster.RasterLoader(self._raster_rendered)
+        self.raster_done.connect(self.show_raster)
         self.warned = set()
         self._projection_key = None
         self._bounds = None         # the part of the map to be shown, until the user moves or zooms
@@ -412,7 +693,12 @@ class MapPlotWidget(QtWidgets.QWidget):
             self.shorelines.append(line)
         for item in (self.ocean, self.graticule, *self.areas, *self.shorelines):
             self.plotwidget.addItem(item, ignoreBounds=True)
-        layout.addWidget(self.plotwidget, 1)
+        self.colorbar = ColorBar()
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(0)
+        row.addWidget(self.plotwidget, 1)
+        row.addWidget(self.colorbar)
+        layout.addLayout(row, 1)
         self.status = QtWidgets.QLabel(' ')
         layout.addWidget(self.status)
         self.plotwidget.scene().sigMouseMoved.connect(self.mouse_moved)
@@ -440,6 +726,25 @@ class MapPlotWidget(QtWidgets.QWidget):
         if self.config.tracks:
             self.tracks_menu.addSeparator()
             self.tracks_menu.addAction('Clear all').triggered.connect(lambda _c=False: self.clear_tracks())
+        menu.addSeparator()
+        menu.addAction('Add raster layer (GeoTIFF, netCDF) ...').triggered.connect(self.add_raster_dialog)
+        self.layers_menu = menu.addMenu('Raster layers')
+        self.layers_menu.setEnabled(bool(self.config.rasters))
+        for i, config in reversed(list(enumerate(self.config.rasters))):        # the uppermost one first
+            submenu = self.layers_menu.addMenu(config.name)
+            show = submenu.addAction('Show')
+            show.setCheckable(True)
+            show.setChecked(config.visible)
+            show.triggered.connect(lambda on, c=config: self.set_raster_visible(c, on))
+            submenu.addAction('Settings ...').triggered.connect(lambda _c=False, c=config: self.raster_dialog(c))
+            submenu.addAction('Show its region').triggered.connect(lambda _c=False, c=config: self.show_raster_region(c))
+            up = submenu.addAction('Up')
+            up.setEnabled(i < len(self.config.rasters) - 1)
+            up.triggered.connect(lambda _c=False, c=config: self.move_raster(c, 1))
+            down = submenu.addAction('Down')
+            down.setEnabled(i > 0)
+            down.triggered.connect(lambda _c=False, c=config: self.move_raster(c, -1))
+            submenu.addAction('Remove').triggered.connect(lambda _c=False, c=config: self.remove_raster(c))
         menu.addSeparator()
         region = menu.addMenu('Region')
         region.addAction('Show region').triggered.connect(lambda _c=False: self.show_region())
@@ -513,6 +818,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         for track in old.values():
             for item in track.items:
                 self.plotwidget.removeItem(item)
+        self._update_layers()
         addresses = []
         for track in config.tracks:
             addresses += [a for a in (track.lat_addr, track.lon_addr, track.heading_addr) if a.datakey]
@@ -543,6 +849,11 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.redraw_timer.stop()
         self.view_timer.stop()
         self._subscriptions.clear()
+        self.loader.stop()
+
+    def closeEvent(self, event):
+        self.loader.stop()
+        super().closeEvent(event)
 
     def set_projection(self, name: str, custom: str = ''):
         if name == 'custom' and custom:
@@ -608,7 +919,142 @@ class MapPlotWidget(QtWidgets.QWidget):
                 track.clear()
         self.redraw_if_changed()
 
+    # --- raster layers ---
+    def _update_layers(self):
+        """The layers of the configuration, the ones that stay keep their picture."""
+        old = {id(layer.config): layer for layer in self.layers}
+        self.layers = []
+        for config in self.config.rasters:
+            layer = old.pop(id(config), None)
+            if layer is None:       # the configuration was replaced by a changed copy
+                same = [i for i, l in old.items() if l.source[0] == config.filename
+                        and not any(l.config is c for c in self.config.rasters)]
+                if same:
+                    layer = old.pop(same[0])
+                    layer.config = config
+                else:
+                    layer = RasterLayer(config, self.plotwidget)
+            if layer.requested is not None and (layer.requested.source != layer.source or layer.error):
+                layer.requested, layer.error = None, ''      # try again
+                layer.clear()
+            layer.set_order(len(self.layers))
+            layer.update_appearance()
+            self.layers.append(layer)
+        for layer in old.values():
+            self.loader.cancel(layer)
+            layer.remove()
+        self.update_colorbar()
+
+    def add_raster(self, filename, name='', **settings) -> ConfigMapRaster:
+        config = ConfigMapRaster(filename=str(filename), name=name or os.path.splitext(os.path.basename(filename))[0],
+                                 **settings)
+        self.config.rasters.append(config)
+        self.applyConfig()
+        return config
+
+    def remove_raster(self, config: ConfigMapRaster):
+        self.config.rasters = [c for c in self.config.rasters if c is not config]
+        self.applyConfig()
+
+    def move_raster(self, config: ConfigMapRaster, by: int):
+        """1: one up, -1: one down."""
+        rasters = self.config.rasters
+        i = next(i for i, c in enumerate(rasters) if c is config)
+        rasters.insert(max(0, i + by), rasters.pop(i))
+        self.applyConfig()
+
+    def set_raster_visible(self, config: ConfigMapRaster, visible: bool):
+        config.visible = bool(visible)
+        self.applyConfig()
+
+    def show_raster_region(self, config: ConfigMapRaster):
+        """
+        Shows the whole file. It becomes the region of the map if it is outside of the projection, or
+        so far away from the centre that an automatic projection would distort it.
+        """
+        for layer in self.layers:
+            if layer.config is config:
+                try:
+                    region = layer.rendered.region if layer.rendered is not None else None
+                    if region is None:
+                        source = raster.RasterSource(*layer.source)
+                        region = source.region
+                        source.close()
+                except raster.RasterError as e:
+                    self.show_message(str(e))
+                    return
+                bounds = self.projection.region_bounds(region)
+                far = (self.config.projection == 'auto' and self.projection.limit is not None
+                       and self.projection.distance(*region.centre) > 30)
+                if (bounds == self.projection.bounds or far) and region.width < 359:
+                    self.set_region(*region)
+                else:
+                    self.show_bounds(*bounds)
+
+    def update_rasters(self):
+        """Requests the part of the layers which is seen now."""
+        (x0, x1), (y0, y1) = self.plotwidget.viewRange()
+        size = self.plotwidget.plotItem.vb.boundingRect()
+        width, height = int(size.width()), int(size.height())
+        if width < 10 or height < 10:
+            return
+        factor = min(1.0, 2000 / max(width, height))
+        view = raster.View(x0, x1, y0, y1, max(10, int(width * factor)), max(10, int(height * factor)))
+        for layer in self.layers:
+            if not layer.config.visible or layer.error:
+                continue
+            request = layer.needs(self.projection, view)
+            if request is not None:
+                layer.requested = request
+                self.loader.request(layer, request)
+
+    def _raster_rendered(self, layer, request, result):
+        """Called in the thread of the loader."""
+        try:
+            self.raster_done.emit(layer, request, result)
+        except RuntimeError:        # the widget has been deleted
+            pass
+
+    def show_raster(self, layer, request, result):
+        if layer not in self.layers or request.projection is not self.projection or request.source != layer.source:
+            return
+        if isinstance(result, Exception):
+            layer.error = str(result)
+            layer.clear()
+            self.show_message(f'{layer.config.name}: {result}')
+            self.warn_once(f'{layer.config.name}: {result}')
+        else:
+            layer.show(result)
+            layer.shown = request
+        self.update_colorbar()
+
+    def update_colorbar(self):
+        for layer in reversed(self.layers):
+            rendered, config = layer.rendered, layer.config
+            if config.visible and config.show_image and rendered is not None and rendered.levels is not None:
+                if self.config.show_colorbar:
+                    self.colorbar.set_colors(config.colormap, rendered.levels, config.name)
+                    return
+        self.colorbar.setVisible(False)
+
     # --- dialogs ---
+    def add_raster_dialog(self):
+        if not raster.available():
+            QtWidgets.QMessageBox.information(self, 'Raster layers', 'Raster layers need the package rasterio:\n\n'
+                                              'pip install redvypr[map]')
+            return
+        folder = os.path.dirname(self.config.rasters[-1].filename) if self.config.rasters else ''
+        filename, _filter = QtWidgets.QFileDialog.getOpenFileName(self, 'Add raster layer', folder, raster.FILE_FILTER)
+        if filename:
+            config = ConfigMapRaster(filename=filename, name=os.path.splitext(os.path.basename(filename))[0])
+            if RasterDialog(config, self, 'Add raster layer').exec():
+                self.config.rasters.append(config)
+                self.applyConfig()
+
+    def raster_dialog(self, config: ConfigMapRaster):
+        if RasterDialog(config, self, f'Layer {config.name}').exec():
+            self.applyConfig()
+
     def add_track_dialog(self):
         config = ConfigMapTrack(name=f'Track {len(self.config.tracks) + 1}', color=self.next_color(),
                                 lat_addr=RedvyprAddress(''), lon_addr=RedvyprAddress(''))
@@ -661,8 +1107,16 @@ class MapPlotWidget(QtWidgets.QWidget):
             return
         point = vb.mapSceneToView(position)
         lon, lat = self.projection.inverse(point.x(), point.y())
-        self.status.setText(f'{geography.format_lat(lat[0])}  {geography.format_lon(lon[0])}    '
-                            f'({lat[0]:.5f}, {float(geography.wrap(lon[0])):.5f})' if np.isfinite(lon[0]) else ' ')
+        if not np.isfinite(lon[0]):
+            self.status.setText(' ')
+            return
+        text = f'{geography.format_lat(lat[0])}  {geography.format_lon(lon[0])}    ' \
+               f'({lat[0]:.5f}, {float(geography.wrap(lon[0])):.5f})'
+        for layer in reversed(self.layers):
+            value = layer.value_at(point.x(), point.y())
+            if value is not None:
+                text += f'    {layer.config.name}: {value:.4g}'
+        self.status.setText(text)
 
     def show_bounds(self, x0, x1, y0, y1, padding=0.03):
         self._bounds = (x0, x1, y0, y1, padding)
@@ -719,7 +1173,8 @@ class MapPlotWidget(QtWidgets.QWidget):
 
     # --- background ---
     def update_background(self):
-        """Shoreline and graticule for the current view."""
+        """Raster layers, shoreline and graticule for the current view."""
+        self.update_rasters()
         region = self.view_region()
         if region is None:
             return

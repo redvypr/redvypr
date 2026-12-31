@@ -216,6 +216,10 @@ class Projection:
         cosine = np.sin(phi0) * np.sin(phi) + np.cos(phi0) * np.cos(phi) * np.cos(dlon)
         return np.arctan2(east, north), np.degrees(np.arctan2(np.hypot(east, north), cosine))
 
+    def distance(self, lon, lat) -> float:
+        """Distance of a position to the centre of the projection [degrees]."""
+        return float(self._to_centre(lon, lat)[1])
+
     def visible(self, lon, lat):
         """True for points which can be shown."""
         lon, lat = np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)

@@ -9,6 +9,9 @@ redvypr changelog
 ### Added
 - New device `map_plot` (Map), also in the dashboard: live tracks of positions on a map with shorelines
   (GSHHG), graticule and projections for regions and the world. New dependency: `pyproj`.
+- Map: raster layers (GeoTIFF, netCDF grids like GEBCO and EMODnet) with colors, transparency and contour
+  lines, in any coordinate system. They need `rasterio`: `pip install redvypr[map]`.
+- New device `test_position` (Test position): lat, lon, course and speed of a simulated ship.
 - Devices can have a readable name (`display_name`), which is shown in "Add Device".
 - "Add Device": flat table (Device, Category, Module, Description) or tree, with a text filter;
   double click or Enter adds the device.

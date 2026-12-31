@@ -48,6 +48,10 @@ classifiers=[
         'Programming Language :: Python :: 3 :: Only',
 ]
 
+[project.optional-dependencies]
+# Raster layers of the map: GeoTIFF, netCDF grids
+map = ['rasterio']
+
 [project.scripts]
 redvypr="redvypr.redvypr_main:redvypr_main"
 
