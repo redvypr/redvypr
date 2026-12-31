@@ -40,6 +40,21 @@ as region* takes over what is seen after zooming, *Set region ...* asks for the 
 Lambert azimuthal equal area for everything else. *Custom* takes an EPSG code (``3035``) or a PROJ
 text (``+proj=ortho +lon_0=10 +lat_0=50``).
 
+Color a track by a measured value
+---------------------------------
+
+*Color by value* in the settings of a track takes the address of a measured value, e.g.
+``temp@d:'ctd'``. It can be sent by another device than the position. The color bar shows its unit, if
+the metadata contain one, and the last value is written next to the name of the track.
+
+If a packet has the position and the value, they belong together. Otherwise each position gets the value
+nearest in time, if it is not farther away than *Largest time to the value* (10 s by default). Positions
+without a value have the color of the track. Compared are the times at which redvypr has received the
+packets, so the clocks of the devices do not need to agree.
+
+The *Color range* is fitted to the values of the track or fixed. After choosing another value the old
+positions stay without a value, only new ones are colored.
+
 Raster layers: GeoTIFF, bathymetry, contour lines
 -------------------------------------------------
 

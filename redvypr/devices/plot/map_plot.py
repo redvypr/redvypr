@@ -7,6 +7,7 @@ import collections
 import logging
 import os
 import re
+import time
 import typing
 
 import numpy as np
@@ -45,6 +46,12 @@ class ConfigMapTrack(pydantic.BaseModel):
     markersize: float = pydantic.Field(default=14.0, ge=0, description='Size of the marker at the latest position, 0: no marker')
     show_name: bool = pydantic.Field(default=True, description='Show the name at the latest position')
     buffersize: int = pydantic.Field(default=20000, ge=1, description='Number of positions shown')
+    value_addr: RedvyprAddress = pydantic.Field(default=RedvyprAddress(''), description='Optional measured value which colors the track, can be from another device than the position')
+    max_dt: float = pydantic.Field(default=10.0, ge=0, description='Largest time between a position and the value of another packet [s]')
+    colormap: str = pydantic.Field(default='viridis', description='Colors of the value, a name of a pyqtgraph color map, bathymetry or topography')
+    level_auto: bool = pydantic.Field(default=True, description='Fit the colors to the values of the track')
+    level_min: float = pydantic.Field(default=0.0, description='Value of the first color, if not automatic')
+    level_max: float = pydantic.Field(default=1.0, description='Value of the last color, if not automatic')
 
 
 class ConfigMapRaster(pydantic.BaseModel):
@@ -85,7 +92,7 @@ class ConfigMapPlot(pydantic.BaseModel):
     color_shoreline: pydColor = pydantic.Field(default=pydColor('#555555'), description='Color of the shoreline')
     color_graticule: pydColor = pydantic.Field(default=pydColor('#8090a8'), description='Color of the graticule')
     follow: str = pydantic.Field(default='', description='Name of the track whose latest position is kept in the view')
-    show_colorbar: bool = pydantic.Field(default=True, description='Show the colors of the uppermost raster layer')
+    show_colorbar: bool = pydantic.Field(default=True, description='Show the colors of the uppermost raster layer and of the tracks')
     rasters: typing.List[ConfigMapRaster] = pydantic.Field(default_factory=list, description='Raster layers, the last one is on top')
     tracks: typing.List[ConfigMapTrack] = pydantic.Field(default_factory=list)
 
@@ -147,28 +154,90 @@ class MapAxis(pyqtgraph.AxisItem):
         self.setTicks([marks])
 
 
+def packet_times(data, n) -> list:
+    """
+    The times of n values of a packet. It is the time redvypr has received the packet: the clocks of
+    several devices can be different. A list of times in the packet gives the distances between them.
+    """
+    received = float(data['_redvypr']['t'])
+    times = data.get('t')
+    if n > 1 and isinstance(times, (list, tuple, np.ndarray)) and len(times) == n:
+        try:
+            times = np.asarray(times, dtype=float)
+            if np.isfinite(times).all():
+                return (received + times - times[-1]).tolist()
+        except (ValueError, TypeError):
+            pass
+    return [received] * n
+
+
+class ColoredLine(pyqtgraph.GraphicsObject):
+    """A line whose parts have different colors: one path for each color."""
+
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.width = 1.0
+        self.bounds = QtCore.QRectF()
+
+    def set_data(self, x, y, connect, colors, table, width):
+        """The part from the point i to i + 1 has the color table[colors[i + 1]], negative: no color."""
+        self.prepareGeometryChange()
+        self.parts, self.bounds, self.width = [], QtCore.QRectF(), width
+        ends = np.nonzero(connect[:-1])[0] + 1
+        ends = ends[colors[ends] >= 0]
+        for color in np.unique(colors[ends]):
+            i = np.repeat(ends[colors[ends] == color], 2)
+            i[::2] -= 1
+            path = pyqtgraph.arrayToQPath(x[i], y[i], 'pairs', finiteCheck=False)
+            self.parts.append((pyqtgraph.mkPen(table[color], width=width), path))
+            self.bounds |= path.controlPointRect()
+        self.update()
+
+    def boundingRect(self):
+        size = self.pixelVectors()
+        margin = (self.width + 2) * max([abs(v.x()) + abs(v.y()) for v in size if v is not None] or [0])
+        return self.bounds.adjusted(-margin, -margin, margin, margin)
+
+    def paint(self, painter, *_args):
+        for pen, path in self.parts:
+            painter.setPen(pen)
+            painter.drawPath(path)
+
+
 class Track:
-    """The positions of one track and the items which show them."""
+    """The positions of one track, their measured values and the items which show them."""
+    COLORS = 64
+    TIME, VALUE, DISTANCE = 0, 1, 2     # entries of a sample
 
     def __init__(self, config: ConfigMapTrack):
         self.config = config
-        self.positions = collections.deque(maxlen=config.buffersize)
+        self.positions = collections.deque(maxlen=config.buffersize)    # (lon, lat)
+        # For each position: time, value and the time between both [s]
+        self.samples = collections.deque(maxlen=config.buffersize)
+        self._open = collections.deque(maxlen=config.buffersize)        # samples a value can still arrive for
+        self._values = collections.deque(maxlen=100000)                 # (time, value) not yet used
+        self.last_value = None
+        self.levels = None
+        self.unit = ''
         self.heading = None
         self.rejected = 0
         self.changed = True
         self.key = None
+        self.value_key = None
         self.line = pyqtgraph.PlotCurveItem()
+        self.colored = ColoredLine()
         self.points = pyqtgraph.ScatterPlotItem()
         self.marker = pyqtgraph.ScatterPlotItem()
         self.label = pyqtgraph.TextItem(anchor=(0, 1))
-        for item, z in ((self.line, Z_TRACK), (self.points, Z_TRACK + 1), (self.marker, Z_POSITION),
-                        (self.label, Z_POSITION + 1)):
+        for item, z in ((self.line, Z_TRACK), (self.colored, Z_TRACK + 1), (self.points, Z_TRACK + 2),
+                        (self.marker, Z_POSITION), (self.label, Z_POSITION + 1)):
             item.setZValue(z)
         self.apply_config()
 
     @property
     def items(self):
-        return self.line, self.points, self.marker, self.label
+        return self.line, self.colored, self.points, self.marker, self.label
 
     @staticmethod
     def key_of(config) -> tuple:
@@ -180,34 +249,92 @@ class Track:
         if self.key not in (None, key):        # other datastreams: another track
             self.clear()
         self.key = key
+        value_key = str(config.value_addr) if config.value_addr.datakey else ''
+        if self.value_key not in (None, value_key):
+            self.clear_values()
+        self.value_key = value_key
         if self.positions.maxlen != config.buffersize:
             self.positions = collections.deque(self.positions, maxlen=config.buffersize)
+            self.samples = collections.deque(self.samples, maxlen=config.buffersize)
+            self._open = collections.deque(self._open, maxlen=config.buffersize)
         color = qcolor(config.color)
         self.line.setPen(pyqtgraph.mkPen(color, width=config.linewidth))
         self.points.setBrush(pyqtgraph.mkBrush(color))
         self.points.setPen(None)
-        self.label.setText(config.name, color=color)
         self.changed = True
 
     def clear(self):
         self.positions.clear()
+        self.samples.clear()
+        self._open.clear()
+        self._values.clear()
+        self.last_value = None
         self.heading = None
         self.changed = True
 
+    def clear_values(self):
+        """The positions stay, they get the values that arrive from now on."""
+        for sample in self.samples:
+            sample[self.VALUE], sample[self.DISTANCE] = np.nan, np.inf
+        self._open.clear()
+        self._values.clear()
+        self.last_value, self.unit = None, ''
+        self.changed = True
+
+    # --- data ---
+    def _read_value(self, data, rdata):
+        """The values of a packet as a list of numbers, None if it has none."""
+        address = self.config.value_addr
+        if not address.datakey or not address.matches_packetfilter(data):
+            return None
+        try:
+            value = rdata[address]
+        except (KeyError, IndexError, TypeError):
+            return None
+        if value is None:
+            return None
+        try:
+            return np.atleast_1d(np.asarray(value, dtype=float)).ravel().tolist()
+        except (ValueError, TypeError):
+            raise ValueError(f'the value {address.datakey} is not a number') from None
+
     def add_data(self, data) -> bool:
-        """Adds the positions of a packet, False if it has none. Raises ValueError if they are no positions."""
+        """
+        Adds the positions and values of a packet, False if it has no position. Raises ValueError if they
+        cannot be used.
+        """
         config = self.config
-        if not (config.lat_addr.datakey and config.lon_addr.datakey):
-            return False
-        if not (config.lat_addr.matches_packetfilter(data) and config.lon_addr.matches_packetfilter(data)):
+        has_position = (config.lat_addr.datakey and config.lon_addr.datakey
+                        and config.lat_addr.matches_packetfilter(data) and config.lon_addr.matches_packetfilter(data))
+        if not has_position and not (config.value_addr.datakey and config.value_addr.matches_packetfilter(data)):
             return False
         rdata = RedvyprDatadict(data)
+        values, error = None, None
+        try:
+            values = self._read_value(data, rdata)
+        except ValueError as e:         # the position can be used nevertheless
+            error = e
+        added, used = self._add_positions(data, rdata, values) if has_position else (False, False)
+        if values and not used:
+            entries = [entry for entry in zip(packet_times(data, len(values)), values) if np.isfinite(entry[1])]
+            self._values.extend(entries)
+            self.changed = self.changed or bool(entries)
+        if values:
+            finite = [v for v in values if np.isfinite(v)]
+            self.last_value = finite[-1] if finite else self.last_value
+        if error is not None:
+            raise error
+        return added
+
+    def _add_positions(self, data, rdata, packet_values) -> tuple:
+        """Returns if there are positions and if they have used the values of the same packet."""
+        config = self.config
         try:
             lat, lon = rdata[config.lat_addr], rdata[config.lon_addr]
         except (KeyError, IndexError, TypeError):
-            return False
+            return False, False
         if lat is None or lon is None:
-            return False
+            return False, False
         try:
             lat, lon = (np.atleast_1d(np.asarray(v, dtype=float)).ravel() for v in (lat, lon))
         except (ValueError, TypeError):
@@ -217,12 +344,20 @@ class Track:
         # nan: the receiver has no position, a gap in the track
         with np.errstate(invalid='ignore'):
             wrong = (np.abs(lat) > 90) | (np.abs(lon) > 360) | np.isinf(lat) | np.isinf(lon)
-        for values in zip(lon[~wrong].tolist(), lat[~wrong].tolist()):
-            if values[0] != values[0] or values[1] != values[1]:
-                values = (np.nan, np.nan)
+        used = packet_values is not None and len(packet_values) == len(lat)
+        values = packet_values if used else [np.nan] * len(lat)
+        for x, y, bad, t, value in zip(lon.tolist(), lat.tolist(), wrong, packet_times(data, len(lat)), values):
+            if bad:
+                continue
+            if x != x or y != y:
+                x = y = np.nan
                 if self.positions and self.positions[-1][0] != self.positions[-1][0]:
                     continue
-            self.positions.append(values)
+            self.positions.append((x, y))
+            sample = [t, value, 0.0 if value == value else np.inf]
+            self.samples.append(sample)
+            if config.value_addr.datakey and value != value:
+                self._open.append(sample)
         self.heading = None
         if config.heading_addr.datakey and config.heading_addr.matches_packetfilter(data):
             try:
@@ -233,7 +368,41 @@ class Track:
         self.changed = True
         if wrong.any():
             raise ValueError(f'lat {lat[wrong][0]}, lon {lon[wrong][0]} is not a position in degrees')
-        return True
+        return True, used
+
+    def match_values(self):
+        """
+        Gives each position the value nearest in time, if it is not farther away than max_dt. A position
+        is finished when later values cannot be nearer, so that it keeps its value when the values
+        (which can be much more than the positions) are forgotten.
+        """
+        if not self._values or not self._open:
+            return
+        max_dt = self.config.max_dt
+        times, values = np.array(self._values, dtype=float).T
+        order = np.argsort(times, kind='stable')
+        times, values = times[order], values[order]
+        wanted = np.array([sample[self.TIME] for sample in self._open])
+        after = np.clip(np.searchsorted(times, wanted), 0, len(times) - 1)
+        before = np.maximum(after - 1, 0)
+        nearest = np.where(np.abs(times[before] - wanted) <= np.abs(times[after] - wanted), before, after)
+        distance = np.abs(times[nearest] - wanted)
+        latest = times[-1]
+        still_open = []
+        for sample, i, dt in zip(self._open, nearest.tolist(), distance.tolist()):
+            if dt <= max_dt and dt < sample[self.DISTANCE]:
+                sample[self.VALUE], sample[self.DISTANCE] = float(values[i]), dt
+            if latest - sample[self.TIME] < min(max_dt, sample[self.DISTANCE]):
+                still_open.append(sample)
+        self._open = collections.deque(still_open, maxlen=self._open.maxlen)
+        # Needed for the positions to come: the last max_dt seconds
+        while len(self._values) > 1 and self._values[0][0] < latest - max_dt:
+            self._values.popleft()
+
+    @property
+    def values(self) -> np.ndarray:
+        """The value of each position, nan: none."""
+        return np.array([sample[self.VALUE] for sample in self.samples], dtype=float)
 
     @property
     def last_position(self):
@@ -243,6 +412,23 @@ class Track:
                 return lon, lat
         return None
 
+    def _colors(self) -> np.ndarray:
+        """Number of the color of each position, -1: no value. Sets the levels."""
+        config = self.config
+        values = self.values
+        ok = np.isfinite(values)
+        self.levels = None
+        colors = np.full(len(values), -1)
+        if ok.any():
+            low, high = (float(values[ok].min()), float(values[ok].max())) if config.level_auto else \
+                sorted((config.level_min, config.level_max))
+            if high <= low:
+                low, high = low - 0.5, high + 0.5
+            self.levels = low, high
+            position = np.clip(raster.color_position(config.colormap, values[ok], low, high), 0, 1)
+            colors[ok] = np.rint(position * (self.COLORS - 1)).astype(int)
+        return colors
+
     def redraw(self, projection):
         self.changed = False
         config = self.config
@@ -250,20 +436,42 @@ class Track:
         if self.positions:
             x, y, connect = projection.line(*np.asarray(self.positions).T)
         ok = np.isfinite(x)
+        colors, table, self.levels = None, None, None
+        if config.value_addr.datakey:
+            self.match_values()
+            colors = self._colors()
+            table = raster.lookup_table(config.colormap)
+            table = table[np.linspace(0, len(table) - 1, self.COLORS).astype(int)]
         if config.linewidth > 0 and connect.any():
             # The points outside are not connected with anything, their coordinates do not matter
-            self.line.setData(np.where(ok, x, x[ok][0]), np.where(ok, y, y[ok][0]), connect=connect)
-            self.line.setVisible(True)
+            x_line, y_line = np.where(ok, x, x[ok][0]), np.where(ok, y, y[ok][0])
+            plain = connect
+            if colors is not None:
+                self.colored.set_data(x_line, y_line, connect, colors, table, config.linewidth)
+                plain = connect.copy()      # without a value: color of the track
+                plain[:-1] &= colors[1:] < 0
+            self.colored.setVisible(colors is not None)
+            self.line.setData(x_line, y_line, connect=plain)
+            self.line.setVisible(bool(plain.any()))
         else:
             self.line.setVisible(False)
+            self.colored.setVisible(False)
         if config.pointsize > 0:
-            self.points.setData(x[ok], y[ok], size=config.pointsize)
+            if colors is None:
+                self.points.setData(x[ok], y[ok], size=config.pointsize)
+            else:
+                brushes = np.array([pyqtgraph.mkBrush(c) for c in table] + [pyqtgraph.mkBrush(qcolor(config.color))])
+                self.points.setData(x[ok], y[ok], size=config.pointsize, brush=brushes[colors[ok]])
         self.points.setVisible(config.pointsize > 0)
         position = self.last_position
         px, py = projection.forward(*position) if position is not None else (np.array([np.nan]),) * 2
         there = bool(np.isfinite(px[0]))
         self.marker.setVisible(there and config.markersize > 0)
-        self.label.setVisible(there and config.show_name)
+        text = config.name if config.show_name else ''
+        if config.value_addr.datakey and self.last_value is not None:
+            text = f'{text}: {self.last_value:.4g} {self.unit}'.strip(' :') if text else ''
+        self.label.setText(text, color=qcolor(config.color))
+        self.label.setVisible(there and bool(text))
         if there:
             angle = None if self.heading is None else geography.screen_angle(projection, *position, self.heading)
             self.marker.setData([px[0]], [py[0]], size=config.markersize * (1 if angle is None else 1.6),
@@ -298,7 +506,8 @@ class TrackDialog(QtWidgets.QDialog):
         self.name = QtWidgets.QLineEdit(config.name)
         layout.addRow('Name', self.name)
         self.addresses = {}
-        for key, label in (('lat_addr', 'Latitude'), ('lon_addr', 'Longitude'), ('heading_addr', 'Heading (optional)')):
+        for key, label in (('lat_addr', 'Latitude'), ('lon_addr', 'Longitude'), ('heading_addr', 'Heading (optional)'),
+                           ('value_addr', 'Color by value (optional)')):
             edit = QtWidgets.QLineEdit(str(getattr(config, key)) if getattr(config, key).datakey else '')
             edit.setMinimumWidth(350)
             button = QtWidgets.QPushButton('...')
@@ -308,6 +517,25 @@ class TrackDialog(QtWidgets.QDialog):
             row.addWidget(button)
             layout.addRow(label, row)
             self.addresses[key] = edit
+        self.addresses['value_addr'].setToolTip('A measured value, also of another device than the position')
+        self.colormap = QtWidgets.QComboBox()
+        self.colormap.addItems(raster.COLORMAPS + [c for c in [config.colormap] if c not in raster.COLORMAPS])
+        self.colormap.setCurrentText(config.colormap)
+        self.level_auto = QtWidgets.QCheckBox('fit to the values', checked=config.level_auto)
+        self.levels = [QtWidgets.QDoubleSpinBox(minimum=-1e9, maximum=1e9, decimals=3, value=v)
+                       for v in (config.level_min, config.level_max)]
+        self.max_dt = QtWidgets.QDoubleSpinBox(minimum=0, maximum=1e6, decimals=1, value=config.max_dt, suffix=' s')
+        self.max_dt.setToolTip('A position gets the value nearest in time, but not one farther away than this')
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(self.level_auto)
+        for spin in self.levels:
+            row.addWidget(spin)
+        layout.addRow('Color map', self.colormap)
+        layout.addRow('Color range', row)
+        layout.addRow('Largest time to the value', self.max_dt)
+        self.addresses['value_addr'].textChanged.connect(self._enable_values)
+        self.level_auto.toggled.connect(self._enable_values)
+        self._enable_values()
         self.color = pyqtgraph.ColorButton(color=qcolor(config.color))
         layout.addRow('Color', self.color)
         self.numbers = {}
@@ -328,6 +556,13 @@ class TrackDialog(QtWidgets.QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
+
+    def _enable_values(self, *_args):
+        colored = bool(self.addresses['value_addr'].text().strip())
+        for widget in (self.colormap, self.level_auto, self.max_dt):
+            widget.setEnabled(colored)
+        for spin in self.levels:
+            spin.setEnabled(colored and not self.level_auto.isChecked())
 
     def _found_chosen(self, _index):
         chosen = self.found.currentData()
@@ -362,6 +597,9 @@ class TrackDialog(QtWidgets.QDialog):
         for key, spin in self.numbers.items():
             setattr(self.config, key, spin.value())
         self.config.buffersize = self.buffersize.value()
+        self.config.colormap, self.config.max_dt = self.colormap.currentText(), self.max_dt.value()
+        self.config.level_auto = self.level_auto.isChecked()
+        self.config.level_min, self.config.level_max = sorted(spin.value() for spin in self.levels)
         self.config.show_name = self.show_name.isChecked()
         super().accept()
 
@@ -479,7 +717,7 @@ class ColorBar(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
         self.colormap, self.levels, self.title = None, None, ''
-        self.setFixedWidth(70)
+        self.setFixedWidth(70 + self.fontMetrics().height())
         self.setVisible(False)
 
     def set_colors(self, colormap, levels, title=''):
@@ -517,6 +755,11 @@ class ColorBar(QtWidgets.QWidget):
             last = y
             painter.drawLine(area.right(), y, area.right() + 4, y)
             painter.drawText(area.right() + 7, y + self.fontMetrics().ascent() // 2, text)
+        if self.title:
+            painter.translate(self.width() - self.fontMetrics().descent() - 1, self.height() / 2)
+            painter.rotate(-90)
+            title = self.fontMetrics().elidedText(self.title, QtCore.Qt.TextElideMode.ElideRight, area.height())
+            painter.drawText(-self.fontMetrics().horizontalAdvance(title) // 2, 0, title)
 
 
 class RasterDialog(QtWidgets.QDialog):
@@ -654,6 +897,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.loader = raster.RasterLoader(self._raster_rendered)
         self.raster_done.connect(self.show_raster)
         self.warned = set()
+        self._units_updated = 0.0
         self._projection_key = None
         self._bounds = None         # the part of the map to be shown, until the user moves or zooms
         self._shoreline_key = None
@@ -698,6 +942,8 @@ class MapPlotWidget(QtWidgets.QWidget):
         row.setSpacing(0)
         row.addWidget(self.plotwidget, 1)
         row.addWidget(self.colorbar)
+        self.track_colorbars = []       # one for each track with colors
+        self.colorbar_layout = row
         layout.addLayout(row, 1)
         self.status = QtWidgets.QLabel(' ')
         layout.addWidget(self.status)
@@ -821,7 +1067,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         self._update_layers()
         addresses = []
         for track in config.tracks:
-            addresses += [a for a in (track.lat_addr, track.lon_addr, track.heading_addr) if a.datakey]
+            addresses += [a for a in (track.lat_addr, track.lon_addr, track.heading_addr, track.value_addr) if a.datakey]
         self._subscriptions.set(addresses)
         # Appearance
         ocean, land = qcolor(config.color_ocean), qcolor(config.color_land)
@@ -1027,6 +1273,29 @@ class MapPlotWidget(QtWidgets.QWidget):
             layer.show(result)
             layer.shown = request
         self.update_colorbar()
+
+    def update_track_colorbars(self):
+        shown = [track for track in self.tracks if track.levels is not None and self.config.show_colorbar]
+        while len(self.track_colorbars) < len(shown):
+            self.track_colorbars.append(ColorBar())
+            self.colorbar_layout.addWidget(self.track_colorbars[-1])
+        for bar, track in zip(self.track_colorbars, shown):
+            unit = f' [{track.unit}]' if track.unit else ''
+            title = f'{track.config.name}: {track.config.value_addr.datakey}{unit}'
+            if (bar.colormap, bar.levels, bar.title) != (track.config.colormap, track.levels, title) or bar.isHidden():
+                bar.set_colors(track.config.colormap, track.levels, title)
+        for bar in self.track_colorbars[len(shown):]:
+            bar.setVisible(False)
+
+    def update_units(self):
+        """The units are part of the metadata, which can arrive later than the data."""
+        for track in self.tracks:
+            if track.unit or self.redvypr is None or not track.config.value_addr.datakey or track.last_value is None:
+                continue
+            try:
+                track.unit = str(self.redvypr.get_metadata(track.config.value_addr, mode='merge').get('unit') or '')
+            except Exception:
+                logger.debug('no unit', exc_info=True)
 
     def update_colorbar(self):
         for layer in reversed(self.layers):
@@ -1264,8 +1533,12 @@ class MapPlotWidget(QtWidgets.QWidget):
 
     def redraw_if_changed(self):
         changed = [track for track in self.tracks if track.changed]
+        if changed and time.monotonic() - self._units_updated > 5:
+            self._units_updated = time.monotonic()
+            self.update_units()
         for track in changed:
             track.redraw(self.projection)
+        self.update_track_colorbars()
         if changed and self.config.follow:
             self.follow_track()
 
