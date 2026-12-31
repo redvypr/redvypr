@@ -737,7 +737,8 @@ class XYPlotWidget(QtWidgets.QFrame):
                 plot.plotItem.autoBtn.clicked.connect(lambda: self.db_reload(full=True))
 
             # plot = redvyprPlotWidget(title=title,name=name)
-            plot.register(name=name)
+            if name:        # only needed to link axes by name
+                plot.register(name=name)
             # Add a legend
             legend = plot.addLegend()
             self.layout.addWidget(plot)

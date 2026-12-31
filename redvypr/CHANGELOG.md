@@ -56,6 +56,9 @@ redvypr changelog
 - Demo configuration `test/demo_dashboard.yaml` with two test devices and a dashboard.
 - Devices: compact bar at the top with start/stop, state, configure, subscribe and "From file"
   instead of rows of large buttons below; "Kill process" is in the menu of the start button.
+- netCDF writer rebuilt: nothing lost at stop or at a new file (buffer), no file overwritten,
+  numbers as floating point, bool, strings and dictionaries stored, a failing value only affects
+  itself and is shown, metadata (units) written; new widget with the start/stop bar.
 - Items can be copied into a library that is not loaded (folder, SQLite or YAML) or moved into
   another loaded one: context menu of the selected items; "Copy library to" in the Libraries menu.
 - Entries in several loaded libraries (e.g. a library and a copy of it): "Save libraries" could

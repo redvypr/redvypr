@@ -1,63 +1,173 @@
 """
+Writes the data of the subscribed devices into netCDF4 files.
 
-Logger that writes xlsx files
-
+Layout of a file: one group per host / publisher / device / datakey, in it the unlimited dimension
+"time", the variable "time" (seconds since 1970) and the variable of the datakey. The entries of a
+dictionary get groups of their own below the datakey. Numbers (also bool) are stored as floating
+point numbers, everything else as strings. A datakey changing its type or shape gets a further
+group (name_2, ...).
 """
-
-from PyQt6 import QtWidgets, QtCore, QtGui
-import sys
-import pydantic
-import typing
-import os
-import time
+import copy
 import datetime
+import json
 import logging
-import numpy
+import os
+import queue
+import time
+import typing
+
 import netCDF4
+import numpy
+import pydantic
+from PyQt6 import QtCore, QtWidgets
 
+import redvypr
 import redvypr.metadata
-from redvypr.device import RedvyprDevice
 import redvypr.redvypr_datadict as data_packets
-import redvypr.redvypr_address as redvypr_address
-import redvypr.packet_statistic as packet_statistics
-import redvypr.gui
+from redvypr.device import RedvyprDevice
+from redvypr.redvypr_address import RedvyprAddress
 from redvypr.widgets import dict_qtree_widget
+from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetSimple
 
-logging.basicConfig(stream=sys.stderr)
 logger = logging.getLogger('redvypr.device.netcdf_writer')
 logger.setLevel(logging.INFO)
 
 redvypr_devicemodule = True
 display_name = 'netCDF writer'  # shown in "Add Device"
+
+#: after this many shapes of one datakey further ones are stored as strings
+MAX_SHAPES = 5
+
+
 class DeviceBaseConfig(pydantic.BaseModel):
     publishes: bool = False
     subscribes: bool = True
     description: str = "Saves subscribed devices in a netCDF4 file"
     gui_tablabel_display: str = 'netCDF logging status'
 
+
 class DeviceCustomConfig(pydantic.BaseModel):
-    dt_sync: int = pydantic.Field(default=60,description='Time after which an open file is synced on disk')
-    dt_newfile: int = pydantic.Field(default=3600,description='Time after which a new file is created')
-    dt_newfile_unit: typing.Literal['none','seconds','hours','days'] = pydantic.Field(default='seconds')
-    dt_update:int = pydantic.Field(default=2,description='Time after which an upate is sent to the gui')
-    nc_bufsize:int = pydantic.Field(default=10,description='netcdf buffer size, storing data before it is written to the file')
-    dt_bufsync: float = pydantic.Field(default=10,
-                                    description='Time after which the netcdf buffer is synced to file')
-    clearqueue: bool = pydantic.Field(default=True, description='Flag if the buffer of the subscribed queue should be emptied before start')
+    dt_sync: int = pydantic.Field(default=60, description='Time after which an open file is synced on disk')
+    dt_newfile: int = pydantic.Field(default=3600, description='Time after which a new file is created')
+    dt_newfile_unit: typing.Literal['none', 'seconds', 'hours', 'days'] = pydantic.Field(default='seconds')
+    dt_update: int = pydantic.Field(default=2, description='Time after which an upate is sent to the gui')
+    nc_bufsize: int = pydantic.Field(default=10, description='Number of values of a datakey buffered before '
+                                                             'they are written to the file')
+    dt_bufsync: float = pydantic.Field(default=10, description='Time after which the buffer is written to the file')
+    clearqueue: bool = pydantic.Field(default=True, description='Flag if the buffer of the subscribed queue should '
+                                                                'be emptied before start')
     zlib: bool = pydantic.Field(default=False, description='Flag if zlib compression shall be used for the netCDF data')
-    size_newfile:int = pydantic.Field(default=500,description='Size of object in RAM after which a new file is created')
-    size_newfile_unit: typing.Literal['none','bytes','kB','MB'] = pydantic.Field(default='MB')
-    datafolder:str = pydantic.Field(default='.',description='Folder the data is saved to')
-    fileextension:str= pydantic.Field(default='nc',description='File extension, if empty not used')
-    fileprefix:str= pydantic.Field(default='redvypr',description='If empty not used')
-    filepostfix:str= pydantic.Field(default='netcdfwriter',description='If empty not used')
-    filedateformat:str= pydantic.Field(default='%Y-%m-%d_%H%M%S',description='Dateformat used in the filename, must be understood by datetime.strftime')
-    filecountformat:str= pydantic.Field(default='04',description='Format of the counter. Add zero if trailing zeros are wished, followed by number of digits. 04 becomes {:04d}')
+    size_newfile: int = pydantic.Field(default=500, description='Size of the file after which a new one is created')
+    size_newfile_unit: typing.Literal['none', 'bytes', 'kB', 'MB'] = pydantic.Field(default='MB')
+    datafolder: str = pydantic.Field(default='.', description='Folder the data is saved to')
+    fileextension: str = pydantic.Field(default='nc', description='File extension, if empty not used')
+    fileprefix: str = pydantic.Field(default='redvypr', description='If empty not used')
+    filepostfix: str = pydantic.Field(default='netcdfwriter', description='If empty not used')
+    filedateformat: str = pydantic.Field(default='%Y-%m-%d_%H%M%S', description='Dateformat used in the filename, '
+                                                                             'must be understood by datetime.strftime')
+    filecountformat: str = pydantic.Field(default='04', description='Format of the counter. Add zero if trailing '
+                                                                    'zeros are wished, followed by number of digits. '
+                                                                    '04 becomes {:04d}')
 
 
+def filename_of(config: dict, time_string: str, count: int) -> str:
+    """Name (without folder) of a file."""
+    parts = [config.get('fileprefix', '')]
+    if config.get('filedateformat'):
+        parts.append(time_string)
+    countformat = config.get('filecountformat', '').rstrip('d')
+    if countformat:
+        parts.append(('{:' + countformat + 'd}').format(count))
+    parts.append(config.get('filepostfix', ''))
+    name = '_'.join(p for p in parts if p) or 'data'
+    if config.get('fileextension'):
+        name += '.' + config['fileextension']
+    return name
 
 
-logger = logging.getLogger('netcdf_writer')
+def nc_name(name) -> str:
+    """A name allowed for groups, variables and attributes of netCDF."""
+    name = str(name).replace('/', '_').strip() or '_'
+    return name
+
+
+def attribute_value(value):
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (str, int, float)):
+        return value
+    if isinstance(value, (list, tuple)) and value and all(isinstance(v, (int, float)) for v in value):
+        return list(value)
+    return '' if value is None else json.dumps(value, default=str)
+
+
+def to_time(value) -> typing.Optional[float]:
+    if isinstance(value, datetime.datetime):
+        return value.timestamp()
+    if isinstance(value, (int, float, numpy.number)):
+        return float(value)
+    return None
+
+
+def as_column(value) -> tuple:
+    """(kind, value) with kind 'number' (a float array) or 'str'."""
+    if isinstance(value, str):
+        return 'str', value
+    if isinstance(value, (bytes, bytearray)):
+        return 'str', bytes(value).hex()
+    if isinstance(value, datetime.datetime):
+        return 'number', numpy.asarray(value.timestamp())
+    try:
+        array = numpy.asarray(value)
+        if array.dtype.kind in 'biuf':
+            return 'number', array.astype(float)
+        if array.dtype == object:       # e.g. a list of numbers with None
+            return 'number', numpy.asarray(value, dtype=float)
+    except (ValueError, TypeError):
+        pass
+    return 'str', json.dumps(value, default=str)
+
+
+def leaves(value, path: tuple):
+    """The entries of (nested) dictionaries with their paths."""
+    if isinstance(value, dict) and value:
+        for key, entry in value.items():
+            yield from leaves(entry, path + (key,))
+    else:
+        yield path, value
+
+
+class _Series:
+    """One variable of the file with its time and the values not yet written."""
+
+    def __init__(self, group, variable, kind, shape, name):
+        self.group = group
+        self.variable = variable
+        self.kind = kind
+        self.shape = shape
+        self.name = name            # for messages and the status
+        self.times = []
+        self.values = []
+        self.written = 0
+
+    def append(self, t: float, value):
+        self.times.append(t)
+        self.values.append(value)
+
+    def flush(self):
+        if not self.times:
+            return
+        n, m = self.written, len(self.times)
+        try:
+            if self.kind == 'str':
+                self.variable[n:n + m] = numpy.array(self.values, dtype=object)
+            else:
+                self.variable[n:n + m, ...] = numpy.stack(self.values)
+            self.group.variables['time'][n:n + m] = numpy.asarray(self.times)
+            self.written += m
+        finally:
+            self.times = []
+            self.values = []
 
 
 class NetCDFWriter:
@@ -65,975 +175,506 @@ class NetCDFWriter:
         self.device_info = device_info
         self.config = config
         self.file_count = 0
-        self.time_string = None # The datestr for the file
-
-        self.flag_zlib = config.get('zlib', False)
         self.packets_written = 0
         self.bytes_written = 0
-        self.file_status = {}
-        self.vars_updated = []
-        self.deviceinfo_all = None
+        self.metadata = copy.deepcopy(config.get('metadata_snapshot') or {})
+        self.errors = {}            # message -> number of times
+        datefmt = config.get('filedateformat') or ''
+        self.time_string = datetime.datetime.now().strftime(datefmt) if datefmt else ''
+        factor = {'seconds': 1.0, 'hours': 3600.0, 'days': 86400.0}.get(str(config.get('dt_newfile_unit')).lower(), 0)
+        self.dt_new_file_seconds = config.get('dt_newfile', 0) * factor
+        factor = {'bytes': 1.0, 'kb': 1e3, 'mb': 1e6}.get(str(config.get('size_newfile_unit')).lower(), 0)
+        self.size_new_file_bytes = config.get('size_newfile', 0) * factor
+        self.nc = None
+        self.filename = ''
+        self._open_file()
 
-        # Buffer structures
-        self.data_buffer = {}
-        self.t_file_created = time.time()
-        self.t_last_flush = time.time()
-        self.t_last_buf_sync = time.time()
-
-        # Calculate rotation limits
-        self.dt_new_file_seconds = self._calc_time_limit()
-        self.size_new_file_bytes = self._calc_size_limit()
-
-        # Initialize the first file
-        self.nc, self.filename = self.create_logfile()
-        self._init_file_metadata()
-
-    def _calc_time_limit(self):
-        try:
-            dt_orig = self.config['dt_newfile']
-            unit = self.config['dt_newfile_unit'].lower()
-            factor = {'seconds': 1.0, 'hours': 3600.0, 'days': 86400.0}.get(unit, 0.0)
-            return dt_orig * factor
-        except Exception:
-            logger.debug("Configuration incomplete (time limit)", exc_info=True)
-            return 0
-
-    def _calc_size_limit(self):
-        try:
-            size_orig = self.config['size_newfile']
-            unit = self.config['size_newfile_unit'].lower()
-            factor = {'bytes': 1.0, 'kb': 1000.0, 'mb': 1e6}.get(unit, 0.0)
-            return size_orig * factor
-        except Exception:
-            logger.debug("Configuration incomplete (size limit)", exc_info=True)
-            return 0
-
+    # --- files ---
     def create_logfile(self):
-        filename = ''
-        if len(self.config['datafolder']) > 0:
-            if os.path.isdir(self.config['datafolder']):
-                filename += self.config['datafolder'] + os.sep
+        """A new file; an existing one is never overwritten."""
+        folder = self.config.get('datafolder') or '.'
+        if not os.path.isdir(folder):
+            raise FileNotFoundError(f'Data folder {folder} does not exist')
+        filename = os.path.join(folder, filename_of(self.config, self.time_string, self.file_count))
+        number = 2
+        while os.path.exists(filename):
+            if self.config.get('filecountformat'):
+                self.file_count += 1
+                filename = os.path.join(folder, filename_of(self.config, self.time_string, self.file_count))
             else:
-                logger.warning(
-                    f"Data folder {self.config['datafolder']} does not exist.")
-                return None, ''
-
-        if len(self.config['fileprefix']) > 0:
-            filename += self.config['fileprefix']
-
-        if len(self.config['filedateformat']) > 0:
-            if self.file_count == 0 and self.time_string is None:
-                t_str = datetime.datetime.now().strftime(self.config['filedateformat'])
-                self.time_string = t_str
-            else:
-                t_str = self.time_string
-            filename += '_' + t_str
-
-        if len(self.config['filecountformat']) > 0:
-            c_str = "{:" + self.config['filecountformat'] + "d}"
-            filename += '_' + c_str.format(self.file_count)
-
-        if len(self.config['filepostfix']) > 0:
-            filename += '_' + self.config['filepostfix']
-
-        if len(self.config['fileextension']) > 0:
-            filename += '.' + self.config['fileextension']
-
+                base, ext = os.path.splitext(os.path.join(folder, filename_of(self.config, self.time_string, 0)))
+                filename = f'{base}_{number}{ext}'
+                number += 1
         logger.info(f"Will create a new file: {filename}")
-        nc = netCDF4.Dataset(filename, mode='w', format='NETCDF4')
-        return nc, filename
+        return netCDF4.Dataset(filename, mode='w', format='NETCDF4', clobber=False), filename
 
-    def _init_file_metadata(self):
+    def _open_file(self):
+        self.nc, self.filename = self.create_logfile()
         self.nc.redvypr_version = f"redvypr {redvypr.version}"
-        self.t_file_created = time.time()
+        self.t_file_created = self.t_last_sync = self.t_last_flush = time.time()
+        self.packets_written = 0
+        self.bytes_written = 0
+        self.series = {}            # path of a datakey -> list of _Series
+        self._groups = {}           # (parent path, name of the group) -> what it is for
+        self._annotated = []        # (group or variable, address, is the group of a device)
 
+    def close(self) -> dict:
+        self.flush()
+        status = self.get_current_status(closed_status=time.time())
+        self.nc.close()
+        logger.info(f"Closed file {self.filename}")
+        return status
+
+    def flush(self):
+        """Writes all buffered values."""
+        self.t_last_flush = time.time()
+        for variants in self.series.values():
+            for series in variants:
+                try:
+                    series.flush()
+                except Exception as e:
+                    self._error(f'{series.name}: could not be written ({e})')
+
+    def check_rotation_and_flush(self, force_close=False):
+        """Writes the buffer and syncs the file when due, starts a new file when due.
+        Returns the status of a closed file, otherwise None."""
+        if force_close:
+            return self.close()
+        now = time.time()
+        if now - self.t_last_flush > self.config['dt_bufsync']:
+            self.flush()
+        if now - self.t_last_sync > self.config['dt_sync']:
+            self.flush()
+            self.nc.sync()
+            self.t_last_sync = now
+        self.bytes_written = os.path.getsize(self.filename)
+        old_enough = 0 < self.dt_new_file_seconds <= now - self.t_file_created
+        large_enough = 0 < self.size_new_file_bytes <= self.bytes_written
+        if old_enough or large_enough:
+            status = self.close()
+            self.file_count += 1
+            self._open_file()
+            return status
+        return None
+
+    # --- metadata ---
+    def set_metadata(self, metadata: dict):
+        self.metadata = copy.deepcopy(metadata)
+        for target, address, is_device in self._annotated:
+            self._annotate(target, address, is_device)
+
+    def _annotate(self, target, address: RedvyprAddress, is_device: bool):
+        if not self.metadata:
+            return
+        try:
+            metadata = self.metadata
+            if is_device:       # metadata of single datakeys belong to their variables
+                metadata = {k: v for k, v in metadata.items() if RedvyprAddress(k).datakey is None}
+            entries = redvypr.metadata.get_metadata({'metadata': metadata}, address, mode='merge')
+            for key, value in entries.items():
+                name = nc_name(key)
+                if name.startswith('_') or name == 'redvypr_address':
+                    name = 'meta' + name
+                target.setncattr(name, attribute_value(value))
+        except Exception as e:
+            self._error(f'{address}: metadata not written ({e})')
+
+    # --- data ---
+    def _error(self, message: str):
+        if message not in self.errors:
+            logger.warning(message)
+        self.errors[message] = self.errors.get(message, 0) + 1
+
+    def _group(self, parent, parent_path: tuple, name: str, owner):
+        """The group of owner below parent; another name if the name belongs to something else."""
+        candidate, number = nc_name(name), 2
+        while self._groups.get((parent_path, candidate), owner) != owner:
+            candidate = f'{nc_name(name)}_{number}'
+            number += 1
+        self._groups[(parent_path, candidate)] = owner
+        if candidate not in parent.groups:
+            parent.createGroup(candidate)
+        return parent.groups[candidate], parent_path + (candidate,)
+
+    def _device_group(self, data) -> tuple:
+        address = RedvyprAddress(data)
+        if address.uuid == self.device_info['hostinfo']['uuid']:
+            host = self.device_info['hostinfo']['host']
+        else:
+            host = f"{address.host}__UUID__{address.uuid}"
+        group, path = self.nc, ()
+        for name in (host, address.publisher, address.device):
+            is_new = nc_name(name) not in group.groups
+            group, path = self._group(group, path, name, ('node', name))
+        if is_new:
+            group.redvypr_address = address.to_address_string()
+            self._annotated.append((group, address, True))
+            self._annotate(group, address, True)
+        return group, path
+
+    def _get_series(self, data, device_group, device_path: tuple, keys: tuple, kind: str, shape: tuple) -> _Series:
+        """The series of a datakey with this kind and shape, created if necessary."""
+        variants = self.series.setdefault(device_path + keys, [])
+        for series in variants:
+            if series.kind == kind and series.shape == shape:
+                return series
+        group, path = device_group, device_path
+        for key in keys[:-1]:
+            group, path = self._group(group, path, key, ('node', key))
+        key = keys[-1]
+        owner = ('node', key) if not variants else ('variant', key, len(variants))
+        name = key if not variants else f'{nc_name(key)}_{len(variants) + 1}'
+        group, path = self._group(group, path, name, owner)
+        datakey = str(keys[0]) + ''.join(f'[{k!r}]' for k in keys[1:])
+        address = RedvyprAddress(data, datakey=datakey)
+        variable_name = nc_name(key)
+        if variable_name == 'time':
+            variable_name = 'time_data'
+        if 'time' not in group.dimensions:
+            group.createDimension('time', None)
+            t = group.createVariable('time', float, ('time',))
+            t.units = 'seconds since 1970-01-01 00:00:00'
+        dimensions = ['time']
+        for i, size in enumerate(shape):
+            group.createDimension(f'{variable_name}_n_{i}', size)
+            dimensions.append(f'{variable_name}_n_{i}')
+        if kind == 'str':
+            variable = group.createVariable(variable_name, str, ('time',))
+        else:
+            chunk = max(1, min(1024, 8192 // max(1, int(numpy.prod(shape)))))
+            variable = group.createVariable(variable_name, float, dimensions, zlib=self.config.get('zlib', False),
+                                            chunksizes=(chunk,) + shape)
+        for target in (group, variable):
+            target.redvypr_address = address.to_address_string()
+        self._annotated.append((variable, address, False))
+        self._annotate(variable, address, False)
+        series = _Series(group, variable, kind, shape, datakey)
+        variants.append(series)
+        return series
+
+    def _add_value(self, data, device_group, device_path, keys, value, t, times):
+        variants = self.series.get(device_path + keys, [])
+        if value is None:           # a gap in a numeric series
+            for series in variants:
+                if series.kind == 'number':
+                    series.append(t, numpy.full(series.shape, numpy.nan))
+                    break
+            return
+        kind, column = as_column(value)
+        # A packet with a list of times holds several time steps of the datakeys of that length
+        steps = None
+        if times is not None:
+            if kind == 'number' and column.ndim >= 1 and len(column) == len(times):
+                steps = column
+            elif kind == 'str' and isinstance(value, (list, tuple)) and len(value) == len(times):
+                steps = [str(v) for v in value]
+        rows = [(t, column)] if steps is None else list(zip(times, steps))
+        for t_row, row in rows:
+            shape = () if kind == 'str' else numpy.shape(row)
+            row_kind = kind
+            if 0 in shape:
+                continue
+            if row_kind == 'number' and len(variants) >= MAX_SHAPES and \
+                    not any(s.kind == 'number' and s.shape == shape for s in variants):
+                row_kind, shape, row = 'str', (), json.dumps(row.tolist())
+            series = self._get_series(data, device_group, device_path, keys, row_kind, shape)
+            series.append(t_row, row)
+            if len(series.times) >= self.config['nc_bufsize']:
+                series.flush()
+
+    def add_datapacket(self, data):
+        """Adds the data of a packet."""
+        keys = [k for k in data.keys() if not str(k).startswith('_') and k != 't']
+        if not keys:
+            return
+        t = data.get('t')
+        times = None
+        if isinstance(t, (list, tuple, numpy.ndarray)):
+            times = [to_time(v) for v in t]
+            if not times or None in times:
+                times = None
+            t = times[0] if times else None
+        t = to_time(t)
+        if t is None:
+            t = to_time(data.get('_redvypr', {}).get('t'))
+        if t is None:
+            t = time.time()
+        device_group, device_path = self._device_group(data)
+        for key in keys:
+            for path, value in leaves(data[key], (key,)):
+                try:
+                    self._add_value(data, device_group, device_path, path, value, t, times)
+                except Exception as e:
+                    self._error(f"{RedvyprAddress(data).device} {'/'.join(map(str, path))}: not stored ({e})")
+        self.packets_written += 1
+
+    # --- status ---
     def get_nc_structure(self, nc_object=None):
         """ Recursively scans the NetCDF structure """
-        if nc_object is None:
-            nc_object = self.nc
-
-        structure = {'attributes': {}, 'variables': {}, 'groups': {}}
-        structure['attributes'] = {attr: nc_object.getncattr(attr) for attr in
-                                   nc_object.ncattrs()}
-
-        for var_name, var_obj in nc_object.variables.items():
-            var_attributes = {attr: var_obj.getncattr(attr) for attr in
-                              var_obj.ncattrs()}
-            structure['variables'][var_name] = {
-                'shape': var_obj.shape,
-                'length': len(var_obj) if 'time' in var_obj.dimensions else 0,
-                'dimensions': var_obj.dimensions,
-                'attributes': var_attributes
-            }
-
-        for group_name, group_obj in nc_object.groups.items():
-            structure['groups'][group_name] = self.get_nc_structure(group_obj)
-
+        nc_object = self.nc if nc_object is None else nc_object
+        structure = {'attributes': {a: nc_object.getncattr(a) for a in nc_object.ncattrs()},
+                     'variables': {}, 'groups': {}}
+        for name, variable in nc_object.variables.items():
+            structure['variables'][name] = {
+                'shape': variable.shape,
+                'dimensions': variable.dimensions,
+                'attributes': {a: variable.getncattr(a) for a in variable.ncattrs()}}
+        for name, group in nc_object.groups.items():
+            structure['groups'][name] = self.get_nc_structure(group)
         return structure
 
     def get_current_status(self, closed_status=-1):
         """ Generates status dictionary for queue communication """
         self.bytes_written = os.path.getsize(self.filename)
-
-        # Update NetCDF core attributes
         self.nc.filename = self.filename
         self.nc.filename_full = os.path.realpath(self.filename)
         self.nc.closed = closed_status
         self.nc.bytes_written = self.bytes_written
         self.nc.packets_written = self.packets_written
+        return {'_deviceinfo': {
+            'filename': self.filename,
+            'filename_full': os.path.realpath(self.filename),
+            'created': self.t_file_created,
+            'closed': closed_status,
+            'bytes_written': self.bytes_written,
+            'packets_written': self.packets_written,
+            'errors': dict(self.errors),
+            'nc_structure': self.get_nc_structure() if closed_status == -1 else {}}}
 
-        return {
-            '_deviceinfo': {
-                'filename': self.filename,
-                'filename_full': os.path.realpath(self.filename),
-                'created': self.t_file_created,
-                'closed': closed_status,
-                'bytes_written': self.bytes_written,
-                'packets_written': self.packets_written,
-                'file_status': self.file_status,
-                'file_status_reduced': self.file_status,
-                'nc_structure': self.get_nc_structure() if closed_status == -1 else {}
-            }
-        }
 
-    def check_rotation_and_flush(self, force_close=False):
-        """ Checks limits and rotates the file or executes a disk sync """
-        t_check = time.time()
-
-        # 1. Regular disk flush (sync)
-        if (t_check - self.t_last_flush) > self.config['dt_sync'] and not force_close:
-            self.nc.sync()
-            self.bytes_written = os.path.getsize(self.filename)
-            logger.info(
-                f"Syncing netCDF file {self.filename} ({self.bytes_written} bytes)")
-            self.t_last_flush = t_check
-
-        # 2. Rotation check (file size or age limits)
-        file_age = t_check - self.t_file_created
-        flag_time = (self.dt_new_file_seconds > 0) and (
-                    file_age >= self.dt_new_file_seconds)
-        flag_size = (self.size_new_file_bytes > 0) and (
-                    self.bytes_written >= self.size_new_file_bytes)
-
-        if flag_time or flag_size or force_close:
-            closed_time = time.time() if force_close else t_check
-            status_msg = self.get_current_status(closed_status=closed_time)
-
-            self.nc.close()
-            self.file_count += 1
-            logger.info(f"Closed file {self.filename}")
-
-            if not force_close:
-                # Open a new file
-                self.bytes_written = 0
-                self.packets_written = 0
-                self.nc, self.filename = self.create_logfile()
-                self._init_file_metadata()
-
-            return status_msg
-        return None
-
-    def add_datapacket(self, data):
-        """ Processes and writes a single data packet """
-        packet_address = redvypr.RedvyprAddress(data)
-
-        # Handle commands (Info/Metadata updates)
-        [command, comdata] = data_packets.check_for_command(data, thread_uuid=
-        self.device_info['thread_uuid'], add_data=True)
-        if command == 'info' and packet_address.packetid == 'metadata':
-            self.deviceinfo_all = data['deviceinfo_all']
-            self.vars_updated = []
-
-        # Validate Hostname UUID
-        if packet_address.uuid == self.device_info['hostinfo']['uuid']:
-            hostname = self.device_info['hostinfo']['host']
-        else:
-            hostname = f"{packet_address.host}__UUID__{packet_address.uuid}"
-
-        publisher = packet_address.publisher
-        devicename = packet_address.device
-
-        # Dynamically build Group hierarchy
-        if hostname not in self.nc.groups:
-            logger.debug(f"Creating base group {hostname}")
-            self.nc.createGroup(hostname)
-            self.data_buffer[hostname] = {}
-
-        if publisher not in self.nc[hostname].groups:
-            logger.debug(f"Creating publishing device {publisher}")
-            self.nc[hostname].createGroup(publisher)
-            self.data_buffer[hostname][publisher] = {}
-
-        if devicename not in self.nc[hostname][publisher].groups:
-            logger.debug(f"Creating device {devicename}")
-            nc_device = self.nc[hostname][publisher].createGroup(devicename)
-            nc_device.redvypr_address = redvypr_address.RedvyprAddress(
-                data).to_address_string()
-            self.data_buffer[hostname][publisher][devicename] = {}
-
-        nc_device = self.nc[hostname][publisher][devicename]
-        datakeys = data_packets.RedvyprDatadict(data).datakeys()
-
-        if 't' in datakeys:
-            datakeys.remove('t')
-
-        for k in datakeys:
-            if k not in nc_device.groups:
-                logger.debug(f"Creating group for datakey {k}")
-                nc_datakey = nc_device.createGroup(k)
-                nc_datakey.redvypr_address = redvypr_address.RedvyprAddress(data,
-                                                                            datakey=k).to_address_string()
-                nc_datakey.stack = 0
-
-                nc_datakey.createDimension('time', None)
-                nc_datakey.createVariable('time', float, ('time',))
-
-                self.data_buffer[hostname][publisher][devicename][k] = {'time': [],
-                                                                        k: []}
-
-                typedata = type(data[k])
-                lent = len(data['t']) if isinstance(data['t'],
-                                                    (list, numpy.ndarray)) else 1
-
-                if typedata in (list, numpy.ndarray):
-                    try:
-                        logger.info(
-                            f"Creating variable {k} with list/ndarray type {typedata}")
-                        dwrite = numpy.asarray(data[k])
-                        datatype_array = dwrite.dtype
-                        dwrite_shape = numpy.shape(dwrite)
-                        lenk = dwrite_shape[0]
-                        dimnames = ['time']
-
-                        if lent == lenk and len(dwrite_shape) == 1:
-                            nc_datakey.stack = 1
-                        else:
-                            ishape = 1 if lent == lenk else 0
-                            for id, nd in enumerate(dwrite_shape[ishape:]):
-                                dimname = f"{k}_n_{id}"
-                                dimnames.append(dimname)
-                                nc_datakey.createDimension(dimname, nd)
-                                nc_datakey.stack = 2
-
-                        var = nc_datakey.createVariable(k, datatype_array, dimnames,
-                                                        zlib=self.flag_zlib)
-                        setattr(var, 'redvypr_address',
-                                packet_address.to_address_string())
-                    except Exception:
-                        logger.warning(f"Could not create variable for {k}",
-                                       exc_info=True)
-                elif typedata is str:
-                    logger.info("Creating string variable")
-                    var = nc_datakey.createVariable(k, str, ('time',), zlib=False)
-                    setattr(var, 'redvypr_address', packet_address.to_address_string())
-                elif typedata in (bytes, dict, None, type(None)):
-                    var = None
-                else:
-                    try:
-                        logger.info(f"Creating variable with type {typedata}")
-                        var = nc_datakey.createVariable(k, typedata, ('time',),
-                                                        zlib=self.flag_zlib)
-                        setattr(var, 'redvypr_address',
-                                packet_address.to_address_string())
-                    except Exception:
-                        var = None
-
-            # Set metadata attributes
-            if self.deviceinfo_all is not None and (k in nc_device.groups):
-                try:
-                    nc_datakey = nc_device[k]
-                    var = nc_datakey.variables.get(k, None)
-                    if var not in self.vars_updated:
-                        raddress_tmp = redvypr_address.RedvyprAddress(data)
-                        metadata_tmp = redvypr.metadata.get_metadata(
-                            self.deviceinfo_all, raddress_tmp, mode="merge")
-                        if len(metadata_tmp.keys()) > 0:
-                            for metakey in metadata_tmp.keys():
-                                setattr(nc_device, metakey, metadata_tmp[metakey])
-                        self.vars_updated.append(var)
-                except Exception:
-                    logger.debug("Could not set metadata", exc_info=True)
-
-        # Write data to internal memory buffer
-        self.packets_written += 1
-        flag_sync_databuffer_size = False
-
-        for k in datakeys:
-            if k not in nc_device.groups:
-                continue
-
-            data_tmp = data[k]
-            t_tmp = data.get('t', data.get('_redvypr', {}).get('t', time.time()))
-
-            self.data_buffer[hostname][publisher][devicename][k][k].append(data_tmp)
-            self.data_buffer[hostname][publisher][devicename][k]['time'].append(t_tmp)
-
-            nbuf = len(self.data_buffer[hostname][publisher][devicename][k]['time'])
-            if nbuf >= self.config['nc_bufsize']:
-                flag_sync_databuffer_size = True
-
-        # Flash buffer if limit reached or buffer timeout expired
-        if flag_sync_databuffer_size or (
-                (time.time() - self.t_last_buf_sync) > self.config['dt_bufsync']):
-            self.flush_databuffer(datakeys, hostname, publisher, devicename)
-
-    def flush_databuffer(self, datakeys, hostname, publisher, devicename):
-        """ Commits memory buffered data into NetCDF variables """
-        self.t_last_buf_sync = time.time()
-        logger.debug(f"Syncing databuffer to {self.filename}")
-
-        nc_device = self.nc[hostname][publisher][devicename]
-        for k in datakeys:
-            if k not in nc_device.groups:
-                continue
-
-            nc_datakey = nc_device[k]
-            data_write = self.data_buffer[hostname][publisher][devicename][k][k]
-
-            if len(data_write) > 0:
-                logger.debug(f"\tSyncing {k}")
-                t_write = self.data_buffer[hostname][publisher][devicename][k]['time']
-
-                # Clear buffer keys
-                self.data_buffer[hostname][publisher][devicename][k]['time'] = []
-                self.data_buffer[hostname][publisher][devicename][k][k] = []
-
-                var_k = nc_datakey.variables[k]
-                var_t = nc_datakey.variables['time']
-                lent_nc = len(var_t)
-
-                if nc_datakey.stack == 1:
-                    try:
-                        t_write_flat = numpy.concatenate(t_write)
-                    except Exception:
-                        print(f"Could not concatenate variable: {k}")
-                        continue
-                else:
-                    t_write_flat = t_write
-
-                lent_new = len(t_write_flat)
-                var_t[lent_nc:lent_nc + lent_new] = t_write_flat
-
-                if isinstance(data_write[0], str):
-                    for i, val in enumerate(data_write):
-                        try:
-                            var_k[lent_nc + i] = val
-                        except Exception:
-                            print("Could not sync index and value:", i, val)
-                else:
-                    if nc_datakey.stack == 1:
-                        data_np = numpy.concatenate(data_write)
-                    elif nc_datakey.stack == 2:
-                        data_np = numpy.stack(data_write)
-                    else:
-                        data_np = numpy.asarray(data_write)
-
-                    try:
-                        var_k[lent_nc:lent_nc + lent_new, ...] = data_np
-                    except Exception as e:
-                        print(f"Write error for variable {k}: {e}")
-
-                self.file_status[k] = self.file_status.get(k, 0) + 1
+def _send(statusqueue, status):
+    if statusqueue is not None:
+        try:
+            statusqueue.put_nowait(status)
+        except queue.Full:
+            pass
 
 
 def start(device_info, config, dataqueue=None, datainqueue=None, statusqueue=None):
-    logger_start = logging.getLogger('netcdf_writer/thread')
-    logger_start.setLevel(logging.INFO)
-    func_name = __name__ + '.start()'
-    logger_start.debug(func_name + ': Opening worker queue writer.')
-
-    # 1. Purge queue if requested in config
-    if config['clearqueue']:
+    logger.debug('Starting netCDF writer')
+    if config.get('clearqueue'):
         while not datainqueue.empty():
             try:
                 datainqueue.get(block=False)
             except Exception:
                 break
+    try:
+        writer = NetCDFWriter(device_info, config)
+    except Exception as e:
+        logger.error(f'Could not create the netCDF file: {e}')
+        _send(statusqueue, {'error': f'Could not create the file: {e}'})
+        return
 
-    # 2. Instantiate the Writer class (automatically handles first file creation)
-    writer = NetCDFWriter(device_info, config)
-
-    # Broadcast initial status
-    initial_status = writer.get_current_status(closed_status=-1)
-    dataqueue.put(initial_status)
-
+    _send(statusqueue, writer.get_current_status())
     t_last_update = time.time()
-    flag_run = True
-    packets_read = 0
-
-    # 3. Main Consumer Loop
-    while flag_run:
-        t_check = time.time()
-        time.sleep(0.05)
-
-        while not datainqueue.empty() and flag_run:
-            try:
-                data = datainqueue.get(block=False)
-                packets_read += 1
-
-                if data is not None:
-                    # Check for stop commands
-                    packet_address = redvypr.RedvyprAddress(data)
-                    [command, comdata] = data_packets.check_for_command(
-                        data, thread_uuid=device_info['thread_uuid'], add_data=True
-                    )
-                    if command == 'stop':
-                        logger_start.debug('Stop command received via queue.')
-                        flag_run = False
-                        break
-
-                    # Filter metadata packets (handled internally via 'info' commands)
-                    if redvypr_address.RedvyprAddress(
-                            redvypr.redvypr_address.metadata_address)(data,
-                                                                      strict=False):
-                        logger_start.debug('Ignoring redundant metadata packet.')
-                        continue
-
-                    # Forward the data packet to the class instance
+    while True:
+        try:
+            data = datainqueue.get(timeout=0.05)
+        except queue.Empty:
+            data = None
+        try:
+            if data is not None:
+                command = data_packets.check_for_command(data)
+                if command == 'stop':
+                    break
+                if command == 'info' and RedvyprAddress(data).packetid == 'metadata':
+                    writer.set_metadata(data['deviceinfo_all']['metadata'])
+                elif command is None:
                     writer.add_datapacket(data)
-
-            except Exception as e:
-                logger.exception(e)
-                logger.debug(func_name + ': Exception occurred: ' + str(e))
-
-            # Trigger inner rotation & flush verification
-            rot_status = writer.check_rotation_and_flush(force_close=False)
-            if rot_status:
-                dataqueue.put(rot_status)
-
-        # Heartbeat: Periodically send runtime statistics to main thread
-        if (time.time() - t_last_update) > config['dt_update']:
-            t_last_update = time.time()
-            status_msg = writer.get_current_status(closed_status=-1)
-            dataqueue.put(status_msg)
-
-        # Outer check for rotation (handles edge cases where incoming data halts)
-        rot_status = writer.check_rotation_and_flush(force_close=False)
-        if rot_status:
-            dataqueue.put(rot_status)
-
-    # 4. Thread termination -> Force shutdown and close open file descriptors cleanly
-    final_status = writer.check_rotation_and_flush(force_close=True)
-    if final_status:
-        dataqueue.put(final_status)
-
-    logger_start.info(func_name + " Thread executed and stopped cleanly.")
+            closed = writer.check_rotation_and_flush()
+            if closed:
+                _send(statusqueue, closed)
+            if time.time() - t_last_update > config['dt_update']:
+                t_last_update = time.time()
+                _send(statusqueue, writer.get_current_status())
+        except Exception as e:
+            logger.warning('netCDF writer', exc_info=True)
+            _send(statusqueue, {'error': str(e)})
+    try:
+        _send(statusqueue, writer.close())
+    except Exception as e:
+        logger.error(f'Could not close the file: {e}', exc_info=True)
+        _send(statusqueue, {'error': str(e)})
+    logger.info('netCDF writer stopped')
 
 
 class Device(RedvyprDevice):
     """
-    netCDFlogger device
+    netCDF writer device
     """
 
-    def __init__(self, **kwargs):
-        """
-        """
-        funcname = __name__ + '__init__()'
-        super(Device, self).__init__(**kwargs)
+    def thread_start(self, config=None):
+        if config is None:
+            config = self.custom_config.model_dump()
+            # metadata published before the start of the writer
+            config['metadata_snapshot'] = self.redvypr._copy_metadata()
+        return super().thread_start(config=config)
 
 
-#
-#
-# The init widget
-#
-#
-class initDeviceWidget(QtWidgets.QWidget):
-    connect      = QtCore.pyqtSignal(RedvyprDevice) # Signal requesting a connect of the datainqueue with available dataoutqueues of other devices
-    def __init__(self,device=None):
-        super(QtWidgets.QWidget, self).__init__()
-        layout        = QtWidgets.QGridLayout(self)
-        #print('Hallo,device config',device.config)
-        self.device   = device
-        self.redvypr  = device.redvypr
-        self.label    = QtWidgets.QLabel("netCDF logger setup")
-        self.label.setAlignment(QtCore.Qt.AlignCenter)
-        self.label.setStyleSheet(''' font-size: 24px; font: bold''')
-        self.config_widgets= [] # A list of all widgets that can only be used of the device is not started yet
-        # Input output widget
-        self.inlabel  = QtWidgets.QLabel("Input")
-        self.inlist   = QtWidgets.QListWidget()
-        #
-        self.adddeviceinbtn   = QtWidgets.QPushButton("Subscribe")
-        self.adddeviceinbtn.clicked.connect(self.con_clicked)
-        self.adddeviceinbtn.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
-        # The output widgets
-        self.outlabel        = QtWidgets.QLabel("Logfile")
-        self.outfilename     = QtWidgets.QLineEdit()
-        # Checkboxes
-        self.prefix_check = QtWidgets.QCheckBox('Prefix')
-        self.date_check = QtWidgets.QCheckBox('Date/Time')
-        self.count_check = QtWidgets.QCheckBox('Counter')
-        self.postfix_check = QtWidgets.QCheckBox('Postfix')
-        self.extension_check = QtWidgets.QCheckBox('Extension')
+class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
+    #: (field of the configuration, label)
+    NAME_PARTS = (('fileprefix', 'Prefix'), ('filedateformat', 'Date/time'), ('filecountformat', 'Counter'),
+                  ('filepostfix', 'Postfix'), ('fileextension', 'Extension'))
 
-        try:
-            filename = self.device.custom_config['filename']
-        except:
-            filename = ''
-
-        self.outfilename.setText(filename)
-        
-        self.folderbtn   = QtWidgets.QPushButton("Folder")
-        self.config_widgets.append(self.folderbtn)
-        self.folderbtn.clicked.connect(self.get_datafolder)
-        
-        # The rest
-        #self.conbtn = QtWidgets.QPushButton("Connect logger to devices")
-        #self.conbtn.clicked.connect(self.con_clicked)        
-        self.startbtn = QtWidgets.QPushButton("Start logging")
-        self.startbtn.clicked.connect(self.start_clicked)
-        self.startbtn.setCheckable(True)
-        self.startbtn.setSizePolicy(QtWidgets.QSizePolicy.Preferred,QtWidgets.QSizePolicy.Expanding)
-
-
-        # Delta t for new file
-        edit = QtWidgets.QLineEdit(self)
-        onlyInt = QtGui.QIntValidator()
-        edit.setValidator(onlyInt)
-        self.dt_newfile = edit
-        self.dt_newfile.setToolTip('Create a new file every N seconds.\nFilename is "filenamebase"_yyyymmdd_HHMMSS_count."ext".\nUse 0 to disable feature.')
-        try:
-            self.dt_newfile.setText(str(self.device.custom_config['dt_newfile']))
-        except Exception as e:
-            self.dt_newfile.setText('0')
-            
-        # Delta t for new file
-        edit = QtWidgets.QLineEdit(self)
-        onlyInt = QtGui.QIntValidator()
-        edit.setValidator(onlyInt)
-        self.size_newfile = edit
-        self.size_newfile.setToolTip('Create a new file if N bytes of RAM are used.\nFilename is "filenamebase"_yyyymmdd_HHMMSS_count."ext".\nUse 0 to disable feature.')
-        try:
-            self.size_newfile.setText(str(self.device.custom_config.size_newfile))
-        except Exception as e:
-            self.size_newfile.setText('0')
-            
-        self.newfiletimecombo = QtWidgets.QComboBox()
-        times = typing.get_args(self.device.custom_config.model_fields['dt_newfile_unit'].annotation)
-        timeunit = self.device.custom_config.dt_newfile_unit
-        for t in times:
-            self.newfiletimecombo.addItem(t)
-
-        index = self.newfiletimecombo.findText(timeunit)
-        self.newfiletimecombo.setCurrentIndex(index)
-        #self.newfiletimecombo.addItem('None')
-        #self.newfiletimecombo.addItem('seconds')
-        #self.newfiletimecombo.addItem('hours')
-        #self.newfiletimecombo.addItem('days')
-        #self.newfiletimecombo.setCurrentIndex(1)
-            
-        self.newfilesizecombo = QtWidgets.QComboBox()
-        self.newfilesizecombo.addItem('None')
-        self.newfilesizecombo.addItem('bytes')
-        self.newfilesizecombo.addItem('kB')
-        self.newfilesizecombo.addItem('MB')
-        self.newfilesizecombo.setCurrentIndex(3)
-        
-        sizelabel = QtWidgets.QLabel('New file after')
-         # File change layout
-        self.newfilewidget = QtWidgets.QWidget()
-        self.newfilelayout = QtWidgets.QFormLayout(self.newfilewidget)
-        self.newfilelayout.addRow(sizelabel)
-        self.newfilelayout.addRow(self.dt_newfile,self.newfiletimecombo)
-        self.newfilelayout.addRow(self.size_newfile,self.newfilesizecombo)
-        
-        # Filenamelayout
-        self.folder_text = QtWidgets.QLineEdit('')
-        self.extension_text = QtWidgets.QLineEdit('redvypr_raw')
-        self.prefix_text = QtWidgets.QLineEdit('')
-        self.date_text = QtWidgets.QLineEdit('%Y-%m-%d_%H%M%S')
-        self.count_text = QtWidgets.QLineEdit('04d')
-        self.postfix_text = QtWidgets.QLineEdit('')
-
-        self.prefix_check = QtWidgets.QCheckBox('Prefix')
-        self.date_check = QtWidgets.QCheckBox('Date/Time')
-        self.count_check = QtWidgets.QCheckBox('Counter')
-        self.postfix_check = QtWidgets.QCheckBox('Postfix')
-        self.extension_check = QtWidgets.QCheckBox('Extension')
-        # The outwidget
-        self.outwidget = QtWidgets.QWidget()
-        self.outlayout = QtWidgets.QGridLayout(self.outwidget)
-        # Datafolder lineedit
-        self.outlayout.addWidget(self.folderbtn, 0, 0)
-        self.outlayout.addWidget(self.folder_text, 0, 1,1,4)
-        # Checkboxes
-        self.outlayout.addWidget(self.prefix_check, 1, 0)
-        self.outlayout.addWidget(self.date_check, 1, 1)
-        self.outlayout.addWidget(self.count_check, 1, 2)
-        self.outlayout.addWidget(self.postfix_check, 1, 3)
-        self.outlayout.addWidget(self.extension_check, 1, 4)
-
-        self.outlayout.addWidget(self.prefix_text, 2, 0)
-        self.outlayout.addWidget(self.date_text, 2, 1)
-        self.outlayout.addWidget(self.count_text, 2, 2)
-        self.outlayout.addWidget(self.postfix_text, 2, 3)
-        self.outlayout.addWidget(self.extension_text, 2, 4)
-
-        self.outlayout.addWidget(self.newfilewidget,4,0,1,4)
-
-        #self.outlayout.addStretch(1)
-            
-        layout.addWidget(self.label,0,0,1,2)
-        #layout.addWidget(self.inlabel,1,0)
-        #layout.addWidget(self.inlist,2,0)
-        layout.addWidget(self.outlabel,1,0)
-        layout.addWidget(self.outwidget,2,0)
-        layout.addWidget(self.adddeviceinbtn, 5, 0)
-        layout.addWidget(self.startbtn,6,0)
-
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.tabs = QtWidgets.QTabWidget()
+        self.layout.addWidget(self.tabs)
+        self._create_settings()
+        self._create_status()
         self.config_to_widgets()
-        self.connect_widget_signals()
-        # Connect the signals that notify a change of the connection
-        self.device.redvypr.device_status_changed_signal.connect(self.update_device_list)
-        #self.redvypr.devices_connected.connect
-        self.device.subscription_changed_signal.connect(self.update_device_list)
+        self.device.config_changed_signal.connect(self.config_to_widgets)
+        self.queue_timer = QtCore.QTimer(self)
+        self.queue_timer.timeout.connect(self.read_status)
+        self.queue_timer.start(500)
 
-        self.statustimer = QtCore.QTimer()
-        self.statustimer.timeout.connect(self.update_buttons)
-        self.statustimer.start(500)
+    def _create_settings(self):
+        self.settings = QtWidgets.QWidget()
+        form = QtWidgets.QFormLayout(self.settings)
+        folder = QtWidgets.QHBoxLayout()
+        self.folder_edit = QtWidgets.QLineEdit()
+        self.folder_edit.editingFinished.connect(self.widgets_to_config)
+        button = QtWidgets.QPushButton('Choose ...')
+        button.clicked.connect(self.choose_folder)
+        folder.addWidget(self.folder_edit)
+        folder.addWidget(button)
+        form.addRow('Folder', folder)
+        self.name_widgets = {}
+        for field, label in self.NAME_PARTS:
+            row = QtWidgets.QHBoxLayout()
+            check = QtWidgets.QCheckBox()
+            edit = QtWidgets.QLineEdit()
+            check.toggled.connect(self.widgets_to_config)
+            check.toggled.connect(edit.setEnabled)
+            edit.editingFinished.connect(self.widgets_to_config)
+            row.addWidget(check)
+            row.addWidget(edit)
+            form.addRow(label, row)
+            self.name_widgets[field] = (check, edit)
+        self.preview = QtWidgets.QLabel()
+        form.addRow('File name', self.preview)
+        self.newfile_spins = {}
+        for field, label in (('dt_newfile', 'New file after time'), ('size_newfile', 'New file after size')):
+            row = QtWidgets.QHBoxLayout()
+            spin = QtWidgets.QSpinBox()
+            spin.setRange(0, 10 ** 9)
+            combo = QtWidgets.QComboBox()
+            combo.addItems(typing.get_args(DeviceCustomConfig.model_fields[field + '_unit'].annotation))
+            spin.valueChanged.connect(self.widgets_to_config)
+            combo.currentTextChanged.connect(self.widgets_to_config)
+            row.addWidget(spin, 1)
+            row.addWidget(combo)
+            form.addRow(label, row)
+            self.newfile_spins[field] = (spin, combo)
+        self.zlib_check = QtWidgets.QCheckBox('Compress the data (zlib)')
+        self.zlib_check.toggled.connect(self.widgets_to_config)
+        form.addRow('', self.zlib_check)
+        self.config_widgets.append(self.settings)
+        self.tabs.addTab(self.settings, 'Settings')
 
+    def _create_status(self):
+        status = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(status)
+        self.error_label = QtWidgets.QLabel()
+        self.error_label.setWordWrap(True)
+        self.error_label.setStyleSheet('color: #d04437')
+        self.error_label.setVisible(False)
+        self.filetable = QtWidgets.QTableWidget(0, 5)
+        self.filetable.setHorizontalHeaderLabels(['File', 'Bytes', 'Packets', 'Created', 'Closed'])
+        self.filetable.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tree = dict_qtree_widget.Dictqtreewidget(dataname='content of the file', show_datatype=False)
+        layout.addWidget(self.error_label)
+        layout.addWidget(self.filetable, 1)
+        layout.addWidget(self.tree, 2)
+        self.tabs.addTab(status, 'Files')
 
-    def connect_widget_signals(self,connect=True):
-        """
-        Connects the signals of the widgets such that an update of the config is done
-
-        Args:
-            connect:
-
-        Returns:
-
-        """
-        funcname = self.__class__.__name__ + '.connect_widget_signals():'
-        logger.debug(funcname)
-        if(connect):
-            self.prefix_check.stateChanged.connect(self.update_device_config)
-            self.postfix_check.stateChanged.connect(self.update_device_config)
-            self.date_check.stateChanged.connect(self.update_device_config)
-            self.count_check.stateChanged.connect(self.update_device_config)
-            self.extension_check.stateChanged.connect(self.update_device_config)
-            self.prefix_text.editingFinished.connect(self.update_device_config)
-            self.postfix_text.editingFinished.connect(self.update_device_config)
-            self.date_text.editingFinished.connect(self.update_device_config)
-            self.count_text.editingFinished.connect(self.update_device_config)
-            self.extension_text.editingFinished.connect(self.update_device_config)
-            self.newfilesizecombo.currentIndexChanged.connect(self.update_device_config)
-            self.newfiletimecombo.currentIndexChanged.connect(self.update_device_config)
-        else:
-            self.prefix_check.stateChanged.disconnect()
-            self.postfix_check.stateChanged.disconnect()
-            self.date_check.stateChanged.disconnect()
-            self.count_check.stateChanged.disconnect()
-            self.extension_check.stateChanged.disconnect()
-            self.prefix_text.editingFinished.disconnect()
-            self.postfix_text.editingFinished.disconnect()
-            self.date_text.editingFinished.disconnect()
-            self.count_text.editingFinished.disconnect()
-            self.extension_text.editingFinished.disconnect()
-            self.newfilesizecombo.currentIndexChanged.disconnect()
-            self.newfiletimecombo.currentIndexChanged.disconnect()
-
-
-    def get_datafolder(self):
-        funcname = self.__class__.__name__ + '.get_datafolder():'
-        logger.debug(funcname)
-        retdata = QtWidgets.QFileDialog.getExistingDirectory(self,"Choose datafolder")
-        #print('Datafolder',retdata)
-        datafolder = retdata
-        if datafolder:
-            self.folder_text.setText(datafolder)
-            
-    def con_clicked(self):
-        funcname = self.__class__.__name__ + '.con_clicked():'
-        logger.debug(funcname)
-        button = self.sender()
-        if(button == self.adddeviceinbtn):
-            self.connect.emit(self.device) # The connect signal is connected with connect_device that will open a subscribe/connect widget
-            self.update_device_list()
-
-    def update_datastream_table(self):
-        """
-
-        """
-        # columns = ['Columnnr.', 'Datakey', 'Device', 'Format', 'Full Address String']
-        funcname = self.__class__.__name__ + '.update_datastream_table():'
-        print(funcname)
-        datastreams_subscribed = self.device.get_subscribed_datastreams()
-        print('datastreams subscribed',datastreams_subscribed)
-        self.datastreamtable.clear()
-        self.datastreamtable.setRowCount(len(datastreams_subscribed))
-        for i,d in enumerate(datastreams_subscribed):
-            dadr = str(redvypr_address.RedvyprAddress(d))
-            item = QtWidgets.QTableWidgetItem(d)
-            self.datastreamtable.setItem(i,4,item)
-
-        self.datastreamtable.resizeColumnsToContents()
-
-    def update_device_list(self):
-        funcname = self.__class__.__name__ + '.update_device_list():'
-        logger.debug(funcname)
-        #print('Devices',devicestr_provider,devicestr_receiver)
-        raddresses = self.device.get_subscribed_deviceaddresses()
-        #print('Deviceaddresses',raddresses)
-        self.inlist.clear()
-        for raddr in raddresses:
-            self.inlist.addItem(str(raddr))
-
+    def choose_folder(self):
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, 'Data folder', self.folder_edit.text())
+        if folder:
+            self.folder_edit.setText(folder)
+            self.widgets_to_config()
 
     def config_to_widgets(self):
-        """
-        Updates the widgets according to the device config
-
-        Returns:
-
-        """
-        funcname = self.__class__.__name__ + '.config_to_widgets():'
-        logger.debug(funcname)
-
         config = self.device.custom_config
-        print('config',config)
-        self.dt_newfile.setText(str(config.dt_newfile))
-        for i in range(self.newfiletimecombo.count()):
-            self.newfiletimecombo.setCurrentIndex(i)
-            if(self.newfiletimecombo.currentText().lower() == config.dt_newfile_unit):
-                break
+        self._filling = True
+        self.folder_edit.setText(config.datafolder)
+        for field, (check, edit) in self.name_widgets.items():
+            value = getattr(config, field)
+            check.setChecked(bool(value))
+            edit.setEnabled(bool(value))
+            edit.setText(value or DeviceCustomConfig.model_fields[field].default)
+        for field, (spin, combo) in self.newfile_spins.items():
+            spin.setValue(getattr(config, field))
+            combo.setCurrentText(getattr(config, field + '_unit'))
+        self.zlib_check.setChecked(config.zlib)
+        self._filling = False
+        self._update_preview()
 
-        for i in range(self.newfilesizecombo.count()):
-            self.newfilesizecombo.setCurrentIndex(i)
-            if (self.newfilesizecombo.currentText().lower() == config.size_newfile_unit):
-                break
+    def widgets_to_config(self, *_args):
+        if getattr(self, '_filling', True):
+            return
+        config = self.device.custom_config
+        config.datafolder = self.folder_edit.text()
+        for field, (check, edit) in self.name_widgets.items():
+            setattr(config, field, edit.text() if check.isChecked() else '')
+        for field, (spin, combo) in self.newfile_spins.items():
+            setattr(config, field, spin.value())
+            setattr(config, field + '_unit', combo.currentText())
+        config.zlib = self.zlib_check.isChecked()
+        self._update_preview()
 
-        self.size_newfile.setText(str(config.size_newfile))
-
-        if len(config.datafolder)>0:
-            self.folder_text.setText(config.datafolder)
-        # Update filename and checkboxes
-        filename_all = []
-        filename_all.append([config.fileextension,self.extension_text,self.extension_check])
-        filename_all.append([config.fileprefix,self.prefix_text,self.prefix_check])
-        filename_all.append([config.filepostfix,self.postfix_text,self.postfix_check])
-        filename_all.append([config.filedateformat,self.date_text,self.date_check])
-        filename_all.append([config.filecountformat,self.count_text,self.count_check])
-        for i in range(len(filename_all)):
-            widgets = filename_all[i]
-            if(len(widgets[0])==0):
-                widgets[2].setChecked(False)
-                widgets[1].setText('')
-            else:
-                widgets[2].setChecked(True)
-                widgets[1].setText(widgets[0])
-
-    def widgets_to_config(self,config):
-        """
-        Reads the widgets and creates a config
-        Returns:
-            config: Config dictionary
-        """
-        funcname = self.__class__.__name__ + '.widgets_to_config():'
-        logger.debug(funcname)
-        config.dt_newfile = int(self.dt_newfile.text())
-        config.dt_newfile_unit = self.newfiletimecombo.currentText()
-        config.size_newfile = int(self.size_newfile.text())
-        config.size_newfile_unit = self.newfilesizecombo.currentText()
-
-        config.datafolder = self.folder_text.text()
-
-        if(self.extension_check.isChecked()):
-            config.fileextension = self.extension_text.text()
-        else:
-            config.fileextension = ''
-
-        if(self.prefix_check.isChecked()):
-            config.fileprefix = self.prefix_text.text()
-        else:
-            config.fileprefix = ''
-
-        if(self.postfix_check.isChecked()):
-            config.filepostfix = self.postfix_text.text()
-        else:
-            config.filepostfix = ''
-
-        if(self.date_check.isChecked()):
-            config.filedateformat = self.date_text.text()
-        else:
-            config.filedateformat = ''
-
-        if(self.count_check.isChecked()):
-            config.filecountformat = self.count_text.text()
-        else:
-            config.filecountformat = ''
-
-        print('Config',config)
-        return config
-
-    def update_device_config(self):
-        """
-        Updates the device config based on the widgets
-        Returns:
-
-        """
-        funcname = self.__class__.__name__ + '.update_device_config():'
-        logger.debug(funcname)
-        self.widgets_to_config(self.device.custom_config)
+    def _update_preview(self):
+        config = self.device.custom_config.model_dump()
+        try:
+            datefmt = config['filedateformat']
+            text = filename_of(config, datetime.datetime.now().strftime(datefmt) if datefmt else '', 0)
+        except Exception as e:
+            text = f'not a valid format: {e}'
+        self.preview.setText(text)
 
     def start_clicked(self):
-        funcname = self.__class__.__name__ + '.start_clicked():'
-        logger.debug(funcname)
-        button = self.sender()
-        if button.isChecked():
-            logger.debug(funcname + "button pressed")
-            self.update_device_config()
-            self.device.thread_start()
-        else:
-            logger.debug(funcname + 'button released')
-            self.device.thread_stop()
+        if self.startbutton.isChecked():
+            self.widgets_to_config()
+            self.error_label.setVisible(False)
+            self.tabs.setCurrentIndex(1)
+        super().start_clicked()
 
-            
-    def update_buttons(self):
-            """ Updating all buttons depending on the thread status (if its alive, graying out things)
-            """
+    def read_status(self):
+        while True:
+            try:
+                status = self.device.statusqueue.get_nowait()
+            except queue.Empty:
+                return
+            self.show_status(status)
 
-            status = self.device.get_thread_status()
-            thread_status = status['thread_running']
-
-            # Running
-            if(thread_status):
-                self.startbtn.setText('Stop')
-                self.startbtn.setChecked(True)
-                for w in self.config_widgets:
-                    w.setEnabled(False)
-            # Not running
-            else:
-                self.startbtn.setText('Start')
-                for w in self.config_widgets:
-                    w.setEnabled(True)
-                    
-                # Check if an error occured and the startbutton 
-                if(self.startbtn.isChecked()):
-                    self.startbtn.setChecked(False)
-                #self.conbtn.setEnabled(True)
-
-
-class displayDeviceWidget(QtWidgets.QWidget):
-    def __init__(self,device=None):
-        super(QtWidgets.QWidget, self).__init__()
-        self.device = device
-        layout = QtWidgets.QVBoxLayout(self)
-        hlayout = QtWidgets.QHBoxLayout()
-        self.filetable = QtWidgets.QTableWidget()
-        headers = ['Filename','Bytes written','Packets written','Date created','Date closed','Full filepath']
-        self.filetable.setColumnCount(len(headers))
-        self.filetable.setHorizontalHeaderLabels(headers)
-        self.filetable.resizeColumnsToContents()
-        self.filelab = QtWidgets.QLabel("File: ")
-        self.byteslab = QtWidgets.QLabel("Bytes written: ")
-        self.packetslab = QtWidgets.QLabel("Packets written: ")
-        # Table that displays all datastreams and the format as it is written to the file
-        self.deviceinfoQtree = dict_qtree_widget.Dictqtreewidget(dataname='file status', show_datatype = False)
-        # Update layout
-        updatelayout = QtWidgets.QHBoxLayout()
-        self.update_auto = QtWidgets.QCheckBox('Autoupdate file status')
-        self.update_auto.setChecked(True)
-        updatelayout.addWidget(self.update_auto)
-
-        hlayout.addWidget(self.byteslab)
-        hlayout.addWidget(self.packetslab)
-        layout.addWidget(self.filelab)        
-        layout.addLayout(hlayout)
-        layout.addWidget(self.filetable)
-        layout.addWidget(self.deviceinfoQtree)
-        # Add update options
-        layout.addLayout(updatelayout)
-
-    def update_qtreewidget(self, nc_structure):
-        funcname = __name__ + '.update_qtreewidget()'
-        logger.debug(funcname)
-        if self.update_auto.isChecked():
-            # Update the qtree
-            # https://stackoverflow.com/questions/9364754/remembering-scroll-value-of-a-qtreewidget-in-pyqt?rq=3
-            bar = self.deviceinfoQtree.verticalScrollBar()
-            yScroll = bar.value()
-            #print('File status',nc_structure)
-            self.deviceinfoQtree.reload_data(nc_structure)
-            self.deviceinfoQtree.verticalScrollBar().setSliderPosition(yScroll)
-
-    def update_data(self,data):
-        funcname = __name__ + '.update()'
-        #print(funcname,data)
-        try:
-            data['_deviceinfo']
-        except:
+    def show_status(self, status: dict):
+        if 'error' in status:
+            self.error_label.setText(status['error'])
+            self.error_label.setVisible(True)
             return
+        info = status.get('_deviceinfo')
+        if info is None:
+            return
+        row = next((r for r in range(self.filetable.rowCount())
+                    if self.filetable.item(r, 0).toolTip() == info['filename_full']), None)
+        if row is None:
+            row = 0
+            self.filetable.insertRow(0)
 
-        try:
-            nc_structure = data['_deviceinfo']['nc_structure']
-            #print("nc structure",nc_structure)
-            self.update_qtreewidget(nc_structure)
-        except:
-            pass
+        def timestr(t):
+            return datetime.datetime.fromtimestamp(t).strftime('%Y-%m-%d %H:%M:%S') if t > 0 else ''
 
-        # Update qtree
-        try:
-            # Test if the file status has changed, if yes make an update
-            file_status_tmp = data['_deviceinfo']['file_status']
-            try:
-                self.update_qtreewidget()
-            except:
-                pass
-                #logger.debug(funcname, exc_info=True)
-
-        except:
-            pass
-            #logger.info(funcname, exc_info=True)
-
-
-        try:
-            #print('data',data)
-            try:
-                filename_table = self.filetable.item(0,0).text()
-            except:
-                filename_table = ''
-
-            try:
-                data['_deviceinfo']['filename']
-                FLAG_FILEUPDATE = True
-            except:
-                FLAG_FILEUPDATE = False
-
-            if FLAG_FILEUPDATE:
-                #print('Filename table',filename_table,data['_deviceinfo']['filename'])
-                try:
-                    tclose = datetime.datetime.fromtimestamp(data['_deviceinfo']['closed']).strftime(
-                        '%d-%m-%Y %H:%M:%S')
-                    item = QtWidgets.QTableWidgetItem(tclose)
-                    self.filetable.setItem(0, 4, item)
-                except:
-                    pass
-
-                if filename_table != data['_deviceinfo']['filename']:
-                    self.filetable.insertRow(0)
-                    try:
-                        #headers = ['Filename', 'Date created', 'Bytes written', 'Date closed']
-                        item = QtWidgets.QTableWidgetItem(data['_deviceinfo']['filename'])
-                        self.filetable.setItem(0,0,item)
-                        item = QtWidgets.QTableWidgetItem(data['_deviceinfo']['filename_full'])
-                        self.filetable.setItem(0, 5, item)
-                        tcreate = datetime.datetime.fromtimestamp(data['_deviceinfo']['created']).strftime('%d-%m-%Y %H:%M:%S')
-                        item = QtWidgets.QTableWidgetItem(tcreate)
-                        self.filetable.setItem(0, 3, item)
-                    except Exception as e:
-                        logger.exception(e)
-
-                item = QtWidgets.QTableWidgetItem(str(data['_deviceinfo']['bytes_written']))
-                self.filetable.setItem(0, 1, item)
-                item = QtWidgets.QTableWidgetItem(str(data['_deviceinfo']['packets_written']))
-                self.filetable.setItem(0, 2, item)
-                self.filetable.resizeColumnsToContents()
-                self.filelab.setText("File: {:s}".format(data['_deviceinfo']['filename']))
-                self.byteslab.setText("Bytes written: {:d}".format(data['_deviceinfo']['bytes_written']))
-                self.packetslab.setText("Packets written: {:d}".format(data['_deviceinfo']['packets_written']))
-        except:
-            logger.info(funcname, exc_info=True)
-
-
-        #self.text.insertPlainText(str(data['_deviceinfo']['data']))
-        
+        texts = [os.path.basename(info['filename']), str(info['bytes_written']), str(info['packets_written']),
+                 timestr(info['created']), timestr(info['closed'])]
+        for column, text in enumerate(texts):
+            self.filetable.setItem(row, column, QtWidgets.QTableWidgetItem(text))
+        self.filetable.item(row, 0).setToolTip(info['filename_full'])
+        self.filetable.resizeColumnsToContents()
+        if info['errors']:
+            self.error_label.setText('\n'.join(f'{n}x {m}' for m, n in list(info['errors'].items())[-5:]))
+            self.error_label.setVisible(True)
+        if info['nc_structure']:
+            bar = self.tree.verticalScrollBar()
+            position = bar.value()
+            self.tree.reload_data(info['nc_structure'])
+            bar.setSliderPosition(position)
