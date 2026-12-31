@@ -89,6 +89,30 @@ def text_to_value(text: str, base):
         return yaml.safe_load(text)
 
 
+def unload_with_question(parent, redvypr_instance, path) -> bool:
+    """
+    Unloads a library (Redvypr.unload_metadata_library()). If it has changes the user chooses
+    to save or to discard them. Returns False if cancelled.
+    """
+    unsaved = redvypr_instance.library_unsaved_of(path)
+    if unsaved:
+        buttons = QtWidgets.QMessageBox.StandardButton
+        answer = QtWidgets.QMessageBox.question(
+            parent, 'Unload library', f'{redvypr_instance.library_label(path)} has {len(unsaved)} change(s) which are '
+            'not saved. Save them?', buttons.Save | buttons.Discard | buttons.Cancel, buttons.Save)
+        if answer not in (buttons.Save, buttons.Discard):
+            return False
+        if answer == buttons.Save:
+            try:
+                redvypr_instance.save_metadata_library(path)
+            except Exception as e:
+                logger.warning(f'{path} not saved', exc_info=True)
+                QtWidgets.QMessageBox.critical(parent, 'Unload library', f'{path} is not saved: {e}')
+                return False
+    redvypr_instance.unload_metadata_library(path, discard=True)
+    return True
+
+
 class NewItemDialog(QtWidgets.QDialog):
     """Type, id and validity of a new item (optionally a copy of another one)."""
 

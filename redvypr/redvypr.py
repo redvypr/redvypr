@@ -755,7 +755,7 @@ class Redvypr(QtCore.QObject):
             # without the entries of the loaded item libraries: the configuration stores their
             # location (metadata_libraries) and they are loaded from there when it is applied
             data_save['metadata'] = redvypr_metadata_sources.strip_library_entries(
-                self._copy_metadata(), self.metadata_libraries)
+                self._without_saved_entries(self._copy_metadata()), self.metadata_libraries)
 
         if fname:
             logger.debug('Saving to file {:s}'.format(fname))
@@ -1577,6 +1577,31 @@ class Redvypr(QtCore.QObject):
         self.redvyprreplyqueue.get()
         return True
 
+    def add_items(self, items: list, valid_from=None, library: str | None = None) -> list:
+        """
+        Like add_item() for many items in one step. library: a loaded library into which the ones
+        are saved that are not in the metadata yet. Returns the references of the changed items.
+        """
+        if valid_from is None:
+            valid_from = datetime.datetime.now(datetime.timezone.utc)
+        storage = self._copy_metadata()
+        work, changed = {}, []
+        for item in items:
+            address = item.address
+            if library is not None and address not in storage and address not in work:
+                self.set_library_target(address, library)
+            work.setdefault(address, storage.get(address, []))
+            if redvypr_items.add_item(work, item, valid_from=valid_from, hostinfo=self.hostinfo):
+                changed.append(item.ref)
+        addresses = [redvypr_items.item_address(*redvypr_items.parse_ref(ref)) for ref in changed]
+        if addresses:
+            datapacket = redvypr.data_packets.commandpacket(command='reply')
+            datapacket['_metadata_remove'] = {a: {'keys': [], 'mode': 'exact'} for a in addresses}
+            datapacket['_metadata'] = {a: work[a] for a in addresses}
+            self.redvyprqueue.put(datapacket)
+            self.redvyprreplyqueue.get()
+        return changed
+
     def remove_item(self, ref: str) -> int:
         """
         Removes an item ('<itemtype>/<id>') with its whole history from the metadata of
@@ -1695,6 +1720,20 @@ class Redvypr(QtCore.QObject):
         """Name of a library to show: 'name' of its marker, else library_name()."""
         return redvypr_metadata_sources.library_info(path)[0] or self.library_name(path)
 
+    def _without_saved_entries(self, storage: dict) -> dict:
+        """
+        A metadata storage without the library entries which are in the files of the loaded
+        libraries exactly like this, also the ones made in this instance and saved since then.
+        """
+        unsaved = set(self.library_unsaved())
+        out = dict(storage)
+        for addr, (_kind, entries) in redvypr_metadata_sources.library_entries(storage).items():
+            path, fingerprint = self._library_saved.get(addr, (None, None))
+            if addr in unsaved or fingerprint is None or path not in self.metadata_libraries:
+                continue
+            out[addr] = [e for e in storage[addr] if not any(e is x for x in entries)]
+        return out
+
     def _library_target_paths(self) -> dict:
         targets = {addr: path for addr, (path, _f) in self._library_saved.items()}
         targets.update(self._library_targets)
@@ -1805,6 +1844,10 @@ class Redvypr(QtCore.QObject):
         self.redvyprreplyqueue.get()
         self._library_touched.update(new)
 
+    def library_addresses(self, path: str) -> list:
+        """The addresses in the files of a loaded library (as of the last loading or saving)."""
+        return sorted(self._library_members.get(path, ()))
+
     def library_of(self, address: str) -> str | None:
         """The library an entry belongs to: loaded from, chosen or saved into; None if not known."""
         for path in self.metadata_libraries:      # in several: the first one
@@ -1877,7 +1920,15 @@ class Redvypr(QtCore.QObject):
                 self._library_unsaved.discard(addr)
             else:
                 self._library_unsaved.add(addr)
-        return sorted(self._library_unsaved) if self.metadata_libraries else []
+        if not self.metadata_libraries:
+            return []
+        made_for = [redvypr_metadata_sources.library_itemtypes(path) for path in self.metadata_libraries]
+        if None in made_for:
+            return sorted(self._library_unsaved)
+        # Only libraries for certain item types: other new entries stay in the configuration
+        types = {t for some in made_for for t in some}
+        return sorted(a for a in self._library_unsaved if a in self._library_saved
+                      or (redvypr_items.parse_item_address(a) or ('',))[0] in types)
 
     def library_state(self, storage: dict | None = None) -> dict:
         """
@@ -2110,6 +2161,77 @@ class Redvypr(QtCore.QObject):
             out[root] = backend.commit(paths, message)
         return out
 
+    def create_metadata_library(self, path: str, itemtypes=None, name: str | None = None,
+                                description: str | None = None) -> str:
+        """
+        Creates an empty library (YAML file, or a folder without a suffix) and loads it. itemtypes:
+        only new items of these types are saved into it. FileExistsError if it exists already.
+        Returns its path.
+        """
+        path = os.path.abspath(path)
+        redvypr_metadata_sources.create_metadata_library(path, itemtypes=itemtypes, name=name, description=description)
+        self.load_metadata_library(path)
+        return path
+
+    def library_unsaved_of(self, path: str) -> list:
+        """The addresses of a library which are changed, new or removed since it was saved."""
+        unsaved = set(self.library_unsaved())
+        storage = self._copy_metadata()
+        assigned = set(self._assign_entries(storage, self.metadata_libraries).get(path, []))
+        return sorted(a for a in unsaved
+                      if a in assigned or (a not in storage and self._library_saved.get(a, (None,))[0] == path))
+
+    def unload_metadata_library(self, path: str, discard: bool = False) -> int:
+        """
+        Takes a library and its entries out of the metadata of this instance, the file stays as it
+        is. ValueError if it has changes which are not saved, unless discard. Entries which are in
+        another loaded library as well stay as they are there. Returns the number of addresses
+        removed.
+        """
+        if path not in self.metadata_libraries:
+            raise ValueError(f'the library {path} is not loaded')
+        unsaved = self.library_unsaved_of(path)
+        if unsaved and not discard:
+            raise ValueError(f'{len(unsaved)} changes of {self.library_label(path)} are not saved')
+        storage = self._copy_metadata()
+        assigned = self._assign_entries(storage, self.metadata_libraries).get(path, [])
+        members = set(self._library_members.get(path, ()))
+        addresses = {a for a in members | set(assigned) if a in storage}
+        others, files = {}, {}
+        for addr, paths in self.library_duplicates().items():
+            if path not in paths:
+                continue
+            other = next(p for p in paths if p != path)
+            # The values of its file (this library may have replaced them in the metadata) ...
+            if other not in files:
+                files[other] = redvypr_metadata_sources.load_metadata_library(
+                    other, type_paths=self.item_type_paths, name=self.library_name(other))
+            entries = files[other].get(addr, [])
+            if paths[0] != path:        # ... and the changes made here, which belong to it
+                changes = [copy.deepcopy(e) for e in storage.get(addr, [])
+                           if not redvypr_metadata_sources.sources_of(e.get('constraints'))]
+                if changes:
+                    merged = {addr: entries}
+                    redvypr.metadata.add_metadata_to_entries({addr: changes}, merged)
+                    entries = merged[addr]
+            if entries:
+                others[addr] = (other, entries)
+        self.metadata_libraries.remove(path)
+        self._forget_library(path)
+        for addr in [a for a, p in self._library_targets.items() if p == path]:
+            del self._library_targets[addr]
+        for addr, (other, entries) in others.items():
+            if addr not in self._library_saved:
+                self._remember_library(other, {addr: entries})
+        if addresses:
+            datapacket = redvypr.data_packets.commandpacket(command='reply')
+            datapacket['_metadata_remove'] = {a: {'keys': [], 'mode': 'exact'} for a in addresses}
+            datapacket['_metadata'] = {a: entries for a, (_other, entries) in others.items()}
+            self.redvyprqueue.put(datapacket)
+            self.redvyprreplyqueue.get()
+        self._library_touched.update(addresses)
+        return len(addresses - set(others))
+
     def reload_metadata_library(self, path: str, progress=None) -> int:
         """
         Loads a library again after its files changed (e.g. a git pull): the library is read
@@ -2247,7 +2369,8 @@ class Redvypr(QtCore.QObject):
         first YAML library (redvypr.metadata_sources.DEFAULT_LIBRARY_FILES, e.g. calibrations.yaml).
         """
         yaml_libs = [p for p in self.metadata_libraries if not redvypr_metadata_sources.is_sqlite_library(p)
-                     and not redvypr_metadata_sources.is_directory_library(p)]
+                     and not redvypr_metadata_sources.is_directory_library(p)
+                     and redvypr_metadata_sources.library_itemtypes(p) is None]
         if not yaml_libs:
             return {}
         folder = os.path.dirname(os.path.abspath(yaml_libs[0]))

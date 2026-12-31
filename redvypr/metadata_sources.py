@@ -288,7 +288,9 @@ def assign_library_entries(storage: dict, libraries: typing.List[str],
 
     else to the first library holding entries of their kind, else to the file
     defaults[kind] (e.g. calibrations.yaml), else to the first library. Addresses of a
-    library file not in the list are left out. names: library_names(libraries).
+    library file not in the list are left out. names: library_names(libraries). A library made
+    for certain item types (library_itemtypes()) gets new entries of these only; an entry no
+    library takes is left out.
     """
     import redvypr.item_types as ritem_types
     libraries = list(libraries or [])
@@ -303,6 +305,8 @@ def assign_library_entries(storage: dict, libraries: typing.List[str],
     new = []
     kinds_of = {path: set() for path in libraries}
     of_type, type_def, of_model, items = {}, {}, {}, []    # where things are already
+    made_for = {path: library_itemtypes(path) for path in libraries}
+    general = [path for path in libraries if made_for[path] is None]
 
     def place(addr, kind, entries, path):
         out.setdefault(path, []).append(addr)
@@ -332,6 +336,10 @@ def assign_library_entries(storage: dict, libraries: typing.List[str],
         if kind == 'item':
             itemtype = redvypr_items.parse_item_address(addr)[0]
             target = of_type.get(itemtype) or type_def.get(itemtype)
+            if target is not None and itemtype not in (made_for.get(target) or [itemtype]):
+                target = None
+            if target is None:
+                target = next((p for p in libraries if itemtype in (made_for[p] or [])), None)
         elif kind == 'calibration':
             v = _calibration_value(entries)
             model, sn = str(v.get('sensor_model')), str(v.get('sn'))
@@ -339,9 +347,9 @@ def assign_library_entries(storage: dict, libraries: typing.List[str],
                      and is_directory_library(path)]    # YAML files: calibrations.yaml as before
             target = found[0] if found else of_model.get(model)
         if target is None:
-            target = next((p for p in libraries if kind in kinds_of[p]), None)
+            target = next((p for p in general if kind in kinds_of[p]), None)
         if target is None:
-            target = defaults.get(kind) or (libraries[0] if libraries else None)
+            target = defaults.get(kind) or (general[0] if general else None)
         if target is not None:
             place(addr, kind, entries, target)
     return out
@@ -503,10 +511,63 @@ def library_names(libraries) -> typing.Dict[str, str]:
     return out
 
 
+# Second line of a YAML library: properties as JSON, like the marker of a directory library
+LIBRARY_PROPERTIES = '# library: '
+
+
+def library_properties(path) -> dict:
+    """
+    What a library says about itself: name, description, itemtypes (the only item types new
+    entries of which go into it), ... From the marker of a directory library or the second line of
+    a YAML library, {} without.
+    """
+    path = str(path)
+    if os.path.isdir(path):
+        return _marker_data(os.path.join(path, LIBRARY_MARKER))
+    if is_sqlite_library(path):
+        return {}
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            if f.readline().rstrip('\r\n') != LIBRARY_HEADER:
+                return {}
+            line = f.readline().strip()
+        data = json.loads(line[len(LIBRARY_PROPERTIES):]) if line.startswith(LIBRARY_PROPERTIES) else {}
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def library_info(path) -> typing.Tuple[typing.Optional[str], typing.Optional[str]]:
-    """(name, description) from the marker of a directory library, None where not given."""
-    data = _marker_data(os.path.join(str(path), LIBRARY_MARKER))
+    """(name, description) of library_properties(), None where not given."""
+    data = library_properties(path)
     return tuple(str(data[k]) if data.get(k) else None for k in ('name', 'description'))
+
+
+def library_itemtypes(path) -> typing.Optional[typing.List[str]]:
+    """The item types a library is made for (library_properties()), None: takes everything."""
+    types = library_properties(path).get('itemtypes')
+    return [str(t) for t in types] if isinstance(types, (list, tuple)) and types else None
+
+
+def create_metadata_library(path: str, itemtypes=None, name=None, description=None):
+    """
+    Writes an empty library: a YAML file, or a directory for a path without a suffix. itemtypes:
+    only new items of these types go into it. FileExistsError if there is something already.
+    """
+    path = str(path)
+    if os.path.exists(path):
+        raise FileExistsError(f'{path} exists already')
+    properties = {k: v for k, v in (('name', name), ('description', description),
+                                    ('itemtypes', list(itemtypes or []))) if v}
+    if is_sqlite_library(path):
+        raise ValueError('a new library is a YAML file or a folder')
+    if is_directory_library(path):
+        os.makedirs(path)
+        _write_text(os.path.join(path, LIBRARY_MARKER),
+                    '# redvypr item library directory: one file per item, item type and calibration\n'
+                    + yaml.safe_dump({'format': 1, **properties}, sort_keys=False, allow_unicode=True))
+    else:
+        _write_text_if_changed(path, library_text({}, properties))
 
 
 def is_directory_library(path) -> bool:
@@ -803,7 +864,7 @@ def save_metadata_library(path: str, storage: dict, addresses=None, progress=Non
         _write_sqlite_items(path, out)
         stats['written'] += 1
         return n
-    stats['written'] += bool(_write_text_if_changed(path, library_text(sections)))
+    stats['written'] += bool(_write_text_if_changed(path, library_text(sections, library_properties(path))))
     return n
 
 
@@ -843,8 +904,8 @@ def _library_sections(storage: dict, addresses=None) -> dict:
     return sections
 
 
-def library_text(sections: dict) -> str:
-    """Text of a YAML library with these sections {kind: {address: entries}}."""
+def library_text(sections: dict, properties: typing.Optional[dict] = None) -> str:
+    """Text of a YAML library with these sections {kind: {address: entries}}, see library_properties()."""
     doc = {}
     for kind in LIBRARY_KINDS:
         if sections.get(kind):
@@ -852,7 +913,10 @@ def library_text(sections: dict) -> str:
     if not doc:
         doc['items'] = {}
     dumper = getattr(yaml, 'CSafeDumper', yaml.SafeDumper)
-    return LIBRARY_HEADER + '\n' + yaml.dump(doc, Dumper=dumper, sort_keys=False, allow_unicode=True)
+    header = LIBRARY_HEADER + '\n'
+    if properties:
+        header += LIBRARY_PROPERTIES + json.dumps(properties, ensure_ascii=False) + '\n'
+    return header + yaml.dump(doc, Dumper=dumper, sort_keys=False, allow_unicode=True)
 
 
 def _write_text_if_changed(path: str, text: str) -> bool:

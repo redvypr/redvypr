@@ -261,9 +261,11 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
             a = m.addAction('(no library loaded)')
             a.setEnabled(False)
         for lib in libs:
-            a = m.addAction(os.path.basename(os.path.normpath(lib)) + ('/' if os.path.isdir(lib) else ''))
-            a.setToolTip(lib)
+            sub = m.addMenu(os.path.basename(os.path.normpath(lib)) + ('/' if os.path.isdir(lib) else ''))
+            sub.menuAction().setToolTip(lib)
+            a = sub.addAction(lib)
             a.setEnabled(False)
+            sub.addAction('Unload', lambda lib=lib: self.unload_library(lib))
 
     def load_library(self, path=None, folder=False):
         """Loads a library with a progress dialog that also covers building the tabs."""
@@ -280,6 +282,12 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
                                       f'attachments: {self.items.attachments_text()}')
         self.update_status(self.items.status.text())
         return n
+
+    def unload_library(self, path):
+        from redvypr.widgets.redvypr_items_widget import unload_with_question
+        if unload_with_question(self, self.redvypr, path):
+            self.refresh()
+            self.update_status(f'{path} unloaded')
 
     def show_unsaved(self):
         from redvypr.widgets.redvypr_items_widget import show_unsaved
