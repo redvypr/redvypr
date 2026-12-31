@@ -16,9 +16,11 @@ import pyqtgraph
 from pydantic_extra_types import Color as pydColor
 from PyQt6 import QtCore, QtGui, QtWidgets
 
+from redvypr import geodesy
 from redvypr.device import device_start_standard
 from redvypr.devices.plot import map_geography as geography
 from redvypr.devices.plot import map_raster as raster
+from redvypr.devices.plot import map_tools as tools
 from redvypr.devices.plot.subscriptions import PlotSubscriptions
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.redvypr_datadict import RedvyprDatadict, check_for_command
@@ -93,6 +95,8 @@ class ConfigMapPlot(pydantic.BaseModel):
     color_graticule: pydColor = pydantic.Field(default=pydColor('#8090a8'), description='Color of the graticule')
     follow: str = pydantic.Field(default='', description='Name of the track whose latest position is kept in the view')
     show_colorbar: bool = pydantic.Field(default=True, description='Show the colors of the uppermost raster layer and of the tracks')
+    position_format: typing.Literal['decimal', 'minutes', 'seconds'] = pydantic.Field(default='minutes', description='Positions of the cursor as decimal degrees, degrees and minutes or degrees, minutes and seconds')
+    measure_speed: float = pydantic.Field(default=10.0, ge=0, description='Speed for the time of travel along a measured distance [knots], 0: do not show it')
     rasters: typing.List[ConfigMapRaster] = pydantic.Field(default_factory=list, description='Raster layers, the last one is on top')
     tracks: typing.List[ConfigMapTrack] = pydantic.Field(default_factory=list)
 
@@ -919,7 +923,8 @@ class MapPlotWidget(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.axes = {side: MapAxis(side) for side in ('left', 'bottom')}
-        self.plotwidget = pyqtgraph.PlotWidget(axisItems=self.axes)
+        self.viewbox = tools.MapViewBox()
+        self.plotwidget = pyqtgraph.PlotWidget(axisItems=self.axes, viewBox=self.viewbox)
         self.plotwidget.setAspectLocked(True)
         self.plotwidget.hideButtons()
         self.plotwidget.disableAutoRange()
@@ -945,9 +950,19 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.track_colorbars = []       # one for each track with colors
         self.colorbar_layout = row
         layout.addLayout(row, 1)
+        self.cursor_tool = tools.Cursor(self)
+        self.measure = tools.MeasureTool(self)
+        layout.addWidget(self.measure)
         self.status = QtWidgets.QLabel(' ')
         layout.addWidget(self.status)
         self.plotwidget.scene().sigMouseMoved.connect(self.mouse_moved)
+        self.plotwidget.scene().sigMouseClicked.connect(self.mouse_clicked)
+        self.shortcuts = []
+        for key, function in (('Esc', self.measure.finish), ('Backspace', self.measure.undo)):
+            shortcut = QtGui.QShortcut(QtGui.QKeySequence(key), self, activated=function,
+                                       context=QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.setEnabled(False)      # only while measuring
+            self.shortcuts.append(shortcut)
         self.menu = self.plotwidget.plotItem.vb.menu
         self.menu.clear()
         self.menu.aboutToShow.connect(self.fill_menu)
@@ -957,6 +972,8 @@ class MapPlotWidget(QtWidgets.QWidget):
     def fill_menu(self):
         menu = self.menu
         menu.clear()
+        self.fill_position_menu(menu)
+        menu.addSeparator()
         menu.addAction('Add track ...').triggered.connect(self.add_track_dialog)
         self.tracks_menu = menu.addMenu('Tracks')
         self.tracks_menu.setEnabled(bool(self.config.tracks))
@@ -1018,6 +1035,36 @@ class MapPlotWidget(QtWidgets.QWidget):
         graticule.setChecked(self.config.show_graticule)
         graticule.triggered.connect(self.set_graticule)
         menu.addAction('All settings ...').triggered.connect(self.settings_dialog)
+
+    def fill_position_menu(self, menu):
+        """Measuring, the cursor and the position where the menu was opened."""
+        here = None if self.viewbox.menu_position is None else self.position_at(*self.viewbox.menu_position)
+        if self.measure.active:
+            menu.addAction('Finish measuring').triggered.connect(lambda _c=False: self.measure.finish())
+        else:
+            menu.addAction('Measure distance').triggered.connect(lambda _c=False: self.measure.begin())
+        self.here_menu = menu.addMenu('This position')
+        self.here_menu.setEnabled(here is not None)
+        if here is not None:
+            for style in geodesy.POSITION_FORMATS:
+                text = geodesy.format_position(*here, style)
+                self.here_menu.addAction(f'Copy {text}').triggered.connect(
+                    lambda _c=False, t=text: QtWidgets.QApplication.clipboard().setText(t))
+            self.here_menu.addSeparator()
+            self.here_menu.addAction('Set cursor').triggered.connect(lambda _c=False: self.cursor_tool.set(*here))
+            self.here_menu.addAction('Measure from here').triggered.connect(
+                lambda _c=False: self.measure.begin(self.tool_point(*self.viewbox.menu_position)))
+        self.cursor_menu = menu.addMenu('Cursor')
+        there = self.cursor_tool.position is not None
+        for text, function in (
+                ('Copy position', lambda: QtWidgets.QApplication.clipboard().setText(
+                    geodesy.format_position(*self.cursor_tool.position, self.config.position_format))),
+                ('Remove', self.cursor_tool.remove)):
+            action = self.cursor_menu.addAction(text)
+            action.setEnabled(there)
+            action.triggered.connect(lambda _c=False, f=function: f())
+        self._choices(self.cursor_menu.addMenu('Format'), geodesy.POSITION_FORMATS.items(),
+                      self.config.position_format, self.set_position_format)
 
     @staticmethod
     def _choices(menu, choices, current, function):
@@ -1085,7 +1132,12 @@ class MapPlotWidget(QtWidgets.QWidget):
             self.ocean.setPath(pyqtgraph.arrayToQPath(x, y, finiteCheck=True))
             for track in self.tracks:
                 track.changed = True
+            self.viewbox.menu_position = None
+            self.measure.redraw()
             self.show_region()
+        if self.measure.speed.value() != config.measure_speed:
+            self.measure.speed.setValue(config.measure_speed)
+        self.cursor_tool.redraw()
         self.redraw_timer.start(max(50, int(config.dt_update * 1000)))
         self.update_background()
         self.redraw_if_changed()
@@ -1273,6 +1325,7 @@ class MapPlotWidget(QtWidgets.QWidget):
             layer.show(result)
             layer.shown = request
         self.update_colorbar()
+        self.cursor_tool.redraw()       # it shows the values of the layers
 
     def update_track_colorbars(self):
         shown = [track for track in self.tracks if track.levels is not None and self.config.show_colorbar]
@@ -1370,22 +1423,81 @@ class MapPlotWidget(QtWidgets.QWidget):
     def show_message(self, text: str):
         self.status.setText(text)
 
-    def mouse_moved(self, position):
-        vb = self.plotwidget.plotItem.vb
-        if not vb.sceneBoundingRect().contains(position):
-            return
-        point = vb.mapSceneToView(position)
-        lon, lat = self.projection.inverse(point.x(), point.y())
+    def position_at(self, x, y):
+        """(lat, lon) of a point of the map, None outside of the earth."""
+        lon, lat = self.projection.inverse(x, y)
         if not np.isfinite(lon[0]):
+            return None
+        return float(lat[0]), float(geography.wrap(lon[0]))
+
+    def layer_values(self, x, y) -> list:
+        """The values of the raster layers at a point of the map as text, the uppermost one first."""
+        values = [(layer.config.name, layer.value_at(x, y)) for layer in reversed(self.layers)]
+        return [f'{name}: {value:.4g}' for name, value in values if value is not None]
+
+    def mouse_moved(self, position):
+        if not self.viewbox.sceneBoundingRect().contains(position):
+            return
+        point = self.viewbox.mapSceneToView(position)
+        here = self.position_at(point.x(), point.y())
+        if self.measure.active:
+            self.measure.mouse_moved(None if here is None else self.tool_point(point.x(), point.y()))
+        if here is None:
             self.status.setText(' ')
             return
-        text = f'{geography.format_lat(lat[0])}  {geography.format_lon(lon[0])}    ' \
-               f'({lat[0]:.5f}, {float(geography.wrap(lon[0])):.5f})'
-        for layer in reversed(self.layers):
-            value = layer.value_at(point.x(), point.y())
-            if value is not None:
-                text += f'    {layer.config.name}: {value:.4g}'
-        self.status.setText(text)
+        lat, lon = here
+        text = f'{geography.format_lat(lat)}  {geography.format_lon(lon)}    ({lat:.5f}, {lon:.5f})'
+        self.status.setText('    '.join([text] + self.layer_values(point.x(), point.y())))
+
+    # --- tools ---
+    def mouse_clicked(self, event):
+        if not self.measure.active or event.button() != QtCore.Qt.MouseButton.LeftButton:
+            return
+        if not self.viewbox.sceneBoundingRect().contains(event.scenePos()):
+            return
+        event.accept()
+        if event.double():              # the first click of it has added the last point
+            self.measure.finish()
+            return
+        point = self.viewbox.mapSceneToView(event.scenePos())
+        found = self.tool_point(point.x(), point.y())
+        if found is not None:
+            self.measure.add(found)
+
+    def snap_targets(self) -> list:
+        """(name, function returning (lat, lon) or None) of the things a measured point is taken from."""
+        def of_track(track):
+            position = track.last_position
+            return None if position is None else (position[1], position[0])
+        targets = [(track.config.name, lambda t=track: of_track(t)) for track in self.tracks]
+        return targets + [('Cursor', lambda: self.cursor_tool.position)]
+
+    def tool_point(self, x, y):
+        """The point for a tool at a point of the map: a ship or the cursor nearby, else the position itself."""
+        width, height = self.viewbox.viewPixelSize()
+        nearest, found = tools.SNAP_DISTANCE, None
+        for name, function in self.snap_targets():
+            position = function()
+            if position is None:
+                continue
+            px, py = (float(v[0]) for v in self.projection.forward(position[1], position[0]))
+            distance = np.hypot((px - x) / width, (py - y) / height)
+            if distance <= nearest:     # not for nan
+                nearest, found = distance, tools.Point(*position, name, function)
+        if found is None:
+            position = self.position_at(x, y)
+            found = None if position is None else tools.Point(*position)
+        return found
+
+    def tool_changed(self):
+        for shortcut in self.shortcuts:
+            shortcut.setEnabled(self.measure.active)
+        self.plotwidget.setCursor(QtCore.Qt.CursorShape.CrossCursor if self.measure.active
+                                  else QtCore.Qt.CursorShape.ArrowCursor)
+
+    def set_position_format(self, style: str):
+        self.config.position_format = style
+        self.applyConfig()
 
     def show_bounds(self, x0, x1, y0, y1, padding=0.03):
         self._bounds = (x0, x1, y0, y1, padding)
@@ -1538,6 +1650,8 @@ class MapPlotWidget(QtWidgets.QWidget):
             self.update_units()
         for track in changed:
             track.redraw(self.projection)
+        if changed:
+            self.measure.refresh()
         self.update_track_colorbars()
         if changed and self.config.follow:
             self.follow_track()

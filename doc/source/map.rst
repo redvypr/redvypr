@@ -40,6 +40,23 @@ as region* takes over what is seen after zooming, *Set region ...* asks for the 
 Lambert azimuthal equal area for everything else. *Custom* takes an EPSG code (``3035``) or a PROJ
 text (``+proj=ortho +lon_0=10 +lat_0=50``).
 
+Measure distances, read positions
+---------------------------------
+
+*Measure distance* in the menu (right mouse button) starts measuring. Each click adds a point, a double
+click, ``Esc`` or *Finish* ends it, ``Backspace`` removes the last point. The map shows the distance and
+the course of each leg, the bar below the map the sum and the time of travel at the given speed.
+
+Clicks near a ship or near the cursor take exactly its position. Such a point moves with the ship, e.g.
+to see the distance that is left. *Copy* copies the points as a table for a spreadsheet.
+
+Distances are the shortest way on the WGS84 ellipsoid, they do not depend on the projection. The course
+is the one at the beginning of a leg. nmi are nautical miles.
+
+*This position* in the menu copies the position where the menu was opened, or sets the cursor there. The
+*cursor* is a cross that stays on the map and can be moved with the mouse. It shows its position and the
+values of the raster layers, e.g. the depth.
+
 Color a track by a measured value
 ---------------------------------
 
