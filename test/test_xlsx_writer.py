@@ -103,6 +103,15 @@ def test_several_time_steps_and_nested_values(tmp_path):
     assert [v for key, v in data.items() if 'm' in key] == [[3, 3]]
 
 
+def test_text_that_is_the_name_of_a_datakey(tmp_path):
+    w = writer(tmp_path)
+    w.add_datapacket(packet(unit='x', x=3, d={'name': 'x', 'x': 4}))
+    w.close()
+    data = data_of(w.filename)
+    assert data['unit'] == ['x'] and data['x'] == [3]
+    assert [v for key, v in data.items() if 'name' in key] == [['x']]
+
+
 def test_units_and_metadata(tmp_path):
     w = writer(tmp_path, metadata={"x@d:'a'": [{'key': 'unit', 'value': 'K', 'constraints': {}}]})
     w.add_datapacket(packet(x=1, y=2))

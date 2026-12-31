@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import queue
+import re
 import time
 import typing
 
@@ -117,6 +118,18 @@ def write_cell(sheet, row: int, column: int, value, cell_format=None):
         sheet.write_datetime(row, column, value, cell_format)
     else:
         sheet.write_number(row, column, value, cell_format)
+
+
+def value_of(data: dict, datakey: str):
+    """The stored value of a datakey like "d['m']" or "x[0]". Not read with RedvyprAddress: there
+    a text that is also a key of the packet gives the value of that key."""
+    if datakey in data:
+        return data[datakey]
+    head = datakey.split('[', 1)[0]
+    value = data[head]
+    for name, index in re.findall(r"\[(?:'(.*?)'|(\d+))\]", datakey[len(head):]):
+        value = value[int(index)] if index else value[name]
+    return value
 
 
 def time_steps(data: dict) -> list:
@@ -270,7 +283,7 @@ class XlsxWriter:
             values = {}
             for key in ['t'] + [k for k in keys if k != 't']:
                 try:
-                    value = step['t'] if key == 't' else datadict[key]
+                    value = value_of(step, key)
                     column = sheet.columns.get(key)
                     if column is None:
                         column = max(sheet.columns.values()) + 1
