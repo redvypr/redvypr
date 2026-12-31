@@ -34,6 +34,7 @@ redvypr changelog
   are in no file yet. Stations and events do not show fields like manufacturer.
 - `get_metadata()`: metadata of a device (`@d:'ctd'`) win over the ones of its computer (`@h:'ship'`), before the
   alphabet decided.
+- `rem_metadata(address)` without keys removes all entries of the address, before it did nothing.
 - Devices renamed: XYPlotDevice -> xy_plot, TablePlotDevice -> table, PcolorPlotDevice -> pcolor_plot,
   plot -> dashboard, rawdatadisp -> rawdata_display, csvwriter -> csv_writer, xlsxwriter -> xlsx_writer,
   netcdfwriter -> netcdf_writer, rawdatawriter -> rawdata_writer, rawdatareplay -> rawdata_replay,

@@ -2496,17 +2496,14 @@ class Redvypr(QtCore.QObject):
 
     def rem_metadata(self, address: str | RedvyprAddress, metadata_keys: list | None = None, constraint_entries: list | None = None, mode="exact"):
         """
+        Removes metadata with their history.
 
         Parameters
         ----------
         address
-        metadata_keys
-        constraint_entries
-        mode: "exact" or "matches"
-
-        Returns
-        -------
-
+        metadata_keys: the keys to remove, None or an empty list: all entries of the address
+        constraint_entries: not used yet
+        mode: "exact": only this address, "matches": all stored addresses which match it
         """
         funcname = __name__ + '.rem_metadata():'
         logger.debug(funcname)

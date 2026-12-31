@@ -427,7 +427,7 @@ def do_metadata(
     if '_metadata_remove' in data.keys():
         for address_str, removedata in data['_metadata_remove'].items():
             raddress_str = RedvyprAddress(address_str)
-            remove_keys = removedata.get('keys', [])
+            remove_keys = removedata.get('keys') or []      # none: all entries of the address
             remove_mode = removedata.get('mode', 'exact')
 
             if remove_mode == "exact":
