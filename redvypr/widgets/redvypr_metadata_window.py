@@ -23,6 +23,7 @@ import typing
 
 from PyQt6 import QtCore, QtWidgets
 
+from redvypr.metadata_sources import library_info as redvypr_library_info
 from redvypr.widgets.load_progress import LoadProgress
 
 logger = logging.getLogger('redvypr.widgets.metadata_window')
@@ -275,7 +276,7 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
                 progress('Building the tabs', 0, 0)
                 self.refresh()
                 self.items.set_status(f'{n} items loaded from {path} in {progress.elapsed:.1f} s, '
-                                      f'attachments: {self.redvypr.item_attachments_problem() or self.redvypr.item_attachments_folder()}')
+                                      f'attachments: {self.items.attachments_text()}')
         self.update_status(self.items.status.text())
         return n
 
@@ -347,7 +348,7 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
 
     def update_status(self, prefix: str = ''):
         """Status line: the loaded libraries (and a message)."""
-        libs = [os.path.basename(os.path.normpath(p)) + ('/' if os.path.isdir(p) else '')
+        libs = [redvypr_library_info(p)[0] or self.redvypr.library_name(p) + ('/' if os.path.isdir(p) else '')
                 for p in self.redvypr.metadata_libraries]
         text = 'Libraries: ' + (', '.join(libs) if libs else 'none loaded')
         self.status.setText(f'{prefix} | {text}' if prefix else text)

@@ -92,8 +92,13 @@ def text_to_value(text: str, base):
 class NewItemDialog(QtWidgets.QDialog):
     """Type, id and validity of a new item (optionally a copy of another one)."""
 
-    def __init__(self, parent=None, itemtype='', copy_of=None, item_id='', sn=''):
-        """item_id, sn: preset of the fields of a copy, their suffix _new_<n> is selected."""
+    def __init__(self, parent=None, itemtype='', copy_of=None, item_id='', sn='', libraries=(),
+                 default_library=None):
+        """
+        item_id, sn: preset of the fields of a copy, their suffix _new_<n> is selected.
+        libraries: [(path, name, description)] to choose from if there is more than one;
+        default_library(itemtype): the preselected one.
+        """
         super().__init__(parent)
         self.setWindowTitle('New item' if copy_of is None else f'New like {copy_of}')
         lay = QtWidgets.QFormLayout(self)
@@ -109,6 +114,20 @@ class NewItemDialog(QtWidgets.QDialog):
         self.with_uuid = QtWidgets.QCheckBox('create a globally unique uuid')
         lay.addRow('Type', self.itemtype)
         lay.addRow('Id', self.item_id)
+        self.library = None
+        if len(libraries) > 1:
+            self.library = QtWidgets.QComboBox()
+            for path, name, description in libraries:
+                self.library.addItem(name, path)
+                self.library.setItemData(self.library.count() - 1,
+                                         f'{description}\n{path}' if description else path,
+                                         QtCore.Qt.ItemDataRole.ToolTipRole)
+            lay.addRow('Library', self.library)
+            if default_library is not None:
+                def preselect(text):
+                    self.library.setCurrentIndex(max(self.library.findData(default_library(text.strip())), 0))
+                self.itemtype.currentTextChanged.connect(preselect)
+                preselect(self.itemtype.currentText())
         lay.addRow('Valid from', self.valid_from)
         lay.addRow('', self.with_uuid)
         self.sn = self.date_produced = self.copy_attachments = None
@@ -135,6 +154,10 @@ class NewItemDialog(QtWidgets.QDialog):
 
     def values(self):
         return self.itemtype.currentText().strip(), self.item_id.text().strip(), _pydt(self.valid_from.dateTime())
+
+    def selected_library(self):
+        """Path of the chosen library, None without a choice."""
+        return None if self.library is None else self.library.currentData()
 
     def copy_options(self) -> dict:
         """Arguments of create_item() for a copy: the entered fields and whether to copy the files."""
@@ -418,6 +441,11 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         top = QtWidgets.QHBoxLayout()
         top.addWidget(QtWidgets.QLabel('Type'))
         top.addWidget(self.type_filter, 1)
+        self.library_filter_label = QtWidgets.QLabel('Library')
+        self.library_filter = QtWidgets.QComboBox()
+        self.library_filter.currentIndexChanged.connect(self.refresh)
+        top.addWidget(self.library_filter_label)
+        top.addWidget(self.library_filter)
         top.addWidget(self.flat)
         self.at_time_label = QtWidgets.QLabel('State at')
         top.addWidget(self.at_time_label)
@@ -436,7 +464,7 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         self.search.textChanged.connect(lambda _t: self._search_timer.start())
 
         self.tree = QtWidgets.QTreeWidget()
-        self.tree.setHeaderLabels(['Item', 'SN', 'Name', 'Slot', 'Status'])
+        self.tree.setHeaderLabels(['Item', 'SN', 'Name', 'Slot', 'Status', 'Library'])
         self.tree.itemSelectionChanged.connect(self.selection_changed)
 
         self.btn_new = QtWidgets.QPushButton('New')
@@ -689,10 +717,31 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         self.type_filter.blockSignals(False)
         itemtype = self.type_filter.currentData()
 
+        # with several libraries: a column and a filter for them
+        libraries = list(self.redvypr.metadata_libraries)
+        several = len(libraries) > 1
+        current_library = self.library_filter.currentData()
+        self.library_filter.blockSignals(True)
+        self.library_filter.clear()
+        self.library_filter.addItem('(all)', None)
+        labels = {path: self.redvypr.library_label(path) for path in libraries}
+        for path in libraries:
+            self.library_filter.addItem(labels[path], path)
+        self.library_filter.setCurrentIndex(max(self.library_filter.findData(current_library), 0))
+        self.library_filter.blockSignals(False)
+        self.library_filter.setVisible(several)
+        self.library_filter_label.setVisible(several)
+        self.tree.setColumnHidden(5, not several)
+        library = self.library_filter.currentData() if several else None
+        of_address = self.redvypr.entry_libraries() if several else {}
+        library_of = {i.ref: of_address.get(i.address) for i in all_items}
+
         needle = self.search_words()
         full_items = all_items          # the slots are taken from all items, also while searching
-        if needle:
-            all_items = self.search_items(all_items, needle)
+        if needle or library:
+            all_items = self.search_items(
+                all_items, needle, extra={ref: labels.get(path, '') for ref, path in library_of.items()},
+                only=None if library is None else {ref for ref, path in library_of.items() if path == library})
         by_ref = {i.ref: i for i in all_items}
         self.current_slot = None        # the rows are rebuilt: a selected free slot is no longer selected
         self.btn_assign.setEnabled(False)
@@ -704,7 +753,8 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
             if item.ref in nodes:
                 return nodes[item.ref]
             sn = getattr(item, 'sn', None) or ''
-            w = QtWidgets.QTreeWidgetItem([item.ref, str(sn), item.name or '', item.slot or '', item.status or ''])
+            w = QtWidgets.QTreeWidgetItem([item.ref, str(sn), item.name or '', item.slot or '', item.status or '',
+                                           labels.get(library_of.get(item.ref), '')])
             w.setData(0, ROLE_REF, item.ref)
             nodes[item.ref] = w
             return w
@@ -726,6 +776,8 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
                 if itemtype is None or item.itemtype == itemtype:
                     self.tree.addTopLevelItem(node(item))
         self._add_slot_rows(full_items, nodes)      # also in the flat list, with a type filter and a search
+        for ref, w in nodes.items():               # incl. the rows added for the slots
+            w.setText(5, labels.get(library_of.get(ref), ''))
         self.tree.expandAll()
         for c in range(self.tree.columnCount()):
             self.tree.resizeColumnToContents(c)
@@ -749,12 +801,17 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         return ' '.join(str(x) for x in (item.ref, getattr(item, 'sn', None), item.name, item.description,
                                          getattr(item, 'built_into', None), item.parent, item.slot) if x).lower()
 
-    def search_items(self, all_items, words):
-        """The items that contain all words, with the items they sit on (so the tree stays connected)."""
+    def search_items(self, all_items, words, extra=None, only=None):
+        """
+        The items that contain all words, with the items they sit on (so the tree stays
+        connected). extra: {ref: further text to search}; only: refs that can match.
+        """
         by_ref = {i.ref: i for i in all_items}
         keep = set()
         for item in all_items:
-            text = self.item_text(item)
+            if only is not None and item.ref not in only:
+                continue
+            text = self.item_text(item) + ' ' + str((extra or {}).get(item.ref, '')).lower()
             if all(w in text for w in words):
                 ref = item.ref
                 while ref and ref in by_ref and ref not in keep:
@@ -1088,14 +1145,18 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         return bool(n)
 
     # --- attachments ---
-    def attachments_folder(self) -> str:
-        return self.redvypr.item_attachments_folder()
+    def attachments_folder(self, item=None) -> str:
+        return self.redvypr.item_attachments_folder(item)
+
+    def attachments_text(self) -> str:
+        """The attachment folders of the loaded libraries (or why one is missing)."""
+        return ', '.join(problem or folder for folder, problem in self.redvypr.item_attachments_folders())
 
     def show_attachments(self, item):
         import redvypr.item_attachments as ia
         atts = ia.attachments_of(item)
-        base = self.attachments_folder()
-        problem = self.redvypr.item_attachments_problem()
+        base = self.attachments_folder(item)
+        problem = self.redvypr.item_attachments_problem(item)
         self.att_folder.setText(problem or f'Folder: {base}')
         self.attachments.setRowCount(len(atts))
         for row, a in enumerate(atts):
@@ -1151,7 +1212,7 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         item = self.redvypr.get_item(self.current_ref, at_time=self.time()) if self.current_ref else None
         if item is None:
             return None
-        problem = self.redvypr.item_attachments_problem()
+        problem = self.redvypr.item_attachments_problem(item)
         if problem:
             self.set_status(f'nothing attached: {problem}', error=True)
             return None
@@ -1169,7 +1230,7 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         added, errors = [], []
         for p in paths:
             try:
-                added.append(ia.add_attachment(self.redvypr, item, p, self.attachments_folder(),
+                added.append(ia.add_attachment(self.redvypr, item, p, self.attachments_folder(item),
                                                description=description, shrink=self.chk_shrink.isChecked()))
             except Exception as e:
                 errors.append(f'{os.path.basename(str(p))} not attached: {e}')
@@ -1188,7 +1249,7 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         item = self.redvypr.get_item(self.current_ref, at_time=self.time()) if self.current_ref else None
         if item is None:
             return None
-        base = self.attachments_folder()
+        base = self.attachments_folder(item)
         attachment_uuid = attachment_uuid or self._selected_attachment()
         att = next((a for a in ia.attachments_of(item) if a.attachment_uuid == attachment_uuid), None)
         if att is None:
@@ -1217,7 +1278,7 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
             ok = confirm(text)
         if not ok:
             return False
-        done = ia.remove_attachment(self.redvypr, item, attachment_uuid, self.attachments_folder())
+        done = ia.remove_attachment(self.redvypr, item, attachment_uuid, self.attachments_folder(item))
         self.set_item(self.redvypr.get_item(item.ref, at_time=self.time()))
         self.set_status('attachment removed' if done else 'attachment not found', error=not done)
         return done
@@ -1226,13 +1287,27 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
     def new_item(self, copy=False):
         source = self.redvypr.get_item(self.current_ref, at_time=self.time()) if (copy and self.current_ref) else None
         preset = self.copy_preset(source) if source else {}
+        libraries = [(path, self.redvypr.library_label(path), ritem_sources.library_info(path)[1])
+                     for path in self.redvypr.metadata_libraries]
+
+        def default_library(itemtype):
+            if source is not None and itemtype == source.itemtype:   # a copy stays beside its original
+                found = self.redvypr.library_of(source.address)
+                if found:
+                    return found
+            try:
+                return self.redvypr.default_library(itemtype)
+            except ValueError:      # not a type name (yet)
+                return None
+
         dlg = NewItemDialog(self, itemtype=source.itemtype if source else (self.type_filter.currentData() or ''),
-                            copy_of=source.ref if source else None, **preset)
+                            copy_of=source.ref if source else None, libraries=libraries,
+                            default_library=default_library, **preset)
         if not dlg.exec():
             return False
         itemtype, item_id, valid_from = dlg.values()
         return self.create_item(itemtype, item_id, valid_from, source=source, with_uuid=dlg.with_uuid.isChecked(),
-                                **dlg.copy_options())
+                                library=dlg.selected_library(), **dlg.copy_options())
 
     def copy_preset(self, source) -> dict:
         """Id and sn preset for a copy: those of source with _new_<n>, the first n with a free id."""
@@ -1243,11 +1318,12 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         return {'item_id': f'{stem}_new_{n}', 'sn': f'{stem_sn}_new_{n}' if stem_sn else ''}
 
     def create_item(self, itemtype, item_id, valid_from=None, source=None, with_uuid=False, fields=None,
-                    copy_attachments=False):
+                    copy_attachments=False, library=None):
         """
         Creates an item, with source as a copy of it: without its sn, date of production and
         attachments, as these belong to the single piece. fields: values to set;
-        copy_attachments: the attached files are copied as well.
+        copy_attachments: the attached files are copied as well; library: where it is saved
+        (default: see Redvypr.default_library(), for a copy that of the original).
         """
         try:
             ref = ritems.make_ref(itemtype, item_id)
@@ -1266,12 +1342,17 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
                 import uuid
                 data['uuid'] = str(uuid.uuid4())
             item = ritems.get_item_type(itemtype).model_validate(data)
+            if library is None and source is not None and itemtype == source.itemtype:
+                library = self.redvypr.library_of(source.address)
+            self.redvypr.set_library_target(item.address, library)
             if source is not None and copy_attachments and source.attachments:
                 import redvypr.item_attachments as ia
-                problem = self.redvypr.item_attachments_problem()
+                problem = (self.redvypr.item_attachments_problem(source) or
+                           self.redvypr.item_attachments_problem(item))
                 if problem:
                     raise ValueError(problem)
-                item.attachments = ia.copy_attachment_files(source, item, self.attachments_folder())
+                item.attachments = ia.copy_attachment_files(source, item, self.attachments_folder(source),
+                                                            target_base=self.attachments_folder(item))
             self.redvypr.add_item(item, valid_from=valid_from)
         except Exception as e:
             self.set_status(f'item not created: {e}', error=True)
@@ -1440,7 +1521,7 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
             if own:
                 progress.close()
         self.set_status(f'{n} items loaded from {path} in {seconds:.1f} s, '
-                        f'attachments: {self.redvypr.item_attachments_problem() or self.attachments_folder()}')
+                        f'attachments: {self.attachments_text()}')
         return n
 
     def save_library(self, path=None):

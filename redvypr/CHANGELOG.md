@@ -36,6 +36,10 @@ redvypr changelog
 - Removed: calibrations within a sensor of generic_sensor (`calibrations`, `autofindcalibration` and
   "Blank Sensor"), they did not work any more. Use the calibration assignments of the device.
 - `device.get_metadata()` raised an error.
+- Several item inventories at once: libraries with the same folder name are kept apart, new items
+  can be given a library ("New item" dialog), attachments go to the folder of the inventory of
+  the item. `name` and `description` in `redvypr_library.yaml` are shown in the Overview.
+  The item list has a column and a filter for the library.
 - Color theme of the gui: Settings > Theme (system, light, dark), saved as `gui: {theme: ...}` in the
   configuration; `--theme` sets it for one start. Qt 6.8 or newer is required.
 - Address dialog: flat table of the datastreams with a text filter (tree still available), double

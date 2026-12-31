@@ -274,36 +274,76 @@ DEFAULT_LIBRARY_FILES = {'calibration': 'calibrations.yaml'}
 
 
 def assign_library_entries(storage: dict, libraries: typing.List[str],
-                           defaults: typing.Optional[typing.Dict[str, str]] = None) -> dict:
+                           defaults: typing.Optional[typing.Dict[str, str]] = None,
+                           names: typing.Optional[typing.Dict[str, str]] = None,
+                           targets: typing.Optional[typing.Dict[str, str]] = None) -> dict:
     """
     {library path: [addresses]}: where every library address of a storage is saved. An
-    address goes back to the file it was loaded from; a new one (not from a library) to the
-    first library already holding entries of its kind (item or calibration), else to the
-    file defaults[kind] (e.g. calibrations.yaml), else to the first library. Addresses of a
-    library file not in the list are left out.
+    address goes back to the file it was loaded from, else to targets[address] (chosen for
+    a new entry or saved there before). Other new ones go
+
+    - items: to the library with items of the same type, else to the one defining the type,
+    - calibrations: to the library of their sensor (if it is a directory), else to the one with
+      calibrations of the same sensor model,
+
+    else to the first library holding entries of their kind, else to the file
+    defaults[kind] (e.g. calibrations.yaml), else to the first library. Addresses of a
+    library file not in the list are left out. names: library_names(libraries).
     """
+    import redvypr.item_types as ritem_types
     libraries = list(libraries or [])
     defaults = dict(defaults or {})
+    targets = targets or {}
+    names = names or library_names(libraries)
     by_name = {}
     for path in libraries:
-        by_name.setdefault(library_name(path), path)
+        by_name.setdefault(names[path], path)
     lib = library_entries(storage)
     out = {path: [] for path in libraries}
     new = []
     kinds_of = {path: set() for path in libraries}
+    of_type, type_def, of_model, items = {}, {}, {}, []    # where things are already
+
+    def place(addr, kind, entries, path):
+        out.setdefault(path, []).append(addr)
+        kinds_of.setdefault(path, set()).add(kind)
+        if kind == 'item':
+            itemtype, item_id = redvypr_items.parse_item_address(addr)
+            of_type.setdefault(itemtype, path)
+            sns = {str(e['value']) for e in entries if e['key'] == 'sn'} | {str(item_id)}
+            items.append((itemtype, sns, path))
+        elif kind == 'itemtype':
+            type_def.setdefault(ritem_types.parse_itemtype_address(addr), path)
+        else:
+            of_model.setdefault(str(_calibration_value(entries).get('sensor_model')), path)
+
     for addr, (kind, entries) in lib.items():
         owner = library_owner(entries)
-        if owner is None:
-            new.append((addr, kind))
-        elif owner in by_name:
-            out[by_name[owner]].append(addr)
-            kinds_of[by_name[owner]].add(kind)
-    for addr, kind in new:
-        target = next((p for p in libraries if kind in kinds_of[p]), None)
+        if owner is not None:
+            if owner in by_name:        # else: of a library not in the list
+                place(addr, kind, entries, by_name[owner])
+        elif targets.get(addr) in out:
+            place(addr, kind, entries, targets[addr])
+        else:
+            new.append((addr, kind, entries))
+    # items before calibrations: a new sensor and its calibration go to the same library
+    for addr, kind, entries in sorted(new, key=lambda n: ('itemtype', 'item', 'calibration').index(n[1])):
+        target = None
+        if kind == 'item':
+            itemtype = redvypr_items.parse_item_address(addr)[0]
+            target = of_type.get(itemtype) or type_def.get(itemtype)
+        elif kind == 'calibration':
+            v = _calibration_value(entries)
+            model, sn = str(v.get('sensor_model')), str(v.get('sn'))
+            found = [path for itemtype, sns, path in items if sn in sns and itemtype == model
+                     and is_directory_library(path)]    # YAML files: calibrations.yaml as before
+            target = found[0] if found else of_model.get(model)
+        if target is None:
+            target = next((p for p in libraries if kind in kinds_of[p]), None)
         if target is None:
             target = defaults.get(kind) or (libraries[0] if libraries else None)
         if target is not None:
-            out.setdefault(target, []).append(addr)
+            place(addr, kind, entries, target)
     return out
 
 
@@ -433,6 +473,31 @@ def library_name(path) -> str:
     return os.path.basename(os.path.normpath(str(path)))
 
 
+def library_names(libraries) -> typing.Dict[str, str]:
+    """
+    {path: name in the source tags} of the libraries of an instance, in the order they were
+    loaded. The name is library_name(); a second library with the same name (e.g. the
+    folders 'library' of two repositories) gets the folder above as well, so that entries
+    are saved back into their own library.
+    """
+    out, taken = {}, {}
+    for path in libraries:
+        full = os.path.normcase(os.path.abspath(str(path)))
+        parts = os.path.abspath(str(path)).replace(os.sep, '/').split('/')
+        for n in range(1, len(parts) + 1):
+            name = '/'.join(parts[-n:])
+            if taken.setdefault(name, full) == full:
+                break
+        out[path] = name
+    return out
+
+
+def library_info(path) -> typing.Tuple[typing.Optional[str], typing.Optional[str]]:
+    """(name, description) from the marker of a directory library, None where not given."""
+    data = _marker_data(os.path.join(str(path), LIBRARY_MARKER))
+    return tuple(str(data[k]) if data.get(k) else None for k in ('name', 'description'))
+
+
 def is_directory_library(path) -> bool:
     """True for a directory, and for a path that does not exist yet and has no suffix."""
     p = str(path)
@@ -486,7 +551,8 @@ def strip_library_entries(storage: dict, libraries) -> dict:
     this instance, not saved in a library yet, or from other sources) stay, addresses without
     entries are left out.
     """
-    names = {library_name(p) for p in libraries or []}
+    libraries = list(libraries or [])
+    names = set(library_names(libraries).values()) | {library_name(p) for p in libraries}
     prefixes = {f'library:{n}' for n in names}
     out = {}
     for addr, entries in (storage or {}).items():
@@ -600,14 +666,19 @@ def find_libraries(folder) -> typing.List[str]:
     return out
 
 
-def _inventory_of(marker: str) -> typing.Optional[str]:
-    """The inventory id of a marker file, None without the file or the id."""
+def _marker_data(marker: str) -> dict:
+    """The contents of a marker file, {} without the file."""
     try:
         with open(marker, 'r', encoding='utf-8') as f:
             data = yaml.safe_load(f)
-        value = data.get('inventory') if isinstance(data, dict) else None
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
-        return None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _inventory_of(marker: str) -> typing.Optional[str]:
+    """The inventory id of a marker file, None without the file or the id."""
+    value = _marker_data(marker).get('inventory')
     return str(value) if value else None
 
 
@@ -647,15 +718,18 @@ def find_attachments_folder(library, inventory: str) -> typing.Optional[str]:
 def libraries_of_folder(folder) -> typing.List[str]:
     """
     What to load if a folder is chosen as library: the folder itself if it is a directory
-    library; else the directory libraries in it (e.g. an inventory folder with library/ and
-    attachments/); without any the folder itself.
+    library; else the directory libraries in it and in its subfolders (e.g. a folder holding
+    the repositories of several inventories); without any the folder itself.
     """
     folder = os.path.normpath(str(folder))
     if os.path.exists(os.path.join(folder, LIBRARY_MARKER)):
         return [folder]
-    inside = [p for p in find_libraries(folder) if os.path.isdir(p)] if os.path.isdir(folder) else []
-    if not inside:      # one level deeper: a folder holding the repositories of an inventory
-        inside = [p for sub in _subfolders(folder) for p in find_libraries(sub) if os.path.isdir(p)]
+    inside = []
+    if os.path.isdir(folder):
+        inside = [p for p in find_libraries(folder) if os.path.isdir(p)]
+        for sub in _subfolders(folder):
+            if sub not in inside:
+                inside += [p for p in find_libraries(sub) if os.path.isdir(p)]
     return inside or [folder]
 
 
@@ -676,13 +750,14 @@ def type_search_paths(path) -> typing.List[str]:
     return out
 
 
-def load_metadata_library(path: str, type_paths=None, progress=None) -> dict:
+def load_metadata_library(path: str, type_paths=None, progress=None, name: typing.Optional[str] = None) -> dict:
     """
     Storage of an item library, entries tagged 'library:<name>'. Only library addresses
     (items, item types, calibrations) are taken. A YAML file (storage format {address:
     [entries]} or simple format {address: {key: value}}, or sections), an SQLite file (suffix
     .sqlite, .sqlite3, .db; table redvypr_metadata as written by redvypr) or a directory
-    library (one file per address, see library_file_of()). progress: see read_library_storage().
+    library (one file per address, see library_file_of()). progress: see read_library_storage(). name: in the source tags
+    (library_names()), default library_name(path).
     """
     storage = read_library_storage(path, progress=progress)
     # item types defined in the library: usable right away; types of its items not known yet
@@ -690,7 +765,7 @@ def load_metadata_library(path: str, type_paths=None, progress=None) -> dict:
     import redvypr.item_types as ritem_types
     ritem_types.register_from_storage(storage, source=path)
     ritem_types.resolve_types(storage, type_search_paths(path) + list(type_paths or []))
-    return tag_storage(storage, f'library:{library_name(path)}', force=True)
+    return tag_storage(storage, f'library:{name or library_name(path)}', force=True)
 
 
 def save_metadata_library(path: str, storage: dict, addresses=None, progress=None, stats=None) -> int:

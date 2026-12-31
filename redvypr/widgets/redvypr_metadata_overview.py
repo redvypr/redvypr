@@ -44,10 +44,6 @@ def count_metadata(storage: dict) -> dict:
             'calibrations': calibrations, 'generic': generic}
 
 
-def library_display_name(path: str) -> str:
-    return os.path.basename(os.path.normpath(path)) + ('/' if os.path.isdir(path) else '')
-
-
 def open_folder(path: str) -> bool:
     """Opens a folder (of a file: the folder it is in) in the file manager."""
     folder = path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
@@ -99,8 +95,7 @@ class RedvyprMetadataOverview(QtWidgets.QWidget):
         self.attachments.setWordWrap(True)
         self.attachments.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         self.btn_open_attachments = QtWidgets.QPushButton('Open folder')
-        self.btn_open_attachments.clicked.connect(
-            lambda: open_folder(self.redvypr.item_attachments_folder()))
+        self.btn_open_attachments.clicked.connect(lambda: self.open_attachments_folder())
         self._git_read.connect(self._show_git)
 
         lay = QtWidgets.QVBoxLayout(self)
@@ -151,10 +146,13 @@ class RedvyprMetadataOverview(QtWidgets.QWidget):
         self.libraries.setRowCount(len(libs))
         for r, lib in enumerate(libs):
             entries, unsaved = state.get(lib, (0, 0))
-            for c, text in enumerate((library_display_name(lib), os.path.abspath(lib), str(entries),
-                                      str(unsaved), '...')):
+            name, description = ms.library_info(lib)
+            if name is None:
+                name = self.redvypr.library_name(lib) + ('/' if os.path.isdir(lib) else '')
+            tooltip = os.path.abspath(lib) if not description else f'{description}\n{os.path.abspath(lib)}'
+            for c, text in enumerate((name, os.path.abspath(lib), str(entries), str(unsaved), '...')):
                 cell = QtWidgets.QTableWidgetItem(text)
-                cell.setToolTip(os.path.abspath(lib))
+                cell.setToolTip(tooltip)
                 if c == 3 and unsaved:
                     cell.setBackground(QtGui.QColor('#e8a33d'))
                     cell.setForeground(QtGui.QColor('black'))
@@ -163,17 +161,27 @@ class RedvyprMetadataOverview(QtWidgets.QWidget):
         self.btn_open_library.setEnabled(bool(libs))
 
     def _show_attachments(self):
-        folder = self.redvypr.item_attachments_folder()
-        problem = self.redvypr.item_attachments_problem() if self.redvypr.metadata_libraries else None
-        exists = os.path.isdir(folder)
         if not self.redvypr.metadata_libraries and not self.redvypr.item_attachments_path:
-            text = '(no library loaded)'
-            exists = False
-        else:
-            text = problem or (folder if exists else f'{folder} (made with the first attached file)')
-        self.attachments.setText(text)
-        self.attachments.setStyleSheet('color: red' if problem else '')
-        self.btn_open_attachments.setEnabled(exists and not problem)
+            self.attachments.setText('(no library loaded)')
+            self.attachments.setStyleSheet('')
+            self.btn_open_attachments.setEnabled(False)
+            return
+        folders = self.redvypr.item_attachments_folders()
+        lines = [problem or (folder if os.path.isdir(folder) else f'{folder} (made with the first attached file)')
+                 for folder, problem in folders]
+        self.attachments.setText('\n'.join(lines))
+        self.attachments.setStyleSheet('color: red' if any(p for _f, p in folders) else '')
+        self.btn_open_attachments.setEnabled(any(os.path.isdir(f) and not p for f, p in folders))
+
+    def open_attachments_folder(self):
+        """The attachment folder of the selected library, else the first existing one."""
+        row = self.libraries.currentRow()
+        if 0 <= row < len(self.redvypr.metadata_libraries):
+            folder = self.redvypr.item_attachments_folder(library=self.redvypr.metadata_libraries[row])
+            if os.path.isdir(folder):
+                return open_folder(folder)
+        found = [f for f, p in self.redvypr.item_attachments_folders() if not p and os.path.isdir(f)]
+        return open_folder(found[0]) if found else False
 
     def open_library_folder(self):
         row = max(self.libraries.currentRow(), 0)

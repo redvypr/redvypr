@@ -545,6 +545,7 @@ class Redvypr(QtCore.QObject):
                                                       on_change=self.datasources_changed_signal.emit,
                                                       metadata_sources=self._reader_metadata_sources)
         self.metadata_libraries = []        # item library files (redvypr.metadata_sources)
+        self._library_targets = {}          # {address: library} chosen for new entries
         # unsaved changes of the libraries, see library_unsaved()
         self._library_saved = {}            # address -> (library, fingerprint) as in the files
         self._library_unsaved = set()       # addresses differing from the files
@@ -583,7 +584,8 @@ class Redvypr(QtCore.QObject):
         # Item library files: into the metadata, entries tagged 'library:<file>'
         for path in config.metadata_libraries or []:
             try:
-                storage = redvypr_metadata_sources.load_metadata_library(path, type_paths=self.item_type_paths)
+                storage = redvypr_metadata_sources.load_metadata_library(path, type_paths=self.item_type_paths,
+                                                                        name=self.library_name(path))
                 redvypr.metadata.do_metadata({'_metadata': storage}, self.deviceinfo_all,
                                              auto_add_packetfilter=False)
                 self.metadata_libraries.append(path)
@@ -1651,8 +1653,61 @@ class Redvypr(QtCore.QObject):
         changed then. Returns the number of addresses in the library.
         """
         storage = redvypr_metadata_sources.load_metadata_library(path, type_paths=self.item_type_paths,
-                                                             progress=progress)
+                                                             progress=progress, name=self.library_name(path))
         return self._add_library_storage(path, storage, progress)
+
+    # --- which library an entry belongs to ---
+    def library_names(self, extra: str | None = None) -> dict:
+        """{path: name in the source tags} of the loaded libraries (and of extra)."""
+        libraries = list(self.metadata_libraries)
+        if extra is not None and extra not in libraries:
+            libraries.append(extra)
+        return redvypr_metadata_sources.library_names(libraries)
+
+    def library_name(self, path: str) -> str:
+        return self.library_names(extra=path)[path]
+
+    def library_label(self, path: str) -> str:
+        """Name of a library to show: 'name' of its marker, else library_name()."""
+        return redvypr_metadata_sources.library_info(path)[0] or self.library_name(path)
+
+    def _library_target_paths(self) -> dict:
+        targets = {addr: path for addr, (path, _f) in self._library_saved.items()}
+        targets.update(self._library_targets)
+        return targets
+
+    def set_library_target(self, address: str, path: str | None):
+        """The library a new entry is saved into (None: by the rules of assign_library_entries())."""
+        if path is None:
+            self._library_targets.pop(address, None)
+        else:
+            self._library_targets[address] = path
+
+    def library_of(self, address: str) -> str | None:
+        """The library an entry belongs to: loaded from, chosen or saved into; None if not known."""
+        entries = self.deviceinfo_all.get('metadata', {}).get(address) or []
+        owner = redvypr_metadata_sources.library_owner([e for e in list(entries) if isinstance(e, dict)])
+        if owner is not None:
+            return next((p for p, n in self.library_names().items() if n == owner), None)
+        return self._library_target_paths().get(address)
+
+    def entry_libraries(self) -> dict:
+        """{address: library} of all items, item types and calibrations (where they are saved)."""
+        assigned = redvypr_metadata_sources.assign_library_entries(
+            self._copy_metadata(), self.metadata_libraries, self.library_default_files(),
+            targets=self._library_target_paths())
+        return {addr: path for path, addrs in assigned.items() for addr in addrs}
+
+    def default_library(self, itemtype: str) -> str | None:
+        """The library a new item of this type goes into (None without libraries)."""
+        if not self.metadata_libraries:
+            return None
+        probe = redvypr_items.item_address(itemtype or 'item', '__new__')
+        storage = self._copy_metadata()
+        storage[probe] = [{'key': 'name', 'value': '', 'constraints': {}}]
+        assigned = redvypr_metadata_sources.assign_library_entries(
+            storage, self.metadata_libraries, self.library_default_files(), targets=self._library_target_paths())
+        return next((path for path, addrs in assigned.items() if probe in addrs), self.metadata_libraries[0])
 
     def _remember_library(self, path: str, storage: dict, addresses=None):
         """The entries of these addresses (default all) of a storage are now in the file path."""
@@ -1699,7 +1754,8 @@ class Redvypr(QtCore.QObject):
         storage = self._copy_metadata() if storage is None else storage
         libraries = list(self.metadata_libraries)
         unsaved = set(self.library_unsaved())
-        assigned = redvypr_metadata_sources.assign_library_entries(storage, libraries)
+        assigned = redvypr_metadata_sources.assign_library_entries(storage, libraries,
+                                                                   targets=self._library_target_paths())
         out = {}
         for path in libraries:
             addresses = set(assigned.get(path, []))
@@ -1736,7 +1792,8 @@ class Redvypr(QtCore.QObject):
         libraries = list(self.metadata_libraries)
         if path not in libraries:
             libraries.insert(0, path)      # save as: the new entries go here
-        assigned = redvypr_metadata_sources.assign_library_entries(storage, libraries)
+        assigned = redvypr_metadata_sources.assign_library_entries(
+            storage, libraries, names=self.library_names(extra=path), targets=self._library_target_paths())
         n = redvypr_metadata_sources.save_metadata_library(path, storage, addresses=set(assigned.get(path, [])))
         self._forget_library(path)
         self._remember_library(path, storage, addresses=set(assigned.get(path, [])))
@@ -1803,29 +1860,43 @@ class Redvypr(QtCore.QObject):
             self.load_metadata_library(loaded[0])
         return path
 
-    def item_attachments_folder(self) -> str:
+    def item_attachments_folder(self, item=None, library: str | None = None) -> str:
         """
-        Folder of the attachments of items: configured; else the folder of the inventory of the
-        libraries (metadata_sources.find_attachments_folder()); else the existing folder
-        'attachments' inside the first library (a directory) or beside it; else beside it.
+        Folder of the attachments of an item (or of the items of a library): configured; else
+        the folder of the inventory of its library (metadata_sources.find_attachments_folder()).
+        Without item and library, or if that library names no inventory: the folder of the
+        first library naming one, else the existing folder 'attachments' inside the first
+        library (a directory) or beside it, else beside it.
         """
         if self.item_attachments_path:
             return os.path.abspath(self.item_attachments_path)
-        found = self._inventory_attachments()[0]
+        library = self._attachments_library(item, library)
+        found = self._inventory_attachments(library)[0]
         if found:
             return found
         name = redvypr_metadata_sources.ATTACHMENTS_FOLDER
-        if not self.metadata_libraries:
+        first = library or (self.metadata_libraries[0] if self.metadata_libraries else None)
+        if first is None:
             return os.path.join(os.getcwd(), name)
-        library = os.path.abspath(self.metadata_libraries[0])
-        inside = os.path.join(library, name)
+        first = os.path.abspath(first)
+        inside = os.path.join(first, name)
         if os.path.isdir(inside):
             return inside
-        return os.path.join(os.path.dirname(library), name)
+        return os.path.join(os.path.dirname(first), name)
 
-    def _inventory_attachments(self) -> tuple:
-        """(folder, problem) of the first library naming an inventory; (None, None) without one."""
-        for library in self.metadata_libraries:
+    def _attachments_library(self, item=None, library: str | None = None) -> str | None:
+        """The library deciding about the attachments: the given one or that of the item, if
+        it names an inventory."""
+        if library is None and item is not None:
+            library = self.library_of(item.address) or self.default_library(item.itemtype)
+        if library is not None and redvypr_metadata_sources.inventory_id(library) is None:
+            return None
+        return library
+
+    def _inventory_attachments(self, library: str | None = None) -> tuple:
+        """(folder, problem) of the library, default the first naming an inventory; (None, None)
+        without one."""
+        for library in ([library] if library else self.metadata_libraries):
             inventory = redvypr_metadata_sources.inventory_id(library)
             if inventory is None:
                 continue
@@ -1839,9 +1910,20 @@ class Redvypr(QtCore.QObject):
                           f'(file {redvypr_metadata_sources.ATTACHMENTS_MARKER}); is its repository cloned?')
         return None, None
 
-    def item_attachments_problem(self) -> str | None:
+    def item_attachments_problem(self, item=None, library: str | None = None) -> str | None:
         """Why no file should be attached now (the folder of the inventory is missing), else None."""
-        return None if self.item_attachments_path else self._inventory_attachments()[1]
+        if self.item_attachments_path:
+            return None
+        return self._inventory_attachments(self._attachments_library(item, library))[1]
+
+    def item_attachments_folders(self) -> list:
+        """[(folder, problem or None)] of the loaded libraries, every folder once."""
+        out = []
+        for library in self.metadata_libraries or [None]:
+            entry = (self.item_attachments_folder(library=library), self.item_attachments_problem(library=library))
+            if entry not in out:
+                out.append(entry)
+        return out
 
     def item_git_paths(self) -> list:
         """
@@ -1851,7 +1933,7 @@ class Redvypr(QtCore.QObject):
         """
         import redvypr.item_types as ritem_types
         paths = [os.path.abspath(p) for p in self.metadata_libraries]
-        paths.append(self.item_attachments_folder())
+        paths += [folder for folder, _problem in self.item_attachments_folders()]
         for name, src in ritem_types.TYPE_SOURCES.items():
             if src and name in ritem_types.DATA_TYPES:
                 paths.append(os.path.abspath(src))
@@ -1903,10 +1985,10 @@ class Redvypr(QtCore.QObject):
         Returns the number of addresses loaded.
         """
         storage = redvypr_metadata_sources.load_metadata_library(path, type_paths=self.item_type_paths,
-                                                             progress=progress)
+                                                             progress=progress, name=self.library_name(path))
         if progress is not None:
             progress('Replacing the old entries', 0, 0)
-        name = redvypr_metadata_sources.library_name(path)
+        name = self.library_name(path)
         remove = {}
         for addr, (_kind, entries) in redvypr_metadata_sources.library_entries(self._copy_metadata()).items():
             if redvypr_metadata_sources.library_owner(entries) == name:
@@ -2051,7 +2133,8 @@ class Redvypr(QtCore.QObject):
             progress('Collecting the entries', 0, 0)
         defaults = self.library_default_files()
         storage = self._copy_metadata()
-        assigned = redvypr_metadata_sources.assign_library_entries(storage, self.metadata_libraries, defaults)
+        assigned = redvypr_metadata_sources.assign_library_entries(storage, self.metadata_libraries, defaults,
+                                                                   targets=self._library_target_paths())
         for path, addrs in assigned.items():
             if addrs and path not in self.metadata_libraries:
                 if os.path.exists(path):
@@ -2059,7 +2142,8 @@ class Redvypr(QtCore.QObject):
                 else:
                     self.metadata_libraries.append(path)
         storage = self._copy_metadata()
-        assigned = redvypr_metadata_sources.assign_library_entries(storage, self.metadata_libraries, defaults)
+        assigned = redvypr_metadata_sources.assign_library_entries(storage, self.metadata_libraries, defaults,
+                                                                   targets=self._library_target_paths())
         saved = {}
         self.last_save = {}
         for path in list(self.metadata_libraries):

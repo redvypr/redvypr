@@ -181,10 +181,12 @@ def add_attachment(redvypr_instance, item: ritems.Item, source_path: str, base: 
     return att
 
 
-def copy_attachment_files(source: ritems.Item, target: ritems.Item, base: str) -> list:
+def copy_attachment_files(source: ritems.Item, target: ritems.Item, base: str,
+                          target_base: typing.Optional[str] = None) -> list:
     """
     Copies the files of all attachments of source into the folders of target and returns the
-    entries for its field attachments. A missing file raises; nothing is left behind then.
+    entries for its field attachments. target_base: the attachment folder of target, if it
+    is another one. A missing file raises; nothing is left behind then.
     """
     atts = attachments_of(source)
     for att in atts:
@@ -193,7 +195,7 @@ def copy_attachment_files(source: ritems.Item, target: ritems.Item, base: str) -
     created = []
     try:
         for att in atts:
-            folder = attachment_dir(base, target, att.attachment_uuid)
+            folder = attachment_dir(target_base or base, target, att.attachment_uuid)
             if not os.path.exists(folder):
                 created.append(folder)
             shutil.copytree(attachment_dir(base, source, att.attachment_uuid), folder, dirs_exist_ok=True)
