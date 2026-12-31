@@ -439,6 +439,17 @@ def _write_sqlite_items(path: str, out: dict):
         con.close()
 
 
+def remove_sqlite_addresses(path: str, addresses) -> None:
+    """Removes the metadata of addresses from an SQLite library."""
+    import sqlite3
+    con = sqlite3.connect(path)
+    try:
+        with con:
+            con.executemany('DELETE FROM redvypr_metadata WHERE redvypr_address = ?', [(a,) for a in addresses])
+    finally:
+        con.close()
+
+
 # --- YAML and directory libraries -------------------------------------------------------------
 #
 # A library is a YAML file, an SQLite file or a directory. A directory library holds one YAML

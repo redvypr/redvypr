@@ -44,6 +44,8 @@ redvypr changelog
   progress window. Deleted entries of these libraries count as unsaved changes now.
 - The dialogs to load and save a configuration begin in the folder of the configuration, else in
   the folder redvypr was started in. Cancelling "Save config" raised an error.
+- Items can be copied into a library that is not loaded (folder, SQLite or YAML) or moved into
+  another loaded one: context menu of the selected items; "Copy library to" in the Libraries menu.
 - Entries in several loaded libraries (e.g. a library and a copy of it): "Save libraries" could
   delete the files of one of them. Changes now go into the first loaded one, the others stay as
   they are, and a warning names them.

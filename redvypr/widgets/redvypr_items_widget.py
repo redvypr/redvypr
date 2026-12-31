@@ -466,6 +466,10 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         self.tree = QtWidgets.QTreeWidget()
         self.tree.setHeaderLabels(['Item', 'SN', 'Name', 'Slot', 'Status', 'Library'])
         self.tree.itemSelectionChanged.connect(self.selection_changed)
+        # several items: copy or move them by the context menu
+        self.tree.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.tree.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self.show_context_menu)
 
         self.btn_new = QtWidgets.QPushButton('New')
         self.btn_copy = QtWidgets.QPushButton('New like this ...')
@@ -1282,6 +1286,92 @@ class RedvyprItemsWidget(QtWidgets.QWidget):
         self.set_item(self.redvypr.get_item(item.ref, at_time=self.time()))
         self.set_status('attachment removed' if done else 'attachment not found', error=not done)
         return done
+
+    # --- copy and move (redvypr.item_copy) ---
+    def selected_refs(self) -> list:
+        """The references of the selected items."""
+        refs = [w.data(0, ROLE_REF) for w in self.tree.selectedItems()]
+        return list(dict.fromkeys(r for r in refs if r))
+
+    def _library_choices(self) -> list:
+        return [(path, self.redvypr.library_label(path)) for path in self.redvypr.metadata_libraries]
+
+    def context_menu(self) -> QtWidgets.QMenu:
+        menu = QtWidgets.QMenu(self)
+        refs = self.selected_refs()
+        what = refs[0] if len(refs) == 1 else f'{len(refs)} items'
+        copy_action = menu.addAction(f'Copy {what} to ...', lambda: self.copy_selected())
+        move_action = menu.addAction(f'Move {what} to library ...', lambda: self.move_selected())
+        copy_action.setEnabled(bool(refs))
+        move_action.setEnabled(bool(refs) and len(self.redvypr.metadata_libraries) > 1)
+        return menu
+
+    def show_context_menu(self, position):
+        self.context_menu().exec(self.tree.viewport().mapToGlobal(position))
+
+    def _transfer(self, what: str, function):
+        """Runs a copy or move with a progress dialog; returns its result, None if it failed."""
+        try:
+            with LoadProgress(self, what, cancel=False) as progress:
+                result = function(progress)
+        except Exception as e:
+            logger.warning(f'{what} failed', exc_info=True)
+            self.set_status(f'{what} failed: {e}', error=True)
+            QtWidgets.QMessageBox.warning(self, what, str(e))
+            return None
+        self.set_status(f'{what}: {result.text()}')
+        return result
+
+    def copy_selected(self, **values):
+        """Copies the selected items into a library that is not loaded (values: see CopyDialog)."""
+        from redvypr import item_copy
+        from redvypr.widgets.item_copy_dialogs import CopyDialog
+        refs = self.selected_refs()
+        if not refs:
+            self.set_status('select the items to copy', error=True)
+            return None
+        if not values:
+            dlg = CopyDialog(self, text=f'{len(refs)} item(s) with their calibrations and item types')
+            if not dlg.exec():
+                return None
+            values = dlg.values()
+        return self._transfer('Copy', lambda progress: item_copy.copy_to(
+            self.redvypr, refs, progress=progress, **values))
+
+    def copy_library(self, **values):
+        """Copies a whole loaded library into one that is not loaded."""
+        from redvypr import item_copy
+        from redvypr.widgets.item_copy_dialogs import CopyDialog
+        if not self.redvypr.metadata_libraries:
+            self.set_status('no library loaded', error=True)
+            return None
+        if not values:
+            dlg = CopyDialog(self, title='Copy library to', libraries=self._library_choices(), mounted=False)
+            if not dlg.exec():
+                return None
+            values = dlg.values()
+        return self._transfer('Copy library', lambda progress: item_copy.copy_library_to(
+            self.redvypr, progress=progress, **values))
+
+    def move_selected(self, **values):
+        """Moves the selected items into another loaded library (values: see MoveDialog)."""
+        from redvypr import item_copy
+        from redvypr.widgets.item_copy_dialogs import MoveDialog
+        refs = self.selected_refs()
+        if not refs:
+            self.set_status('select the items to move', error=True)
+            return None
+        if not values:
+            dlg = MoveDialog(self, text=f'{len(refs)} item(s)', libraries=self._library_choices())
+            if not dlg.exec():
+                return None
+            values = dlg.values()
+        result = self._transfer('Move', lambda progress: item_copy.move_to_library(
+            self.redvypr, refs, progress=progress, **values))
+        if result is not None:
+            self.refresh()
+            self.set_status(f'Move: {result.text()}')
+        return result
 
     # --- actions ---
     def new_item(self, copy=False):

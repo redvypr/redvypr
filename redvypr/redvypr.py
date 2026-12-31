@@ -1776,6 +1776,35 @@ class Redvypr(QtCore.QObject):
             addresses.add(addr)
         return content, addresses
 
+    def set_entries_library(self, addresses: list, path: str):
+        """
+        Assigns entries to another loaded library (saved there by save_metadata_libraries(),
+        which removes them from the old one); see redvypr.item_copy.move_to_library().
+        """
+        tag = f'library:{self.library_name(path)}'
+        others = {f'library:{n}' for n in self.library_names().values()}
+        storage = self._copy_metadata()
+        new = {}
+        for addr in addresses:
+            entries = copy.deepcopy(storage.get(addr) or [])
+            for e in entries:
+                constraints = e.setdefault('constraints', {})
+                sources = [str(s) for s in redvypr_metadata_sources.sources_of(constraints)
+                           if str(s).split(' (', 1)[0] not in others]
+                constraints['source'] = sources + [tag] if sources else tag
+            new[addr] = entries
+        for members in self._library_members.values():
+            members.difference_update(new)
+        for addr in new:
+            self._library_targets[addr] = path
+            self._library_saved[addr] = (path, None)        # not in the file yet
+        datapacket = redvypr.data_packets.commandpacket(command='reply')
+        datapacket['_metadata_remove'] = {addr: {'keys': [], 'mode': 'exact'} for addr in new}
+        datapacket['_metadata'] = new
+        self.redvyprqueue.put(datapacket)
+        self.redvyprreplyqueue.get()
+        self._library_touched.update(new)
+
     def library_of(self, address: str) -> str | None:
         """The library an entry belongs to: loaded from, chosen or saved into; None if not known."""
         for path in self.metadata_libraries:      # in several: the first one

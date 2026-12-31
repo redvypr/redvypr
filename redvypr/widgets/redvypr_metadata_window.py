@@ -254,6 +254,7 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
         m.addAction('Load library file ...', lambda: self.load_library())
         m.addAction('Load library folder ...', lambda: self.load_library(folder=True))
         m.addAction('Save library as ...', lambda: self.items.save_library())
+        m.addAction('Copy library to ...', lambda: self.items.copy_library())
         m.addSeparator()
         libs = list(self.redvypr.metadata_libraries)
         if not libs:
