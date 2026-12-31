@@ -124,6 +124,11 @@ class RedvyprSaveFileDialog(QtWidgets.QDialog):
                 'loglevel':self.loglevel_combobox.currentText()}
 
 
+def list_addresses(addresses: list, limit: int = 8) -> str:
+    more = f'\n... and {len(addresses) - limit} more' if len(addresses) > limit else ''
+    return '\n'.join(addresses[:limit]) + more
+
+
 class TabGroupButton(QtWidgets.QPushButton):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
@@ -584,8 +589,8 @@ class redvyprWidget(QtWidgets.QWidget):
             self.config_folder = os.path.dirname(os.path.abspath(conffile))
             self.redvypr.apply_config(conffile)
 
-    def save_config(self):
-        """ Saves a configuration file
+    def save_config(self) -> bool:
+        """ Saves a configuration file, False if it was cancelled
         """
         funcname = self.__class__.__name__ + '.save_config():'
         logger.debug(funcname)
@@ -599,10 +604,32 @@ class redvyprWidget(QtWidgets.QWidget):
             autostart_save = options['autostart']
             loglevel_save = options['loglevel']
             save_metadata = options['save_metadata']  # Check if metadata shall be saved
+            if fname_full and not save_metadata:
+                save_metadata = self.ask_save_metadata()
+                if save_metadata is None:
+                    return False
             if fname_full:
                 self.config_folder = os.path.dirname(os.path.abspath(fname_full))
                 self.redvypr.save_config(fname=fname_full, add_metadata=save_metadata, set_loglevel=loglevel_save,
                                          autostart=autostart_save)
+                return True
+        return False
+
+    def ask_save_metadata(self) -> bool | None:
+        """
+        Asks before a configuration is saved without metadata which are saved nowhere else.
+        True: save them as well, False: without them, None: cancelled.
+        """
+        lost = self.redvypr.metadata_lost_without()
+        if not lost:
+            return False
+        box = QtWidgets.QMessageBox
+        answer = box.question(self, 'Metadata are not saved',
+                              f'"Save metadata" is off, but the metadata of {len(lost)} address(es) are in no file:'
+                              f'\n{list_addresses(lost)}\n\nSave them in the configuration as well?',
+                              box.StandardButton.Yes | box.StandardButton.No | box.StandardButton.Cancel,
+                              box.StandardButton.Yes)
+        return {box.StandardButton.Yes: True, box.StandardButton.No: False}.get(answer)
 
     def open_metadata_window(self, tab=None):
         """
@@ -1518,8 +1545,23 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
             return False
         return True
 
+    def confirm_unsaved_metadata(self) -> bool:
+        """Asks what to do with metadata which are in no configuration and no library; False: do not close."""
+        unsaved = self.redvypr_widget.redvypr.metadata_unsaved()
+        if not unsaved:
+            return True
+        box = QtWidgets.QMessageBox
+        answer = box.question(self, 'Unsaved metadata',
+                              f'The metadata of {len(unsaved)} address(es) changed since the configuration was loaded '
+                              f'or saved:\n{list_addresses(unsaved)}\n\nSave the configuration now?',
+                              box.StandardButton.Save | box.StandardButton.Discard | box.StandardButton.Cancel,
+                              box.StandardButton.Save)
+        if answer == box.StandardButton.Save:
+            return bool(self.redvypr_widget.save_config())
+        return answer == box.StandardButton.Discard
+
     def close_application(self):
-        if not self.confirm_unsaved_libraries():
+        if not self.confirm_unsaved_libraries() or not self.confirm_unsaved_metadata():
             return False
         self.redvypr_widget.close_application()
 

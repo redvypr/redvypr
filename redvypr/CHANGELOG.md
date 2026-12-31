@@ -21,6 +21,8 @@ redvypr changelog
   existing configurations are taken over. Before, "Sync to Metadata" and "Load from Metadata" raised errors.
 - Metadata window: form for the setup (cruise, location, platform, contact, description), for the data of this
   computer or all data.
+- Warning before metadata are lost which are in no file: when the configuration is saved without *Save metadata* and
+  when redvypr is closed.
 - Metadata libraries can be unloaded. A library can be made for certain item types: other items are not saved into it.
 - New device `test_position` (Test position): lat, lon, course and speed of a simulated ship.
 - Devices can have a readable name (`display_name`), which is shown in "Add Device".

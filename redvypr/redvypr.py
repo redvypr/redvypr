@@ -585,6 +585,7 @@ class Redvypr(QtCore.QObject):
             #print("Metadata done")
         # Item library files: into the metadata, entries tagged 'library:<file>'
         self._load_configured_libraries(config.metadata_libraries or [], library_progress)
+        self._metadata_in_config = self._metadata_fingerprints(self._config_metadata())     # see metadata_unsaved()
 
 
         # Create the RedvyprAddresses
@@ -637,6 +638,7 @@ class Redvypr(QtCore.QObject):
             self.apply_theme()
         if use_devices:
             self.add_devices_from_config(redvypr_config, rename_if_exists=False)
+        changed_before = set(self.metadata_unsaved())
         if use_metadata:
             logger.debug(f"Applying metadata:{redvypr_config.metadata=}")
             self.set_metadata_from_dict(redvypr_metadata_sources.strip_library_entries(
@@ -650,6 +652,10 @@ class Redvypr(QtCore.QObject):
                 self.load_metadata_library(path)
             except Exception:
                 logger.warning(f'could not load the item library {path}', exc_info=True)
+        if use_metadata:
+            for addr, fingerprint in self._metadata_fingerprints(self._config_metadata()).items():
+                if addr not in changed_before:
+                    self._metadata_in_config[addr] = fingerprint
 
     # --- appearance of the gui ---
     @property
@@ -754,13 +760,56 @@ class Redvypr(QtCore.QObject):
             # would give only the current values); loaded again by normalize_metadata()
             # without the entries of the loaded item libraries: the configuration stores their
             # location (metadata_libraries) and they are loaded from there when it is applied
-            data_save['metadata'] = redvypr_metadata_sources.strip_library_entries(
-                self._without_saved_entries(self._copy_metadata()), self.metadata_libraries)
+            data_save['metadata'] = self._config_metadata()
 
         if fname:
             logger.debug('Saving to file {:s}'.format(fname))
             with open(fname, 'w') as fyaml:
                 yaml.dump(data_save, fyaml)
+            if add_metadata:
+                self._metadata_in_config = self._metadata_fingerprints(data_save['metadata'])
+
+    # --- metadata which are saved nowhere yet ---
+    def _config_metadata(self) -> dict:
+        """The metadata a configuration stores: all without the entries which are in the files of the libraries."""
+        return redvypr_metadata_sources.strip_library_entries(
+            self._without_saved_entries(self._copy_metadata()), self.metadata_libraries)
+
+    def _metadata_fingerprints(self, storage: dict) -> dict:
+        """
+        {address: fingerprint} of the metadata made by a user here. Not the ones the devices send (their address
+        names the run, they come again) and not the ones of other hosts.
+        """
+        out = {}
+        for addr, entries in storage.items():
+            own = []
+            for e in entries:
+                constraints = e.get('constraints') or {}
+                host = (constraints.get('hostinfo') or {}).get('host')
+                if host in (None, self.hostinfo['host']) and \
+                        (constraints.get('persistent') or RedvyprAddress(addr).uuid is None):
+                    own.append(e)
+            if own:
+                out[addr] = redvypr_metadata_sources.entries_fingerprint(own)
+        return out
+
+    def _metadata_changes(self, saved: dict) -> list:
+        """The addresses whose metadata are neither in saved ({address: fingerprint}) nor a matter of a library."""
+        now = self._metadata_fingerprints(self._config_metadata())
+        of_libraries = set(self.library_unsaved()) | set(self._library_saved)
+        return sorted(a for a in set(now) | set(saved) if now.get(a) != saved.get(a) and a not in of_libraries)
+
+    def metadata_unsaved(self) -> list:
+        """
+        The addresses with metadata which changed since the configuration was loaded or saved and which are in no
+        library, sorted. The changes of the libraries are in library_unsaved().
+        """
+        return self._metadata_changes(self._metadata_in_config)
+
+    def metadata_lost_without(self) -> list:
+        """The addresses whose metadata are missing or older in a configuration saved with add_metadata=False."""
+        old = redvypr.metadata.normalize_metadata(self.metadata or {}, hostinfo=self.hostinfo)
+        return self._metadata_changes(self._metadata_fingerprints(old))
 
     def get_devicemodulename_from_str(self, devicename):
         """

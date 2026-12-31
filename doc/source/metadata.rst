@@ -34,6 +34,9 @@ The button *Metadata* opens a window with two areas:
    *Item types* (their fields) and *Calibrations*. They are saved in library files. The column *Library* shows
    the file of each item. An item which is *not in a file yet* is saved in the configuration.
 
+redvypr asks before metadata are lost which are in no file: when it is closed, and when a configuration is saved with
+*Save metadata* switched off. Metadata sent by the devices are not counted, they come again with the next start.
+
 
 Adding and reading metadata
 ---------------------------
