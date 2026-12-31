@@ -381,6 +381,20 @@ def _merge_entry(stored_list, new_entry):
     return True
 
 
+def entry_matches(entry: dict, keys=None, constraints=None, values=None) -> bool:
+    """
+    True if a stored entry has one of the keys, one of the values and all constraints of one of the dictionaries in
+    constraints (None or empty: any). A constraint None: the entry does not have it, e.g. {'valid_until': None}.
+    Times are compared as times.
+    """
+    def same(name, value):
+        own = (entry.get('constraints') or {}).get(name)
+        return to_datetime(own) == to_datetime(value) if name in TIME_KEYS else own == value
+
+    return (not keys or entry['key'] in keys) and (not values or entry['value'] in values) and \
+        (not constraints or any(all(same(k, v) for k, v in c.items()) for c in constraints))
+
+
 def do_metadata(
         data: dict,
         metadata_dict: dict,
@@ -428,6 +442,7 @@ def do_metadata(
         for address_str, removedata in data['_metadata_remove'].items():
             raddress_str = RedvyprAddress(address_str)
             remove_keys = removedata.get('keys') or []      # none: all entries of the address
+            remove_constraints, remove_values = removedata.get('constraints'), removedata.get('values')
             remove_mode = removedata.get('mode', 'exact')
 
             if remove_mode == "exact":
@@ -442,7 +457,7 @@ def do_metadata(
                 if addr not in metadata_dict['metadata']:
                     continue
 
-                if len(remove_keys) == 0:
+                if not remove_keys and not remove_constraints and not remove_values:
                     metadata_dict['metadata'].pop(addr)
                     status['metadata_changed'] = True
                     status['changed_addresses'].add(addr)
@@ -452,13 +467,13 @@ def do_metadata(
 
                     metadata_dict['metadata'][addr] = [
                         entry for entry in metadata_dict['metadata'][addr]
-                        if entry['key'] not in remove_keys
+                        if not entry_matches(entry, remove_keys, remove_constraints, remove_values)
                     ]
 
                     if len(metadata_dict['metadata'][addr]) != original_len:
                         status['metadata_changed'] = True
                         status['changed_addresses'].add(addr)
-                        logger.info(f"{funcname} Hard-removed keys {remove_keys} from {addr}")
+                        logger.info(f"{funcname} Hard-removed keys {remove_keys or '(all)'} from {addr}")
 
                     if len(metadata_dict['metadata'][addr]) == 0:
                         metadata_dict['metadata'].pop(addr)

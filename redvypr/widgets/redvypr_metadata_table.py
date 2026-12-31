@@ -139,9 +139,16 @@ class RedvyprMetadataTable(QtWidgets.QWidget):
         self.btn_save_row.clicked.connect(self.commitSelectedRowTrack)
         self.btn_save_row.setEnabled(False)
 
+        self.btn_delete = QtWidgets.QPushButton("Delete entries ...")
+        self.btn_delete.setToolTip('Removes the selected entries also from the history. Items, item types and '
+                                   'calibrations are deleted in the area Library.')
+        self.btn_delete.clicked.connect(lambda: self.delete_selected())
+        self.btn_delete.setEnabled(False)
+
         button_layout.addWidget(self.btn_refresh)
         button_layout.addWidget(self.btn_add_row)
         button_layout.addWidget(self.btn_save_row)
+        button_layout.addWidget(self.btn_delete)
         if self.show_library_entries is not None:
             button_layout.addStretch(1)
             button_layout.addWidget(self.show_library_entries)
@@ -277,6 +284,7 @@ class RedvyprMetadataTable(QtWidgets.QWidget):
             The collection of index items discarded during the action loop.
         """
         indexes = self.table_view.selectionModel().selectedRows()
+        self.btn_delete.setEnabled(bool(self.selected_entries()))
         if not indexes:
             self.btn_save_row.setEnabled(False)
             return
@@ -289,6 +297,41 @@ class RedvyprMetadataTable(QtWidgets.QWidget):
         # Enable commit operations exclusively for newly generated draft configurations
         is_draft = current_row >= len(self.base_model._raw_data)
         self.btn_save_row.setEnabled(is_draft)
+
+    def selected_entries(self) -> list:
+        """The selected entries which can be deleted here: stored ones, not the ones of the libraries."""
+        rows = [self.proxy_model.mapToSource(i).row() for i in self.table_view.selectionModel().selectedRows()]
+        data = self.base_model._raw_data
+        return [data[row] for row in rows if row < len(data) and not _is_library_entry(data[row])]
+
+    def delete_selected(self, confirm=None) -> int:
+        """Deletes the selected entries after a question (confirm(text) -> bool). Returns their number."""
+        entries = self.selected_entries()
+        if not entries:
+            return 0
+        lines = [f"{e['source_address']}: {e['key']} = {str(e['value'])[:60]} "
+                 f"(from {(e.get('constraints') or {}).get('valid_from', '-')})" for e in entries[:8]]
+        if len(entries) > 8:
+            lines.append(f'... and {len(entries) - 8} more')
+        text = f'Delete {len(entries)} metadata entries? This cannot be undone.\n\n' + '\n'.join(lines) + \
+            '\n\nA value before a deleted one does not become valid again.'
+        if confirm is None:
+            def confirm(t):
+                box = QtWidgets.QMessageBox
+                return box.question(self, 'Delete metadata', t, box.StandardButton.Yes | box.StandardButton.Cancel,
+                                    box.StandardButton.Cancel) == box.StandardButton.Yes
+        if not confirm(text):
+            return 0
+        for e in entries:
+            address, key = e['source_address'], e['key']
+            # constraints other entries of the key have and this one does not: None, so that only this one matches
+            names = {k for o in self.base_model._raw_data if (o['source_address'], o['key']) == (address, key)
+                     for k in (o.get('constraints') or {})} | {'valid_from', 'valid_until'}
+            constraints = {k: (e.get('constraints') or {}).get(k) for k in names - {'hostinfo', 'source'}}
+            self.redvypr.rem_metadata(address, [key], [constraints], values=[e['value']])
+        self.base_model.reload_from_backend(redvypr_address=self.redvypr_address)
+        self.btn_delete.setEnabled(False)
+        return len(entries)
 
     def commitSelectedRowTrack(self):
         """

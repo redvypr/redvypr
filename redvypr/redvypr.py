@@ -2494,23 +2494,32 @@ class Redvypr(QtCore.QObject):
                                                 'distribute_data')
         return compacket
 
-    def rem_metadata(self, address: str | RedvyprAddress, metadata_keys: list | None = None, constraint_entries: list | None = None, mode="exact"):
+    def rem_metadata(self, address: str | RedvyprAddress, metadata_keys: list | None = None, constraint_entries: list | None = None, mode="exact", values: list | None = None):
         """
-        Removes metadata with their history.
+        Removes metadata with their history, or only certain entries of it (constraint_entries, values). An
+        entry before a removed one keeps its end, it does not become valid again.
 
         Parameters
         ----------
         address
         metadata_keys: the keys to remove, None or an empty list: all entries of the address
-        constraint_entries: not used yet
+        constraint_entries: only entries which have all constraints of one of these dictionaries, e.g.
+            [{'valid_from': '2026-05-01T00:00:00Z'}]; None as value: the entry does not have the constraint
         mode: "exact": only this address, "matches": all stored addresses which match it
+        values: only entries with one of these values
         """
         funcname = __name__ + '.rem_metadata():'
         logger.debug(funcname)
-        address_str = str(redvypr.RedvyprAddress(address))
+        # wrong times are an error here, not in the distribution thread
+        constraint_entries = [{k: redvypr_metadata.to_isotime(v) if k in redvypr_metadata.TIME_KEYS else v
+                               for k, v in c.items()} for c in constraint_entries or []]
+        address_str = str(address)
+        if address_str not in self.deviceinfo_all.get('metadata', {}):      # not written like the stored one
+            address_str = str(redvypr.RedvyprAddress(address))
         datapacket = redvypr.data_packets.commandpacket(command='reply') # Arbitrary
         datapacket['_metadata_remove'] = {}
-        datapacket['_metadata_remove'][address_str] = {'keys':metadata_keys,'constraints':constraint_entries,'mode':mode}
+        datapacket['_metadata_remove'][address_str] = {'keys':metadata_keys,'constraints':constraint_entries,'mode':mode,
+                                                       'values': values}
         self.redvyprqueue.put(datapacket)
         # Wait for the response
         data = self.redvyprreplyqueue.get()

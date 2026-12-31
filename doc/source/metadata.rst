@@ -187,6 +187,15 @@ Without ``metadata_keys`` all entries of the address are removed. With
 ``mode='matches'`` all stored addresses matching the given address are
 affected.
 
+A single entry of the history is chosen with its constraints (``constraint_entries``, a list of dictionaries) or its
+value (``values``)::
+
+    r.rem_metadata('pres@d:ctd_01', ['unit'], constraint_entries=[{'valid_from': '2026-06-01T00:00:00Z'}])
+    r.rem_metadata('pres@d:ctd_01', ['unit'], values=['hPa'])
+
+The value before a removed one does not become valid again. To correct a value it is enough to add the right one with
+the same ``valid_from``. In the Metadata window *Delete entries ...* in the tab *Datastreams* removes the selected ones.
+
 
 Metadata sent by devices
 ------------------------

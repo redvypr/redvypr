@@ -23,6 +23,8 @@ redvypr changelog
   computer or all data.
 - Warning before metadata are lost which are in no file: when the configuration is saved without *Save metadata* and
   when redvypr is closed.
+- Single metadata entries can be deleted: `rem_metadata(..., constraint_entries=[{'valid_from': ...}], values=[...])`
+  and *Delete entries ...* in the tab *Datastreams* of the Metadata window.
 - Metadata libraries can be unloaded. A library can be made for certain item types: other items are not saved into it.
 - New device `test_position` (Test position): lat, lon, course and speed of a simulated ship.
 - Devices can have a readable name (`display_name`), which is shown in "Add Device".
