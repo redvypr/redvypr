@@ -1,6 +1,7 @@
 """
 Stations on the map (redvypr.stations): showing, creating, moving and listing them, and their libraries.
 """
+import csv
 import logging
 import os
 import time
@@ -115,6 +116,159 @@ class StationDialog(QtWidgets.QDialog):
         super().accept()
 
 
+class ImportDialog(QtWidgets.QDialog):
+    """Columns of a CSV file and a preview of what the import changes."""
+    FIELDS = {'id': 'Name', 'lat': 'Latitude', 'lon': 'Longitude', 'position': 'Latitude and longitude in one column',
+              'depth': 'Depth [m]', 'station_type': 'Type', 'group': 'Group', 'sequence': 'Order in the group',
+              'name': 'Long name', 'comment': 'Comment'}
+    COLORS = {'new': '#1a7f37', 'changed': '#bc4c00', 'same': '#6e7781', 'error': '#cf222e'}
+    PREVIEW = ('', 'Line', 'Name', 'Latitude', 'Longitude', 'Depth [m]', 'Type', 'Group', '')
+    MOST_ROWS = 1000        # in the preview
+
+    def __init__(self, tool, path, parent=None):
+        super().__init__(parent)
+        self.tool, self.path = tool, path
+        self.text = stations.read_text(path)
+        self.table = stations.read_csv(self.text)       # ValueError without data
+        self.result = []                # (state, station, CsvStation)
+        self.setWindowTitle(f'Import {os.path.basename(path)}')
+        self.resize(1000, 700)
+        layout = QtWidgets.QVBoxLayout(self)
+        row = QtWidgets.QHBoxLayout()
+        self.delimiter = QtWidgets.QComboBox()
+        for delimiter, name in stations.DELIMITERS.items():
+            self.delimiter.addItem(name, delimiter)
+        self.delimiter.setCurrentIndex(self.delimiter.findData(self.table.delimiter))
+        self.header = QtWidgets.QCheckBox('The first line contains the names of the columns', checked=self.table.has_header)
+        row.addWidget(QtWidgets.QLabel('Separator'))
+        row.addWidget(self.delimiter)
+        row.addWidget(self.header)
+        row.addStretch(1)
+        layout.addLayout(row)
+        grid = QtWidgets.QGridLayout()
+        self.columns = {}
+        for i, (field, label) in enumerate(self.FIELDS.items()):
+            self.columns[field] = QtWidgets.QComboBox()
+            grid.addWidget(QtWidgets.QLabel(label), i // 2, i % 2 * 2)
+            grid.addWidget(self.columns[field], i // 2, i % 2 * 2 + 1)
+        layout.addLayout(grid)
+        form = QtWidgets.QFormLayout()
+        self.prefix = QtWidgets.QLineEdit(placeholderText='e.g. EMB300_')
+        self.prefix.setToolTip('Is put before each name, to make them unique')
+        self.type = QtWidgets.QComboBox(editable=True)
+        self.type.addItems(['', *stations.STATION_TYPES])
+        self.group = QtWidgets.QLineEdit()
+        self.library_box = QtWidgets.QComboBox()
+        for library in tool.possible_libraries():
+            self.library_box.addItem(tool.label(library), library)
+        self.new_library = os.path.splitext(os.path.abspath(path))[0] + '.yaml'
+        if not os.path.exists(self.new_library):
+            self.library_box.addItem(f'New library {self.new_library}', self.new_library)
+        if not self.library_box.count():
+            self.library_box.addItem(NO_LIBRARY, None)
+        self.library_box.setCurrentIndex(max(self.library_box.findData(tool.active_library()), 0))
+        for label, widget in (('Text before the names', self.prefix), ('Type, if not in the file', self.type),
+                              ('Group, if not in the file', self.group), ('Library of new stations', self.library_box)):
+            form.addRow(label, widget)
+        self.extra = QtWidgets.QCheckBox('Keep the other columns as further fields', checked=True)
+        self.change = QtWidgets.QCheckBox('Change stations which exist already', checked=True)
+        form.addRow(self.extra)
+        form.addRow(self.change)
+        layout.addLayout(form)
+        self.preview = QtWidgets.QTableWidget(0, len(self.PREVIEW))
+        self.preview.setHorizontalHeaderLabels(self.PREVIEW)
+        self.preview.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.preview.verticalHeader().hide()
+        self.preview.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.preview, 1)
+        self.summary = QtWidgets.QLabel(wordWrap=True)
+        layout.addWidget(self.summary)
+        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
+                                                  QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        self.ok = self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
+        self.ok.setText('Import')
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+        self.fill_columns()
+        self.delimiter.currentIndexChanged.connect(self.read_again)
+        self.header.toggled.connect(self.read_again)
+        self.extra.toggled.connect(self.update_preview)
+        self.change.toggled.connect(self.update_summary)
+        self.prefix.textChanged.connect(self.update_preview)
+        self.group.textChanged.connect(self.update_preview)
+        self.type.currentTextChanged.connect(self.update_preview)
+        for box in self.columns.values():
+            box.currentIndexChanged.connect(self.update_preview)
+        self.update_preview()
+
+    @property
+    def library(self):
+        return self.library_box.currentData()
+
+    def read_again(self, *_args):
+        self.table = stations.read_csv(self.text, self.delimiter.currentData(), self.header.isChecked())
+        self.fill_columns()
+        self.update_preview()
+
+    def fill_columns(self):
+        chosen = stations.default_columns(self.table)
+        for field, box in self.columns.items():
+            box.blockSignals(True)
+            box.clear()
+            box.addItem('', None)
+            for i, name in enumerate(self.table.header):
+                box.addItem(name, i)
+            box.setCurrentIndex(chosen[field] + 1 if field in chosen else 0)
+            box.blockSignals(False)
+
+    def update_preview(self, *_args):
+        columns = {field: box.currentData() for field, box in self.columns.items() if box.currentData() is not None}
+        defaults = {'station_type': self.type.currentText().strip(), 'group': self.group.text().strip()}
+        found = stations.from_table(self.table, columns, defaults, self.prefix.text().strip(), self.extra.isChecked())
+        known = {s.id: s for s in self.tool.stations}
+        style = self.tool.map.config.position_format
+        self.result = []
+        self.preview.setRowCount(min(len(found), self.MOST_ROWS))
+        for i, read in enumerate(found):
+            state, station, note = 'error', None, read.error
+            if read.station is not None:
+                state, station = stations.compare(known.get(read.name), read.station)
+                if state == 'changed':
+                    distance, _course = geodesy.distance_course(*known[read.name].position, *station.position)
+                    note = f'moved by {geodesy.format_distance(distance)}' if distance > 0.05 else 'other fields'
+            self.result.append((state, station, read))
+            if i >= self.MOST_ROWS:
+                continue
+            texts = [state, str(read.line), read.name]
+            texts += [''] * 5 if station is None else [
+                geodesy.format_angle(station.lat, 'NS', style), geodesy.format_angle(station.lon, 'EW', style),
+                '' if station.depth is None else f'{station.depth:g}', station.station_type or '', station.group or '']
+            for j, text in enumerate(texts + [note]):
+                cell = QtWidgets.QTableWidgetItem(text)
+                if j == 0:
+                    cell.setForeground(QtGui.QColor(self.COLORS[state]))
+                self.preview.setItem(i, j, cell)
+        self.preview.resizeColumnsToContents()
+        self.update_summary()
+
+    def stations(self) -> list:
+        """The stations to be written."""
+        wanted = ('new', 'changed') if self.change.isChecked() else ('new',)
+        return [station for state, station, _read in self.result if state in wanted]
+
+    def update_summary(self, *_args):
+        n = {state: sum(s == state for s, _station, _read in self.result) for state in self.COLORS}
+        changed = f"{n['changed']} changed" + ('' if self.change.isChecked() or not n['changed'] else ' (left out)')
+        text = f"{n['new']} new, {changed}, {n['same']} unchanged"
+        if n['error']:
+            text += f", <span style='color: {self.COLORS['error']}'>{n['error']} lines without a station (left out)</span>"
+        if len(self.result) > self.MOST_ROWS:
+            text += f'. The table shows the first {self.MOST_ROWS} lines'
+        self.summary.setText(text)
+        self.ok.setEnabled(bool(self.stations()))
+
+
 class _Cell(QtWidgets.QTableWidgetItem):
     """Sorted by its value, not by its text. Empty ones are the last."""
 
@@ -165,7 +319,8 @@ class StationList(QtWidgets.QWidget):
         row = QtWidgets.QHBoxLayout()
         for name, function in (('New ...', lambda: tool.new_dialog()), ('Show on the map', self.show_selected),
                                ('Edit ...', lambda: tool.edit_dialog(self.selected()[0])),
-                               ('Remove', lambda: tool.remove_dialog(self.selected()))):
+                               ('Remove', lambda: tool.remove_dialog(self.selected())),
+                               ('Export CSV ...', lambda: tool.export_dialog(self.shown()))):
             self.buttons[name] = QtWidgets.QPushButton(name)
             self.buttons[name].clicked.connect(lambda _c=False, f=function: f())
             row.addWidget(self.buttons[name])
@@ -179,6 +334,11 @@ class StationList(QtWidgets.QWidget):
     def selected(self) -> list:
         """The names of the selected stations."""
         return [self.table.item(i.row(), 0).text() for i in self.table.selectionModel().selectedRows()]
+
+    def shown(self) -> list:
+        """The names of the selected stations, without a selection the ones which pass the filter."""
+        return self.selected() or [self.table.item(i, 0).text() for i in range(self.table.rowCount())
+                                   if not self.table.isRowHidden(i)]
 
     def _selection_changed(self):
         n = len(self.selected())
@@ -380,6 +540,22 @@ class StationTool(QtCore.QObject):
             self.redvypr.set_entries_library([station.address], library)
         self.refresh()
         self.map.measure.refresh()
+
+    def import_stations(self, found, library=None) -> int:
+        """Writes many stations. library: for the new ones, it is created if it is not loaded. Number of changes."""
+        if library is not None and library not in self.redvypr.metadata_libraries:
+            library = self.create_library(library)
+        elif library is not None and any(same_path(library, p) for p in self.libraries()):
+            self.set_active(library)
+        changed = self.redvypr.add_items(found, library=library)
+        self.refresh()
+        self.map.measure.refresh()
+        return len(changed)
+
+    def export_csv(self, names, path):
+        """Writes the stations of these names into a CSV file."""
+        with open(path, 'w', encoding='utf-8', newline='') as f:
+            f.write(stations.to_csv([s for s in self.stations if s.id in set(names)]))
 
     def remove(self, names):
         for name in names:
@@ -672,6 +848,36 @@ class StationTool(QtCore.QObject):
                 self.map, 'Load station library', 'These stations are also in another library, at another position. '
                 'Names must be unique:\n\n' + '\n'.join(lines[:15]) + more)
 
+    def import_dialog(self):
+        path, _filter = QtWidgets.QFileDialog.getOpenFileName(self.map, 'Import stations', self._folder(),
+                                                              'Tables (*.csv *.txt *.tsv *.dat);;All files (*)')
+        if not path:
+            return
+        try:
+            dialog = ImportDialog(self, path, self.map)
+        except (OSError, ValueError, csv.Error) as e:
+            QtWidgets.QMessageBox.warning(self.map, 'Import stations', f'{path} cannot be read: {e}')
+            return
+        if dialog.exec():
+            try:
+                n = self.import_stations(dialog.stations(), dialog.library)
+            except OSError as e:
+                QtWidgets.QMessageBox.critical(self.map, 'Import stations', str(e))
+                return
+            self.show_stations([s.id for s in dialog.stations()])
+            self.map.show_message(f'{n} stations imported from {path}, the library is not saved yet')
+
+    def export_dialog(self, names):
+        path, _filter = QtWidgets.QFileDialog.getSaveFileName(
+            self.map, 'Export stations', os.path.join(self._folder(), 'stations.csv'), 'CSV (*.csv)')
+        if path:
+            try:
+                self.export_csv(names, path)
+            except OSError as e:
+                QtWidgets.QMessageBox.critical(self.map, 'Export stations', str(e))
+                return
+            self.map.show_message(f'{len(names)} stations written into {path}')
+
     def unload_library(self, path):
         from redvypr.widgets.redvypr_items_widget import unload_with_question
         if unload_with_question(self.map, self.redvypr, path):
@@ -726,6 +932,7 @@ class StationTool(QtCore.QObject):
         sub.addSeparator()
         action(sub, 'New station library ...', self.create_library_dialog)
         action(sub, 'Load station library ...', self.load_library_dialog)
+        action(sub, 'Import CSV ...', self.import_dialog)
         active, paths = self.active_library(), self.libraries()
         if any(library is None for library in self._libraries_of.values()):
             paths = paths + [None]
@@ -737,6 +944,8 @@ class StationTool(QtCore.QObject):
             action(library, 'Color ...', lambda p=path: self.color_dialog(p))
             action(library, 'Show its region',
                    lambda p=path: self.show_stations([s.id for s in self.stations if self.library_of(s) == p]))
+            action(library, 'Export CSV ...',
+                   lambda p=path: self.export_dialog([s.id for s in self.stations if self.library_of(s) == p]))
             if path is not None:
                 action(library, 'Save', lambda p=path: self.save_library(p))
                 action(library, 'Unload', lambda p=path: self.unload_library(p))

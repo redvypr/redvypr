@@ -82,6 +82,21 @@ are saved in library files:
 The configuration of redvypr contains the path of a library, not its stations. Without a library the stations are
 saved in the configuration. They go into the first station library as soon as there is one.
 
+**CSV.** *Import CSV* reads tables with the separators comma, semicolon, tab or space, with or without a line with
+the names of the columns. Separator and columns are found out and can be changed. A preview shows which
+stations are new, changed (and how far they move) or unchanged, and which lines cannot be read. The positions can be in all
+the forms above, also latitude and longitude in one column. Fields which are not in the file, or empty, keep their
+values. Other columns are kept as further fields. The new stations go into a library, which can be created with the
+import; it has to be saved afterwards.
+
+*Export CSV* in the menu of a library or in the list writes a table which can be imported again.
+
+.. code-block:: text
+
+   station;latitude;longitude;depth;type
+   TF271;57 19.2 N;20 03.0 E;240;CTD
+   GB1;57,3667;20,3333;210;mooring
+
 The name of a station is unique, also over several libraries: with the same name in two libraries it is the same
 station. Use names like ``EMB300_TF271`` if two cruises have different stations of the same name.
 
