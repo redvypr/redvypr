@@ -33,7 +33,7 @@ logger = logging.getLogger('redvypr.widgets.metadata_window')
 
 SETUP, LIBRARY = 'Datastreams & Setup', 'Library'
 #: The tabs and their tabs
-TABS = {'Overview': (), SETUP: ('Datastreams',), LIBRARY: ('Items', 'Item types', 'Calibrations')}
+TABS = {'Overview': (), SETUP: ('Setup', 'Datastreams'), LIBRARY: ('Items', 'Item types', 'Calibrations')}
 OLD_NAMES = {'generic': 'datastreams'}
 
 
@@ -118,7 +118,9 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
         self.overview.target_requested.connect(self.open_target)
         self.overview.load_requested.connect(lambda folder: self.load_library(folder=folder))
         self.tabs = QtWidgets.QTabWidget()
-        widgets = {'Overview': self.overview, 'Datastreams': generic_tab, 'Items': self.items, 'Item types': self.types,
+        from redvypr.widgets.redvypr_setup_widget import SetupWidget
+        self.setup = SetupWidget(redvypr_instance=self.redvypr)
+        widgets = {'Overview': self.overview, 'Setup': self.setup, 'Datastreams': generic_tab, 'Items': self.items, 'Item types': self.types,
                    'Calibrations': self.calibrations}
         hints = {SETUP: 'Describes the data of this redvypr. Saved in the configuration.',
                  LIBRARY: 'Can be used in several configurations. Saved in library files; as long as an entry is in no '
@@ -386,7 +388,7 @@ class RedvyprMetadataWindow(QtWidgets.QWidget):
 
     # --- view ---
     def refresh(self):
-        for w in (self.overview, self.items, self.types, self.calibrations):
+        for w in (self.overview, self.setup, self.items, self.types, self.calibrations):
             if hasattr(w, 'refresh'):
                 try:
                     w.refresh()

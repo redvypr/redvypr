@@ -547,13 +547,14 @@ def get_metadata(
     if mode == 'merge':
         metadata_return[raddress.to_address_string()] = {}
 
-    # 1. Sort by specificity using DSU (parsed addresses are cached)
+    # 1. Sort by specificity using DSU (parsed addresses are cached): the number of datakey entries, then
+    # addresses with a source (@d:'ctd') after the ones of a host or of all data (@h:'ship')
     decorated = [
-        (_parsed_address(astr)[1], astr)
+        (_parsed_address(astr)[1], bool(_parsed_address(astr)[2]), astr)
         for astr in list(statistics.get('metadata', {}).keys())
     ]
     decorated.sort()
-    metadata_keys_sorted = [astr for nentries, astr in decorated]
+    metadata_keys_sorted = [astr for *_, astr in decorated]
 
     # 2. Normalize the evaluation time or range (nur wenn mode != 'all')
     target_time = None

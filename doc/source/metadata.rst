@@ -23,8 +23,11 @@ The Metadata window
 The button *Metadata* opens a window with two areas:
 
 **Datastreams & Setup**
-   What describes the data of this redvypr: units, descriptions, the location of a device. It is saved in the
-   configuration.
+   What describes the data of this redvypr. It is saved in the configuration. *Setup* is a form for cruise, location,
+   platform, contact and description. They apply to all data of this computer (address ``@h:<hostname>``), or to all data,
+   also of connected computers (``@``). A device can have its own location: the more specific address wins.
+   An emptied field ends, its value stays in the history. *Datastreams* is the table of all entries: units, descriptions,
+   the location of a device.
 
 **Library**
    What is used in several configurations, passed on or kept: *Items* (sensors, loggers, stations, events, ...),

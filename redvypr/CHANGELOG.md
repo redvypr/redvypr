@@ -19,6 +19,8 @@ redvypr changelog
   stations differ on the map and in the list. The editor of an event suggests the nearest station.
 - event: events are items of the metadata (type `event`), with history and saved in event libraries. Events in
   existing configurations are taken over. Before, "Sync to Metadata" and "Load from Metadata" raised errors.
+- Metadata window: form for the setup (cruise, location, platform, contact, description), for the data of this
+  computer or all data.
 - Metadata libraries can be unloaded. A library can be made for certain item types: other items are not saved into it.
 - New device `test_position` (Test position): lat, lon, course and speed of a simulated ship.
 - Devices can have a readable name (`display_name`), which is shown in "Add Device".
@@ -28,6 +30,8 @@ redvypr changelog
 - Metadata window: two areas, *Datastreams & Setup* (before: Generic, saved in the configuration) and *Library*
   (items, item types, calibrations, saved in library files). The column Library is always shown, also for entries which
   are in no file yet. Stations and events do not show fields like manufacturer.
+- `get_metadata()`: metadata of a device (`@d:'ctd'`) win over the ones of its computer (`@h:'ship'`), before the
+  alphabet decided.
 - Devices renamed: XYPlotDevice -> xy_plot, TablePlotDevice -> table, PcolorPlotDevice -> pcolor_plot,
   plot -> dashboard, rawdatadisp -> rawdata_display, csvwriter -> csv_writer, xlsxwriter -> xlsx_writer,
   netcdfwriter -> netcdf_writer, rawdatawriter -> rawdata_writer, rawdatareplay -> rawdata_replay,
