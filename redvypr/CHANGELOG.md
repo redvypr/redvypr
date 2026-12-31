@@ -30,6 +30,8 @@ redvypr changelog
 - The old device names are still accepted in configurations (`redvypr/devices/renamed_devices.py`).
   This translation will be removed in a later release, save your configurations again.
 ### Fixed
+- event: opening an existing event replaced its position and start by the live data; an end which was switched off
+  and a missing position (0, 0) were saved; "Apply & Next" of an edited event lost the next one.
 - "Add Device" showed no description for most devices.
 - "Add Device": "Add" without a selected device raised an error.
 - "Add Device": the option "Thread" is removed, devices added with it did not start.
