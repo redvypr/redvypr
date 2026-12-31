@@ -169,7 +169,8 @@ def _status(db, packet_inserted, packet_inserted_failure, metadata_address_inser
             'packet_inserted_failure': packet_inserted_failure,
             'metadata_address_inserted': metadata_address_inserted, 'statistics': statistics,
             'status_db': db.get_status(), 'connection': db.connection_state,
-            'rows_pending': db.rows_pending, 'rows_dropped': db.rows_dropped}
+            'rows_pending': db.rows_pending, 'rows_dropped': db.rows_dropped,
+            'rows_failed': db.rows_failed}
 
 
 
@@ -338,6 +339,8 @@ class RedvyprDeviceWidget(QtWidgets.QWidget):
             messages.append(status['error'])
         if status.get('connection') == 'lost':
             messages.append(f"No connection to the database, {status['rows_pending']} rows waiting in memory")
+        if status.get('rows_failed'):
+            messages.append(f"{status['rows_failed']} rows were not taken by the database, see the log")
         if status.get('rows_dropped'):
             messages.append(f"{status['rows_dropped']} rows dropped (more than max_pending were waiting)")
         self.connection_label.setText('\n'.join(messages))

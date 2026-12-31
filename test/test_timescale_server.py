@@ -7,6 +7,7 @@ import os
 import queue
 import time
 
+import numpy as np
 import psycopg
 import pytest
 
@@ -109,3 +110,37 @@ def test_a_lost_connection_loses_nothing(database, monkeypatch):
     assert db.connection_state == 'connected' and db.rows_pending == 0
     db.disconnect()
     assert count(database, 'redvypr_raw') == 2
+
+
+def flat_engine():
+    config = tw.DeviceCustomConfig().model_dump()
+    config['database'].update(SERVER)
+    config['database']['write_config'] = {'tables': {'flat': {'tabletype': 'data_flat', 'addresses': ['@']}}}
+    return ts.DbTimescaleWriter(config=tw.DeviceCustomConfig(**config).database)
+
+
+def read_flat(name):
+    reader = open_datasource(DataSourceConfig(dbtype='timescaledb', **SERVER))
+    data = reader.get_data(f"{name} @ d:'a'", numeric_only=False)
+    reader.close()
+    return data['data'].tolist() if len(data['data']) else []
+
+
+def test_types_are_kept_and_columns_widened(database):
+    db = flat_engine()
+    db.insert_packet(packet(1, i=1, b=True, s='text', npi=np.int64(4), npf=np.float32(2.5), lst=[1, float('nan')],
+                            arr=np.arange(3), n=1, flag=False, mixed=2, num=True, Upper=1, unit='s', zero=0.0))
+    db.disconnect()
+    assert db.rows_failed == 0
+    assert read_flat('i') == [1] and read_flat('s') == ['text'] and read_flat('b') == [True]
+    assert read_flat('npi') == [4] and read_flat('npf') == [2.5] and read_flat('lst') == [[1, None]]
+    assert read_flat('arr') == [[0, 1, 2]]
+    assert read_flat('unit') == ['s'] and read_flat('zero') == [0.0]
+    db = flat_engine()                          # a later run of the writer
+    db.insert_packet(packet(2, n=2.7, flag='on', mixed='two', num=2 ** 40, Upper=2, b=False))
+    db.insert_packet(packet(3, n=3, mixed=4.5, num=2.5))
+    db.disconnect()
+    assert db.rows_failed == 0
+    assert read_flat('n') == [1.0, 2.7, 3.0] and read_flat('b') == [True, False]
+    assert read_flat('flag') == [False, 'on'] and read_flat('mixed') == [2, 'two', 4.5]
+    assert read_flat('num') == [1.0, float(2 ** 40), 2.5] and read_flat('Upper') == [1, 2]

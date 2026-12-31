@@ -958,7 +958,8 @@ class RedvyprDatadict(dict):
         # header values (building them from RedvyprAddress is expensive)
         header_key = _expanded_header_key(self)
         for k in datakeys:
-            data_tmp = self[k]
+            # the stored value: self[k] gives for a text naming another key the value of that key
+            data_tmp = dict.__getitem__(self, k)
             cache_key = (header_key, k, address_format)
             address = _EXPANDED_ADDRESS_CACHE.get(cache_key) if header_key is not None else None
             data_expanded_tmp = self.create_expanded_datadict(t, data_tmp, k, self.address,

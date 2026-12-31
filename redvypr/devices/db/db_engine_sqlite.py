@@ -19,6 +19,7 @@ import qtawesome
 from abc import ABC, abstractmethod
 from typing import Union, Iterator, Optional, Any, Dict, List, Literal
 from dataclasses import dataclass
+from redvypr.devices.db.db_values import Cell, encode, kind_of_datatype, merge
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.redvypr_datadict import RedvyprDatadict
 from redvypr.serialize import serialize_json, deserialize_json
@@ -129,6 +130,8 @@ class DbSqlite:
                 self.connect_with_file()
         elif self.mode == "write":
             self._pending = []          # queued inserts: (sql, params, kind, table_name)
+            self.rows_failed = 0        # rows the database did not take
+            self._used_files = set()    # files written by this writer
             self._t_flush = time.time()
             if self.config.storage == 'file' and self.config.append_to_file:
                 self.filepath = self.config.filepath
@@ -177,6 +180,8 @@ class DbSqlite:
                                       'packets_duplicate_skipped': 0,
                                       'entries_duplicate_skipped': 0,
                                       'columns_flat_active': {}}
+        if not (self.config.storage == 'file' and self.config.append_to_file):
+            self._keep_existing_files()
         self.file_statistics[self.filepath] = {'packets_raw_written': 0,
                                                'packets_flat_written': 0,
                                                'metadata_written': 0,
@@ -203,7 +208,26 @@ class DbSqlite:
         self.numconfig = self._determine_numconfig()
         self._register_config()
         self._initialize_data_tables()
-        self._tables_flat = {}
+        self._tables_flat = {}       # (table, column) -> kind of the column
+        self._used_files.add(self.filepath)
+        if self.config.storage == 'memory':
+            # written at once: the name is taken and a folder that is not writable shows now
+            filepath_dir = os.path.dirname(self.filepath)
+            if filepath_dir:
+                os.makedirs(filepath_dir, exist_ok=True)
+            destination = sqlite3.connect(self.filepath)
+            try:
+                self.conn.backup(destination)
+            finally:
+                destination.close()
+
+    def _keep_existing_files(self):
+        """A new name if the file exists already: a file is never overwritten."""
+        base, extension = os.path.splitext(self.filepath)
+        number = 2
+        while os.path.exists(self.filepath) or self.filepath in self._used_files:
+            self.filepath = f'{base}_{number}{extension}'
+            number += 1
 
 
     def get_memory_usage(self) -> int:
@@ -658,6 +682,7 @@ class DbSqlite:
             return
         pending, self._pending = self._pending, []
         self._t_flush = time.time()
+        pending = self._prepare_pending(pending)
         results = []
         try:
             with self.conn:
@@ -672,6 +697,7 @@ class DbSqlite:
                     with self.conn:
                         results.append((self.conn.execute(sql, params).rowcount, kind, table_name))
                 except Exception:
+                    self.rows_failed += 1
                     logger.warning(f"Could not insert into {table_name}: {sql}", exc_info=True)
         for rowcount, kind, table_name in results:
             if rowcount == 0:       # INSERT OR IGNORE: duplicate
@@ -730,91 +756,65 @@ class DbSqlite:
         self.file_statistics[self.filepath]['metadata_written'] += 1
         self.file_statistics_total['metadata_written'] += 1
 
-    def check_addr_in_table_flat(self, address: str, table_name: str, value: any):
+    def check_addr_in_table_flat(self, address: str, table_name: str, kind: str) -> str:
         """
-        Ensures that a specific address exists as a column in the flat data table.
-
-        Checks the local cache, metadata table, and the physical SQLite schema.
-        If the column is missing in any of these, it maps the Python data type
-        to SQLite, alters the table, and updates all registries.
-
-        Parameters
-        ----------
-        address : str
-            The original redvypr address string.
-        table_name : str
-            The name of the logical table.
-        value : any
-            The data value to be inserted, used to determine the SQL data type.
+        The column of an address in a data_flat table for a value of kind (db_values): creates it,
+        or widens the kind of an existing one. Returns the kind of the column.
         """
         table_name_db = sanitize_name_for_db(table_name)
         address_db = sanitize_name_for_db(address)
+        key = (table_name_db, address_db)
+        column_kind = self._tables_flat.get(key)
+        if column_kind is not None and merge(column_kind, kind) == column_kind:
+            return column_kind
 
-        # 1. Quick check: Local Cache
-        if table_name_db in self._tables_flat and address_db in self._tables_flat[
-            table_name_db]:
-            return
+        exists = any(row[1] == address_db for row in self.conn.execute(f"PRAGMA table_info({table_name_db})"))
+        if column_kind is None and exists:
+            row = self._execute("SELECT datatype FROM _redvypr_addresses_ WHERE address_db = ? AND tablename = ? "
+                                "AND datatype IS NOT NULL LIMIT 1", (address_db, table_name)).fetchone()
+            column_kind = kind_of_datatype(row[0]) if row else None
+        new_kind = merge(column_kind, kind)
 
-        # 2. Determine SQLite data type AND Python datatype string
-        if isinstance(value, int):
-            sql_type = "INTEGER"
-            type_str = "int"
-        elif isinstance(value, (bytes, bytearray)):
-            sql_type = "BLOB"
-            type_str = "bytes"
-        elif isinstance(value, list):
-            sql_type = "TEXT"
-            type_str = "list"
-        elif isinstance(value, dict):
-            sql_type = "TEXT"
-            type_str = "dict"
-        elif isinstance(value, float):
-            sql_type = "REAL"
-            type_str = "float"
-        elif isinstance(value, bool):
-            sql_type = "INTEGER"  # SQLite uses 0/1 for booleans
-            type_str = "bool"
-        elif isinstance(value, np.ndarray):
-            sql_type = "BLOB"
-            type_str = "ndarray"
-        else:
-            sql_type = "TEXT"
-            type_str = type(value).__name__
+        if not exists:
+            sql_type = {'bool': 'INTEGER', 'int': 'INTEGER', 'float': 'REAL', 'bytes': 'BLOB'}.get(new_kind, 'TEXT')
+            logger.info(f"Adding missing column '{address_db}' ({sql_type}) to table '{table_name_db}'")
+            self._execute(f"ALTER TABLE {table_name_db} ADD COLUMN {address_db} {sql_type}")
+            self._create_column_trigger(table_name_db, address_db)
+        elif new_kind == 'mixed' and column_kind in ('str', 'bool'):
+            # the values written before have to be readable as JSON, like the new ones
+            logger.info(f"Column {address_db} gets values of different types, stored as JSON")
+            expression = (f"json_quote({address_db})" if column_kind == 'str' else
+                          f"CASE {address_db} WHEN 1 THEN 'true' WHEN 0 THEN 'false' END")
+            self._execute(f"UPDATE {table_name_db} SET {address_db} = {expression} "
+                          f"WHERE {address_db} IS NOT NULL")
 
-        # 3. Physical Schema Check (Does the column actually exist in the table?)
-        cursor = self.conn.execute(f"PRAGMA table_info({table_name_db})")
-        existing_columns = [row[1] for row in cursor.fetchall()]
+        self._execute("""
+            INSERT OR IGNORE INTO _redvypr_addresses_
+            (address, address_db, tablename, config_uuid, numconfig, state, datatype)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (address, address_db, table_name, self.config.write_config.uuid, self.numconfig, 0, new_kind))
+        self._execute("UPDATE _redvypr_addresses_ SET datatype = ? WHERE address_db = ? AND tablename = ?",
+                      (new_kind, address_db, table_name))
+        self._tables_flat[key] = new_kind
+        return new_kind
 
-        if address_db not in existing_columns:
-            logger.info(
-                f"Adding missing column '{address_db}' ({sql_type}) to table '{table_name_db}'")
-            try:
-                # SQLite ALTER TABLE does not support parameters for column names
-                self._execute(
-                    f"ALTER TABLE {table_name_db} ADD COLUMN {address_db} {sql_type}")
-            except sqlite3.OperationalError as e:
-                if "duplicate column name" not in str(e).lower():
-                    raise e
-
-            # Trigger will be created by the creation of the column
-            trigger_col_name = f"trig_stats_{table_name_db}_{address_db}"
-            trigger_col_sql = f"""
-            CREATE TRIGGER IF NOT EXISTS "{trigger_col_name}"
+    def _create_column_trigger(self, table_name_db: str, address_db: str):
+        """Statistics of a column, counted at the insert."""
+        self._execute(f"""
+            CREATE TRIGGER IF NOT EXISTS "trig_stats_{table_name_db}_{address_db}"
             AFTER INSERT ON "{table_name_db}"
             FOR EACH ROW
-            WHEN NEW."{address_db}" IS NOT NULL  -- Feuert nur, wenn diese spezifische Spalte Daten enthält
+            WHEN NEW."{address_db}" IS NOT NULL
             BEGIN
                 INSERT INTO _redvypr_data_tables_stats_ (
-                    tablename_db, address_db, uuid, host, device, publisher, packetid, 
+                    tablename_db, address_db, uuid, host, device, publisher, packetid,
                     num_entries, t_first, t_last, t_packet_first, t_packet_last
                 )
                 VALUES (
-                    '{table_name_db}', 
-                    '{address_db}',  -- Verwende die DB-sichere, sanitisierte Adresse
-                    'ALL', 'ALL', 'ALL', 'ALL', 'ALL', 
+                    '{table_name_db}', '{address_db}', 'ALL', 'ALL', 'ALL', 'ALL', 'ALL',
                     1, NEW.t, NEW.t, NEW.t_packet, NEW.t_packet
                 )
-                ON CONFLICT(tablename_db, address_db, uuid, host, device, publisher, packetid) 
+                ON CONFLICT(tablename_db, address_db, uuid, host, device, publisher, packetid)
                 DO UPDATE SET
                     num_entries = num_entries + 1,
                     t_first = MIN(t_first, NEW.t),
@@ -822,38 +822,25 @@ class DbSqlite:
                     t_packet_first = MIN(t_packet_first, NEW.t_packet),
                     t_packet_last = MAX(t_packet_last, NEW.t_packet);
             END;
-            """
-            self._execute(trigger_col_sql)
+            """)
 
-        # 4. Metadata Registry Check & Update (_redvypr_addresses_ table)
-        cursor = self._execute("""
-            SELECT datatype FROM _redvypr_addresses_ 
-            WHERE address_db = ? AND tablename = ? AND config_uuid = ?
-        """, (address_db, table_name, self.config.write_config.uuid))
+    def _prepare_pending(self, pending: list) -> list:
+        """Creates the columns of the queued values and encodes them."""
+        for _sql, params, _kind, table_name in pending:
+            for cell in (p for p in params if isinstance(p, Cell)):
+                try:
+                    self.check_addr_in_table_flat(cell.address, cell.table_name, cell.kind)
+                except Exception:
+                    logger.warning(f"Could not create the column of {cell.address}", exc_info=True)
 
-        row = cursor.fetchone()
+        def parameter(p):
+            if not isinstance(p, Cell):
+                return p
+            key = (sanitize_name_for_db(p.table_name), sanitize_name_for_db(p.address))
+            return encode(self._tables_flat.get(key, p.kind), p.value)
 
-        if not row:
-            # Address completely unknown in this configuration -> Insert with datatype
-            self._execute("""
-                INSERT OR REPLACE INTO _redvypr_addresses_ 
-                (address, address_db, tablename, config_uuid, numconfig, state, datatype)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (address, address_db, table_name, self.config.write_config.uuid,
-                  self.numconfig, 0, type_str))
-        elif row[0] is None:
-            # Address exists from initialization, but datatype was missing -> Update it now
-            self._execute("""
-                UPDATE _redvypr_addresses_ 
-                SET datatype = ? 
-                WHERE address_db = ? AND tablename = ? AND config_uuid = ?
-            """, (type_str, address_db, table_name, self.config.write_config.uuid))
-
-        # 5. Update Local Cache
-        if table_name_db not in self._tables_flat:
-            self._tables_flat[table_name_db] = set()
-        self._tables_flat[table_name_db].add(address_db)
-
+        return [(sql, tuple(parameter(p) for p in params), kind, table_name)
+                for sql, params, kind, table_name in pending]
 
     def insert_packet(self, data):
         """
@@ -874,8 +861,10 @@ class DbSqlite:
         for table_name, t_cfg in wcra["tables"].items():
             table_type = t_cfg["tabletype"]
             flag_address_match = False
+            stored = set()      # data_flat: datastreams of this packet already stored
             for iaddr,raddr in enumerate(t_cfg["raddresses"]):
-                if flag_address_match:
+                # one row per packet; a data_flat table takes all its addresses
+                if flag_address_match and table_type == "redvypr_datapacket":
                     break
                 addr = t_cfg["addresses"][iaddr]
                 #print("raddr",raddr)
@@ -910,11 +899,14 @@ class DbSqlite:
                     #print("Checking address")
                     rv_meta = data.get('_redvypr', {})
                     data_addr = raddr(data,strict=False)
+                    # the stored value, without the lookup of a text naming another key
+                    if data_addr is not None and raddr.datakey in data:
+                        data_addr = dict.get(data, raddr.datakey)
                     numpacket = rv_meta.get('numpacket',-1)
                     tpacket = rv_meta.get('t',-1)
                     tdata = data.get('t', -1)
                     #print(f"{data_addr=}")
-                    if data_addr:
+                    if data_addr is not None:
                         # Check if we have a packet filter only, if yes expand data packet
                         # and save all datakeys
                         if raddr.datakey is None and isinstance(data_addr,dict):
@@ -937,6 +929,9 @@ class DbSqlite:
                             #data_expanded['format'] = '0d'
 
                         for addr_write, data_expanded_tmp in data_expanded.items():
+                            if addr_write in stored:     # also given by another address
+                                continue
+                            stored.add(addr_write)
                             data_addr_write_final = data_expanded_tmp['data']
                             #print("\nType:",type(data_addr_write_final))
                             if data_expanded_tmp['format'] == '0d':
@@ -949,28 +944,18 @@ class DbSqlite:
 
                             #print("\nData write final:", data_addr_write_final)
                             #print("nlines",nlines)
-                            # Check if addr in table exists
-                            #print(
-                            #    f"Checking if {addr_write=} exists in db table:{table_name}")
-                            try:
-                                self.check_addr_in_table_flat(address=addr_write,
-                                                              table_name=table_name,
-                                                              value=data_addr_write_final[0])
-
-                            except:
-                                logger.warning(f"Error checking table with data: {self.serialize_value(data_addr_write_final[0])}", exc_info=True)
-
-                            #print(f"Write data to db table:{table_name}")
                             sql_commands = []
                             for nline in range(nlines):
-                                data_write_db = self.serialize_value(data_addr_write_final[nline])
+                                cell = Cell(table_name, addr_write, data_addr_write_final[nline])
+                                if cell.kind is None:
+                                    continue
 
                                 sql_command = self.get_sql_insert_address_data(table_name=table_name,
                                                             address=addr_write,
                                                             t=tdata[nline],
                                                             t_packet=tpacket,
                                                             numpacket=numpacket,
-                                                            data=data_write_db)
+                                                            data=cell)
 
                                 sql_commands.append(sql_command)
                                 #print("SQL",sql_command)
@@ -1042,7 +1027,14 @@ class DbSqlite:
         if value is None:
             return None
 
-        if datatype in ("list", "dict"):
+        if datatype == "mixed":
+            if isinstance(value, str):
+                try:
+                    return json.loads(value)
+                except json.JSONDecodeError:
+                    return value
+            return value
+        elif datatype in ("list", "dict"):
             try:
                 return deserialize_json(value)
             except (json.JSONDecodeError, TypeError):
@@ -1220,7 +1212,7 @@ class DbSqlite:
             t_packet,
             numpacket,
             self.numconfig,
-            value_uid(address, t, data) if skip else None,
+            value_uid(address, t, self.serialize_value(data.value)) if skip else None,
             data
         ))
 

@@ -16,6 +16,7 @@ import qtawesome
 import psycopg
 from abc import ABC, abstractmethod
 from typing import Iterator, Optional, Any, Dict
+from redvypr.devices.db.db_values import Cell, JSON_KINDS, encode, kind_of_datatype, merge
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.redvypr_datadict import RedvyprDatadict
 from .db_config_util import DbWriteConfig, sanitize_name_for_db, packet_uid, value_uid, packet_header
@@ -63,7 +64,8 @@ class DbTimescaleWriter():
         self._pending = []          # queued inserts: (sql, params, kind, table_name)
         self._t_flush = time.time()
         self._t_retry = 0.0         # no new attempt to reach the server before this time
-        self._missing_columns = {}  # (address, table) -> value, columns still to be created
+        self.rows_failed = 0        # rows the database did not take
+        self._tables_flat = {}      # (table, column) -> kind of the column
         self.connection_state = 'connected'
         self.rows_dropped = 0
         if mode == "write":
@@ -74,7 +76,6 @@ class DbTimescaleWriter():
                                           'packets_duplicate_skipped': 0,
                                           'entries_duplicate_skipped': 0,
                                           'columns_flat_active': {}}
-            self._tables_flat = {}
             self.init_db_write()
 
 
@@ -372,18 +373,10 @@ class DbTimescaleWriter():
             if not self._connection_usable():
                 self.conn = None
                 self.connect()
-            # Columns that could not be created when their first value arrived
-            for (address, table_name), value in list(self._missing_columns.items()):
-                try:
-                    self.check_addr_in_table(address=address, table_name=table_name, value=value)
-                except psycopg.Error as error:
-                    if self._is_connection_error(error):
-                        raise
-                    logger.warning(f"Could not create the column of {address}", exc_info=True)
-                del self._missing_columns[(address, table_name)]
+            prepared = self._prepare_pending()
             try:
                 with self.conn.cursor() as cur:
-                    for sql, params, kind, table_name in self._pending:
+                    for sql, params, kind, table_name in prepared:
                         cur.execute(sql, params)
                         results.append((cur.rowcount, kind, table_name))
                 self.conn.commit()
@@ -395,7 +388,7 @@ class DbTimescaleWriter():
                 self._rollback()
                 logger.warning("Batch insert failed, inserting one by one", exc_info=True)
                 results = []
-                for sql, params, kind, table_name in self._pending:
+                for sql, params, kind, table_name in prepared:
                     try:
                         with self.conn.cursor() as cur:
                             cur.execute(sql, params)
@@ -406,6 +399,7 @@ class DbTimescaleWriter():
                         if self._is_connection_error(error_single):
                             raise
                         self._rollback()
+                        self.rows_failed += 1
                         logger.warning(f"Could not insert into {table_name}: {sql}", exc_info=True)
                     done += 1
             if self.connection_state != 'connected':
@@ -666,8 +660,10 @@ class DbTimescaleWriter():
         for table_name, t_cfg in wcra["tables"].items():
             table_type = t_cfg["tabletype"]
             flag_address_match = False
+            stored = set()      # data_flat: datastreams of this packet already stored
             for iaddr,raddr in enumerate(t_cfg["raddresses"]):
-                if flag_address_match:
+                # one row per packet; a data_flat table takes all its addresses
+                if flag_address_match and table_type == "redvypr_datapacket":
                     break
                 addr = t_cfg["addresses"][iaddr]
                 #print("raddr",raddr)
@@ -701,11 +697,14 @@ class DbTimescaleWriter():
                     #print("Checking address")
                     rv_meta = data.get('_redvypr', {})
                     data_addr = raddr(data,strict=False)
+                    # the stored value, without the lookup of a text naming another key
+                    if data_addr is not None and raddr.datakey in data:
+                        data_addr = dict.get(data, raddr.datakey)
                     numpacket = rv_meta.get('numpacket',-1)
                     tpacket = rv_meta.get('t',-1)
                     tdata = data.get('t', -1)
                     #print(f"{data_addr=}")
-                    if data_addr:
+                    if data_addr is not None:
                         # Check if we have a packet filter only, if yes expand data packet
                         # and save all datakeys
                         if raddr.datakey is None and isinstance(data_addr,dict):
@@ -728,6 +727,9 @@ class DbTimescaleWriter():
                             #data_expanded['format'] = '0d'
 
                         for addr_write, data_expanded_tmp in data_expanded.items():
+                            if addr_write in stored:     # also given by another address
+                                continue
+                            stored.add(addr_write)
                             data_addr_write_final = data_expanded_tmp['data']
                             #print("\nType:",type(data_addr_write_final))
                             if data_expanded_tmp['format'] == '0d':
@@ -740,31 +742,18 @@ class DbTimescaleWriter():
 
                             #print("\nData write final:", data_addr_write_final)
                             #print("nlines",nlines)
-                            # Check if addr in table exists
-                            #print(
-                            #    f"Checking if {addr_write=} exists in db table:{table_name}")
-                            try:
-                                self.check_addr_in_table(address=addr_write,
-                                                         table_name=table_name,
-                                                         value=self.serialize_value(data_addr_write_final[0]))
-
-                            except Exception:
-                                # Tried again before the rows are written
-                                self._missing_columns[(addr_write, table_name)] = \
-                                    self.serialize_value(data_addr_write_final[0])
-                                logger.warning(f"Could not check the column of {addr_write}", exc_info=True)
-
-                            #print(f"Write data to db table:{table_name}")
                             sql_commands = []
                             for nline in range(nlines):
-                                data_write_db = self.serialize_value(data_addr_write_final[nline])
+                                cell = Cell(table_name, addr_write, data_addr_write_final[nline])
+                                if cell.kind is None:
+                                    continue
 
                                 sql_command = self.get_sql_insert_address_data(table_name=table_name,
                                                             address=addr_write,
                                                             t=tdata[nline],
                                                             t_packet=tpacket,
                                                             numpacket=numpacket,
-                                                            data=data_write_db)
+                                                            data=cell)
 
                                 sql_commands.append(sql_command)
                                 #print("SQL",sql_command)
@@ -823,111 +812,87 @@ class DbTimescaleWriter():
         else:
             return value  # INT, FLOAT, TEXT, etc. bleiben nativ
 
-    def check_addr_in_table(self, address: str, table_name: str, value: any):
+    #: column type per kind of value (db_values)
+    SQL_TYPES = {'bool': 'BOOLEAN', 'int': 'BIGINT', 'float': 'DOUBLE PRECISION', 'str': 'TEXT', 'bytes': 'BYTEA',
+                 'list': 'JSONB', 'dict': 'JSONB', 'ndarray': 'JSONB', 'mixed': 'JSONB'}
+
+    def _column_of(self, table_name: str, table_name_db: str, address_db: str) -> tuple:
+        """(type, kind) of an existing column, (None, None) if there is none."""
+        row = self._execute("SELECT data_type FROM information_schema.columns "
+                            "WHERE table_name = %s AND column_name = %s", (table_name_db, address_db)).fetchone()
+        if row is None:
+            return None, None
+        sql_type = row[0].upper()
+        row = self._execute('SELECT datatype FROM _redvypr_addresses_ WHERE address_db = %s AND tablename = %s '
+                            'AND datatype IS NOT NULL LIMIT 1', (address_db, table_name)).fetchone()
+        registered = kind_of_datatype(row[0]) if row else None
+        if sql_type == 'JSONB':
+            return sql_type, registered if registered in JSON_KINDS else 'mixed'
+        kind = {'BOOLEAN': 'bool', 'INTEGER': 'int', 'BIGINT': 'int', 'SMALLINT': 'int', 'REAL': 'float',
+                'DOUBLE PRECISION': 'float', 'BYTEA': 'bytes'}.get(sql_type, 'str')
+        return sql_type, kind
+
+    def check_addr_in_table(self, address: str, table_name: str, kind: str) -> str:
         """
-        Ensures that a specific address exists as a column in the TimescaleDB table.
-
-        Checks the local cache, metadata table, and the physical PostgreSQL schema.
-        If the column is missing in any of these, it maps the Python data type
-        to PostgreSQL, alters the table, and updates all registries.
-
-        Parameters
-        ----------
-        address : str
-            The original redvypr address string.
-        table_name : str
-            The name of the logical table.
-        value : any
-            The data value to be inserted, used to determine the SQL data type.
+        The column of an address in a data_flat table for a value of kind (db_values): creates it,
+        or widens an existing one. Returns the kind of the column.
         """
         table_name_db = sanitize_name_for_db(table_name)
         address_db = sanitize_name_for_db(address)
+        key = (table_name_db, address_db)
+        column_kind = self._tables_flat.get(key)
+        if column_kind is not None and merge(column_kind, kind) == column_kind:
+            return column_kind
 
-        # 1. Quick check: Local Cache
-        if table_name_db in self._tables_flat and address_db in self._tables_flat[
-            table_name_db]:
-            return
+        sql_type, column_kind = self._column_of(table_name, table_name_db, address_db)
+        new_kind = merge(column_kind, kind)
+        new_type = self.SQL_TYPES[new_kind]
+        column = f'"{address_db}"'
+        if sql_type is None:
+            logger.info(f"Adding missing column '{address_db}' ({new_type}) to table '{table_name_db}'")
+            self._execute(f'ALTER TABLE "{table_name_db}" ADD COLUMN IF NOT EXISTS {column} {new_type}')
+        elif sql_type != new_type:
+            if new_type == 'JSONB':
+                value = f"encode({column}, 'hex')" if sql_type == 'BYTEA' else column
+                using = f'to_jsonb({value})'
+            elif sql_type == 'BOOLEAN':
+                using = f'{column}::int::{new_type}'
+            else:
+                using = f'{column}::{new_type}'
+            logger.info(f"Changing column '{address_db}' of '{table_name_db}' from {sql_type} to {new_type}")
+            self._execute(f'ALTER TABLE "{table_name_db}" ALTER COLUMN {column} TYPE {new_type} USING {using}')
 
-        # 2. Determine TimescaleDB (PostgreSQL) data type from Python type
-        if isinstance(value, int):
-            sql_type = "INTEGER"
-            type_str = "int"
-        elif isinstance(value, (bytes, bytearray)):
-            sql_type = "BYTEA"
-            type_str = "bytes"
-        elif isinstance(value, np.ndarray):
-            sql_type = "BYTEA"
-            type_str = "ndarray"
-        elif isinstance(value, list):
-            sql_type = "JSONB"
-            type_str = "list"
-        elif isinstance(value, dict):
-            sql_type = "JSONB"
-            type_str = "dict"
-        elif isinstance(value, float):
-            sql_type = "DOUBLE PRECISION"
-            type_str = "float"
-        elif isinstance(value, bool):
-            sql_type = "BOOLEAN"
-            type_str = "bool"
-        else:
-            sql_type = "TEXT"
-            type_str = type(value).__name__
+        self._execute("""
+            INSERT INTO _redvypr_addresses_
+            (address, address_db, tablename, config_uuid, numconfig, state, datatype)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (address, tablename, config_uuid) DO NOTHING
+        """, (address, address_db, table_name, self.config.write_config.uuid, self.numconfig, 0, new_kind))
+        self._execute('UPDATE _redvypr_addresses_ SET datatype = %s WHERE address_db = %s AND tablename = %s',
+                      (new_kind, address_db, table_name))
+        self._tables_flat[key] = new_kind
+        return new_kind
 
-        # 3. Physical Schema Check (Does the column actually exist in PostgreSQL?)
-        # We query the standard ANSI information_schema instead of SQLite's PRAGMA.
-        # Note: 'table_name_db' must be lowercased in the query if sanitized that way,
-        # as PostgreSQL stores unquoted identifiers in lowercase.
-        cursor = self._execute("""
-            SELECT column_name 
-            FROM information_schema.columns 
-            WHERE table_name = %s AND column_name = %s
-        """, (table_name_db.lower(), address_db.lower()))
+    def _prepare_pending(self) -> list:
+        """Creates the columns of the queued values and encodes them. Raises if the server
+        is not reachable."""
+        for _sql, params, _kind, _table_name in self._pending:
+            for cell in (p for p in params if isinstance(p, Cell)):
+                try:
+                    self.check_addr_in_table(cell.address, cell.table_name, cell.kind)
+                except psycopg.Error as error:
+                    if self._is_connection_error(error):
+                        raise
+                    logger.warning(f"Could not create the column of {cell.address}", exc_info=True)
 
-        column_exists = cursor.fetchone() is not None
+        def parameter(p):
+            if not isinstance(p, Cell):
+                return p
+            key = (sanitize_name_for_db(p.table_name), sanitize_name_for_db(p.address))
+            return encode(self._tables_flat.get(key, p.kind), p.value, finite_only=True)
 
-        if not column_exists:
-            logger.info(
-                f"Adding missing column '{address_db}' ({sql_type}) to table '{table_name_db}'")
-            try:
-                # Dynamic DDL: Identifiers must be enclosed in double quotes to handle mixed case/special chars safely
-                self._execute(
-                    f'ALTER TABLE "{table_name_db}" ADD COLUMN "{address_db}" {sql_type}')
-            except Exception as e:
-                # PostgreSQL driver (psycopg) raises specific error states.
-                # Error code '42701' corresponds to 'duplicate_column' in PostgreSQL.
-                if hasattr(e, 'pgcode') and e.pgcode == '42701':
-                    pass
-                elif "already exists" in str(e).lower():
-                    pass
-                else:
-                    raise e
-
-        # 4. Metadata Registry Check (_redvypr_addresses_ table)
-        cursor = self._execute("""
-            SELECT 1 FROM _redvypr_addresses_ 
-            WHERE address_db = %s AND tablename = %s AND config_uuid = %s
-        """, (address_db, table_name, self.config.write_config.uuid))
-
-        if not cursor.fetchone():
-            # Standard PostgreSQL upsert using ON CONFLICT instead of INSERT OR REPLACE
-            self._execute("""
-                INSERT INTO _redvypr_addresses_ 
-                (address, address_db, tablename, config_uuid, numconfig, state, datatype)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (address, tablename, config_uuid) DO UPDATE SET
-                    address_db = EXCLUDED.address_db,
-                    tablename = EXCLUDED.tablename,
-                    numconfig = EXCLUDED.numconfig,
-                    state = EXCLUDED.state,
-                    datatype = EXCLUDED.datatype
-            """, (address, address_db, table_name, self.config.write_config.uuid,
-                  self.numconfig, 0, type_str))
-
-        # 5. Update Local Cache
-        if table_name_db not in self._tables_flat:
-            self._tables_flat[table_name_db] = set()
-        self._tables_flat[table_name_db].add(address_db)
+        return [(sql, tuple(parameter(p) for p in params), kind, table_name)
+                for sql, params, kind, table_name in self._pending]
 
     def get_sql_insert_address_data(
             self,
@@ -955,7 +920,7 @@ class DbTimescaleWriter():
             t_packet,
             numpacket,
             self.numconfig,
-            value_uid(address, t, data) if skip else None,
+            value_uid(address, t, self.serialize_value(data.value)) if skip else None,
             data
         ))
 

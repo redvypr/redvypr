@@ -86,6 +86,9 @@ def start(device_info, config={}, dataqueue=None, datainqueue=None, statusqueue=
                 datapacket = datainqueue.get(timeout=0.5)
             except queue.Empty:
                 db.flush_if_due()   # queued packets are written after dt_commit also without new data
+                if time.time() - t_update_gui > dt_update_gui and db.rows_failed:
+                    t_update_gui = time.time()
+                    statusqueue.put({'t': t_update_gui, 'rows_failed': db.rows_failed})
                 continue
             #print("Got data",datapacket)
             addrstr = RedvyprAddress(datapacket).to_address_string()
@@ -179,6 +182,7 @@ def start(device_info, config={}, dataqueue=None, datainqueue=None, statusqueue=
                 data['metadata_address_inserted'] = metadata_address_inserted
                 data['statistics'] = statistics
                 data['status_db'] = db.get_status()
+                data['rows_failed'] = db.rows_failed
                 #print("Status data",data)
                 statusqueue.put(data)
             if ((time.time() - t_update_db) > dt_update_db):
@@ -188,8 +192,10 @@ def start(device_info, config={}, dataqueue=None, datainqueue=None, statusqueue=
                 #statusqueue.put(db_status)
                 #print("Db Status",db_status)
 
-    except:
-        logger_thread.exception("Could not connect to database")
+    except Exception as e:
+        logger_thread.exception("SQLite writer stopped with an error")
+        if statusqueue is not None:
+            statusqueue.put({'t': time.time(), 'error': f'The writer stopped: {e}'})
         return
 
 
@@ -289,6 +295,11 @@ class RedvyprDeviceWidget(QtWidgets.QWidget):
 
         self.status_widget = QtWidgets.QWidget()
         self.status_widget_layout =QtWidgets.QVBoxLayout(self.status_widget)
+        self.error_label = QtWidgets.QLabel()
+        self.error_label.setWordWrap(True)
+        self.error_label.setStyleSheet('color: #d04437; font-weight: bold')
+        self.error_label.setVisible(False)
+        self.status_widget_layout.addWidget(self.error_label)
         self.status_table = SqliteStatusTableWidget()
         self.status_widget_layout.addWidget(self.status_table)
         self.tabwidget.addTab(self.status_widget, 'Status')
@@ -316,11 +327,23 @@ class RedvyprDeviceWidget(QtWidgets.QWidget):
         """Clears and redraws the status rows."""
         # Clear rows
         #print("Update")
-        try:
-            status = self.device.statusqueue.get_nowait()
-        except:
-            status = None
-        if status:
+        while True:
+            try:
+                status = self.device.statusqueue.get_nowait()
+            except queue.Empty:
+                return
+            self.show_status(status)
+
+    def show_status(self, status: dict):
+        messages = []
+        if 'error' in status:
+            messages.append(status['error'])
+            self.tabwidget.setCurrentWidget(self.status_widget)
+        if status.get('rows_failed'):
+            messages.append(f"{status['rows_failed']} rows were not taken by the database, see the log")
+        self.error_label.setText('\n'.join(messages))
+        self.error_label.setVisible(bool(messages))
+        if 'status_db' in status:
             self.status_table.update_table(status)
 
     def thread_start_signal(self):

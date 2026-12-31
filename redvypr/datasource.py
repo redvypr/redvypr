@@ -20,6 +20,7 @@ the configuration) and used by name, e.g. by the XY plot. A reader gives
 """
 
 import dataclasses
+import json
 import logging
 import sqlite3
 import threading
@@ -125,6 +126,13 @@ class DbReader:
     def _deserialize(self, value, datatype):
         if value is None:
             return None
+        if isinstance(value, str) and datatype == 'mixed' and self.config.dbtype == 'sqlite':
+            try:
+                return json.loads(value)
+            except json.JSONDecodeError:
+                return value
+        if datatype == 'ndarray' and isinstance(value, (str, list)):
+            return np.array(json.loads(value) if isinstance(value, str) else value)
         if datatype in ('list', 'dict') and isinstance(value, str):
             try:
                 return deserialize_json(value)
