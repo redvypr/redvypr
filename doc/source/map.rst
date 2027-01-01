@@ -91,6 +91,12 @@ diamond: orange while it is running, grey afterwards, with a line to its end pos
 diamond (right click) ends, edits or removes it, a left click shows the details, a double click opens the form. Events at
 a station which is on the map are shown by the station only, *Events* in the menu of the station edits them. An event that was started at a ship gets the position of the ship as its end position.
 
+**One click.** The buttons below the map (*Events*, *Show buttons*) save an event of this moment (*Event now*) or start and stop a
+measurement, with the position of the track. If there are several tracks, it is the followed one, else a menu asks which. If there
+is a device ``event``, its live values are saved too. The part of a track during a measurement is marked: orange while
+it is running, blue afterwards. It is the track with the position the measurement has as a datastream, as far as the map still has
+its positions (*Number of positions* of the track).
+
 *Events*, *List* shows all events, also the ones without a position, with their state and library. A double click opens
 the form, *Show on the map* moves the view there. A right click on the table chooses the columns.
 

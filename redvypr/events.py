@@ -244,10 +244,11 @@ def measurement_defaults(found, datastreams=None) -> tuple:
     return dict(last.datastreams), last.contacts, last.name or str(last.num)
 
 
-def start_measurement(redvypr, live=None, datastreams=None, library=None, **fields) -> tuple:
+def start_measurement(redvypr, live=None, datastreams=None, library=None, position=None, **fields) -> tuple:
     """
     Writes a measurement which starts now, with the datastreams and contacts of the last one. live: LiveValues, for
-    the position and values now. datastreams: for the first one, default: the ones of live. Returns (event, name of
+    the position and values now. datastreams: for the first one, default: the ones of live.
+    position: (latitude, longitude), addresses which replace the position of the last one. Returns (event, name of
     the measurement the datastreams are of or None).
     """
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -255,6 +256,8 @@ def start_measurement(redvypr, live=None, datastreams=None, library=None, **fiel
     if datastreams is None and live is not None:
         datastreams = live.config.named()
     datastreams, contacts, source = measurement_defaults(found, datastreams)
+    if position is not None and not any(live_values.same_stream(position[0], a) for a in datastreams.values()):
+        datastreams.update(Latitude=str(position[0]), Longitude=str(position[1]))
     if live is not None:
         fields = {**_now_fields(live, now), **fields}
     number = next_number(found)
@@ -305,12 +308,12 @@ def _now_fields(live, now) -> dict:
     return {'lat': lat, 'lon': lon, 'values': live.snapshot(now.timestamp()) or None}
 
 
-def create_now(redvypr, live: 'live_values.LiveValues', eventtype='generic', library=None) -> Event:
-    """Writes an event of this moment, with the latest position and values."""
+def create_now(redvypr, live=None, eventtype='generic', library=None, **fields) -> Event:
+    """Writes an event of this moment, with the latest position and values of live (LiveValues). fields: others, they win."""
     now = datetime.datetime.now(datetime.timezone.utc)
     number = next_number(of_redvypr(redvypr))
-    event = new_event(num=number, name=f'Event {number}', eventtype=eventtype or 'generic', tcreated=now, tstart=now, tend=now,
-                      **_now_fields(live, now))
+    event = new_event(**{'num': number, 'name': f'Event {number}', 'eventtype': eventtype or 'generic', 'tcreated': now,
+                         'tstart': now, 'tend': now, **(_now_fields(live, now) if live is not None else {}), **fields})
     return add(redvypr, event, library=library)
 
 

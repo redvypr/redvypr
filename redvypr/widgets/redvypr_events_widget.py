@@ -14,6 +14,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 
 from redvypr import events, geodesy, stations
 from redvypr import items as redvypr_items
+from redvypr.live_values import POSITION
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.stations import NO_LIBRARY, same_path
 from redvypr.widgets.redvypr_items_widget import LIBRARY_FILTER, unload_with_question
@@ -38,6 +39,15 @@ def started_text(event, source) -> tuple:
         return f'{event.name} started without datastreams, choose them with Edit ...', True
     names = ', '.join(event.datastreams)
     return f'{event.name} started: {names}' + (f' (as {source})' if source else ''), False
+
+
+def created_text(event) -> tuple:
+    """(message, is it a warning) after 'Event now'."""
+    text = f'{event.name} created at {event.tstart:%H:%M:%S} UTC'
+    if event.position is None:
+        return text + ' without a position', True
+    old = (event.values or {}).get(POSITION, {}).get('age', 0) > events.OLD
+    return (f'{text}, {events.values_text(event)}' if old else text), old
 
 
 class MeasurementButtons(QtWidgets.QWidget):

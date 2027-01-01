@@ -6,7 +6,7 @@ import sys
 
 from redvypr.device import RedvyprDeviceCustomConfig, RedvyprDevice
 from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetStartonly
-from redvypr.widgets.redvypr_events_widget import EventEditor, EventList, started_text
+from redvypr.widgets.redvypr_events_widget import EventEditor, EventList, created_text, started_text
 from redvypr.widgets.redvypr_live_values_widget import LiveValuesPanel
 from redvypr.redvypr_datadict import check_for_command
 from .event_definitions import EventBaseConfig
@@ -14,7 +14,7 @@ import pydantic
 import typing
 import qtawesome
 from redvypr import events
-from redvypr.live_values import POSITION, LiveConfig, LiveValues
+from redvypr.live_values import LiveConfig, LiveValues
 
 logging.basicConfig(stream=sys.stderr)
 logger = logging.getLogger('redvypr.device.event')
@@ -181,13 +181,7 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
         event = self.device.event_now()
         self.list.refresh()
         self.list.show_event(event)
-        text = f'{event.name} created at {event.tstart:%H:%M:%S} UTC'
-        if event.position is None:
-            self.live.show_message(text + ' without a position', warning=True)
-        elif event.values[POSITION]['age'] > events.OLD:
-            self.live.show_message(f'{text}, {events.values_text(event)}', warning=True)
-        else:
-            self.live.show_message(text)
+        self.live.show_message(*created_text(event))
 
     def start_measurement(self):
         event, source = self.device.start_measurement()

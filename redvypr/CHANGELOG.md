@@ -36,6 +36,7 @@ redvypr changelog
   (`redvypr.live_values`, field `values` of an event).
 - event: measurements, periods with datastreams and contacts: *Start measurement* and *Stop*. They are events of the type
   `measurement`. The list shows the measurements during which an event started. The form has the contacts of all events.
+- Map: buttons *Event now*, *Start measurement* and *Stop*. The part of a track during a measurement is marked.
 - Metadata libraries can be unloaded. A library can be made for certain item types: other items are not saved into it.
 - New device `test_position` (Test position): lat, lon, course and speed of a simulated ship.
 - Devices can have a readable name (`display_name`), which is shown in "Add Device".

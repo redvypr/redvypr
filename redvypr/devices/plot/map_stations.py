@@ -645,7 +645,8 @@ class StationTool(QtCore.QObject):
     def finish_event(self, event):
         """Ends an event, with the position of the ship it was started with if this is up to date."""
         ships = {name: position for name, position, age in self.map.ships() if age <= OLD}
-        event = events.finish(self.redvypr, event, ships.get(event.platform))
+        position = ships.get(event.platform) or events.position_now(self.redvypr, event, self.map.position_entries().values())
+        event = events.finish(self.redvypr, event, position)
         self.refresh()
         self.map.show_message(f'Event {event.name} ended')
         return event

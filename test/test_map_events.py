@@ -10,8 +10,9 @@ import pytest
 from PyQt6 import QtCore, QtWidgets
 
 import redvypr
-from redvypr import events, stations
+from redvypr import events, live_values, stations
 from redvypr.devices.plot import map_events, map_plot
+from redvypr.redvypr_datadict import create_redvypr_dict
 
 UTC = datetime.timezone.utc
 T0 = datetime.datetime(2026, 5, 1, 10, 0, 0, 250000, tzinfo=UTC)
@@ -274,3 +275,125 @@ def test_double_click(r, plot, monkeypatch):
     assert click(55, 10, True)
     QtWidgets.QApplication.processEvents()
     assert edited == ['A']
+
+
+def sail(plot, track, times, lats, device=None):
+    """Adds positions of a track received at these times."""
+    device = device or track.config.name
+    for t, lat in zip(times, lats):
+        packet = create_redvypr_dict(device=device, packetid=device)
+        packet.update(lat=lat, lon=12.0, temp=8.0)
+        packet['_redvypr']['t'] = t
+        plot.update_data(packet)
+
+
+def add_ship(plot, name):
+    plot.config.tracks.append(map_plot.ConfigMapTrack(name=name, lat_addr=f"lat @ d:'{name}'", lon_addr=f"lon @ d:'{name}'"))
+    plot.applyConfig()
+    return plot.tracks[-1]
+
+
+def test_one_click(r, plot):
+    tool = plot.events
+    tool.now_button.click()                                     # no ship
+    event, = events.of_redvypr(r)
+    assert event.position is None and 'without a position' in plot.status.text()
+    ship, now = add_ship(plot, 'Ship'), time.time()
+    sail(plot, ship, [now - 2, now - 1, now], [54.0, 54.1, float('nan')])
+    tool.now_button.click()
+    event = events.of_redvypr(r)[-1]
+    assert (event.position, event.platform, event.tend) == ((54.1, 12.0), 'Ship', event.tstart)
+    assert event.values['Position']['age'] >= 1                 # of the last valid one
+    tool.measurement.start.click()
+    measurement, = events.running_measurements(events.of_redvypr(r))
+    assert measurement.datastreams == {'Latitude': "lat @ d:'Ship'", 'Longitude': "lon @ d:'Ship'"}
+    assert not tool.measurement.stop.isHidden()
+    sail(plot, ship, [time.time()], [54.3])
+    menu(plot, 55, 10)['Stop Measurement 3'].trigger()
+    measurement = events.of_redvypr(r)[-1]
+    assert (measurement.lat_end, measurement.lon_end) == (54.3, 12.0) and tool.measurement.stop.isHidden()
+    # two ships: a menu, or the one which is followed
+    other = add_ship(plot, 'Other')
+    sail(plot, other, [time.time()], [57.0])
+    tool.now_button.click()
+    assert [a.text() for a in tool.ship_menu.actions()] == ['Ship', 'Other'] and len(events.of_redvypr(r)) == 3
+    tool.ship_menu.actions()[1].trigger()
+    tool.ship_menu.hide()
+    assert events.of_redvypr(r)[-1].platform == 'Other'
+    # a measurement of the other ship does not have the position of the last one
+    of_other = tool.start_measurement('Other')
+    assert of_other.datastreams == {'Latitude': "lat @ d:'Other'", 'Longitude': "lon @ d:'Other'"} and of_other.position == (57.0, 12.0)
+    assert 'as Measurement 3' in plot.status.text()
+    plot.config.follow = 'Ship'
+    tool.now_button.click()
+    assert events.of_redvypr(r)[-1].platform == 'Ship'
+    assert {'Event now (Ship)', 'Start measurement (Other)'} <= set(menu(plot, 55, 10))
+    menu(plot, 55, 10)['Show buttons'].trigger()
+    assert tool.buttons.isHidden()
+
+
+def test_values_of_the_device_event(plot, r, monkeypatch):
+    """With a device 'event' its values are saved too, the position is the one of the ship."""
+    config = live_values.LiveConfig(lat_addr="lat @ d:'gps'", lon_addr="lon @ d:'gps'")
+    config.add("temp @ d:'ctd'")
+    live = live_values.LiveValues(config)
+    now = time.time()
+    for device, values in (('gps', {'lat': 50.0, 'lon': 5.0}), ('ctd', {'temp': 8.5})):
+        packet = create_redvypr_dict(device=device, packetid=device)
+        packet.update(values)
+        live.add_data(packet)
+    monkeypatch.setattr(events, 'live_devices', lambda _r: [types.SimpleNamespace(live_values=live)])
+    ship = add_ship(plot, 'Ship')
+    event = plot.events.event_now()
+    assert event.position == (50.0, 5.0) and event.platform is None
+    sail(plot, ship, [now], [54.0])
+    event = plot.events.event_now('Ship')
+    assert event.position == (54.0, 12.0) and event.values['temp']['value'] == 8.5
+    assert event.values['Position']['value'] == [54.0, 12.0]
+    assert list(plot.events.start_measurement('Ship').datastreams) == ['Latitude', 'Longitude', 'temp']
+
+
+def test_measurement_is_marked_on_the_track(r, plot):
+    tool, now = plot.events, time.time()
+    ship = add_ship(plot, 'Ship')
+    sail(plot, ship, [now - 100 + 10 * i for i in range(10)], [54 + 0.1 * i for i in range(10)])
+    plot.redraw_if_changed()
+    done, running = tool.marks[map_events.MEASURED], tool.marks[map_events.RUNNING]
+    assert not done.isVisible() and not running.isVisible()
+
+    def when(seconds):
+        return datetime.datetime.fromtimestamp(now + seconds, UTC)
+    first = tool.add(events.new_event(name='M1', eventtype='measurement', tstart=when(-81), tend=when(-49), lat=54.2, lon=12,
+                                      lat_end=54.5, lon_end=12, datastreams={'Latitude': "lat @ d:'Ship'", 'Longitude': "lon @ d:'Ship'"}))
+    tool.add(events.new_event(name='M2', eventtype='measurement', tstart=when(-25), platform='Ship'))
+    plot.redraw_if_changed()
+    assert done.isVisible() and running.isVisible()
+    x, y = done.getData()
+    assert len(x) == 4 and (x[0], y[0]) == pytest.approx(at(plot, 54.2, 12)) and (x[-1], y[-1]) == pytest.approx(at(plot, 54.5, 12))
+    assert len(running.getData()[0]) == 2
+    assert not tool.lines.isVisible()                   # no straight line in addition
+    # the running one grows with the track
+    sail(plot, ship, [now], [55.0])
+    plot.redraw_if_changed()
+    assert len(running.getData()[0]) == 3
+    # another track: only the one of the measurement
+    other = add_ship(plot, 'Other')
+    sail(plot, other, [now - 70, now - 60], [57.0, 57.1])
+    plot.redraw_if_changed()
+    assert tool.tracks_of(first) == [ship] and len(done.getData()[0]) == 4
+    def found(**fields):
+        return tool.tracks_of(events.new_event(eventtype='measurement', tstart=T0, **fields))
+    assert found(datastreams={'x': "lat @ d:'Other' and i:'Other'", 'y': 'lon @'}) == [other]
+    assert found(platform='Ship') == [ship] and found() == [] == found(platform='Third')
+    menu(plot, 55, 10)['Mark measurements on the tracks'].trigger()
+    plot.redraw_if_changed()
+    assert not done.isVisible() and not running.isVisible() and tool.lines.isVisible()
+    tool._set('show_measurements', True)
+    plot.set_projection('mercator')
+    plot.redraw_if_changed()
+    x, y = done.getData()
+    assert (x[0], y[0]) == pytest.approx(at(plot, 54.2, 12))
+    plot.remove_track(plot.config.tracks[0])            # the other ship did not measure
+    assert found() == [other]
+    plot.redraw_if_changed()
+    assert not done.isVisible()

@@ -8,18 +8,23 @@ import logging
 
 import numpy as np
 import pyqtgraph
+import qtawesome
 from PyQt6 import QtCore, QtGui, QtWidgets
 
-from redvypr import events, geodesy
+from redvypr import events, geodesy, live_values
 from redvypr.devices.plot import map_tools as tools
 from redvypr.devices.plot.map_stations import OLD, Z_STATIONS, draw_labels
-from redvypr.widgets.redvypr_events_widget import EventDialog, EventList, remove_with_question
+from redvypr.widgets.redvypr_events_widget import EventDialog, EventList, MeasurementButtons, created_text, \
+    remove_with_question, started_text
 
 logger = logging.getLogger('redvypr.device.map_events')
 logger.setLevel(logging.INFO)
 
 Z_EVENTS = Z_STATIONS + 2       # still below the ships
+Z_MARKS = 59                    # below the tracks
 RUNNING, DONE = '#ff8c00', '#6e7781'
+MEASURED = '#1f9ed1'            # the part of a track during a finished measurement
+
 
 class EventTool(QtCore.QObject):
     """The events of one map."""
@@ -37,11 +42,32 @@ class EventTool(QtCore.QObject):
         self.list_window = None
         self.lines = pyqtgraph.PlotCurveItem(pen=pyqtgraph.mkPen(DONE, width=1.5))
         self.points = pyqtgraph.ScatterPlotItem(pxMode=True)
+        self.marks = {color: pyqtgraph.PlotCurveItem() for color in (MEASURED, RUNNING)}
+        for color, item in self.marks.items():
+            item.setZValue(Z_MARKS)
+            item.setVisible(False)
+            mapplot.plotwidget.addItem(item, ignoreBounds=True)
+        self._marks_dirty = True
+        self._create_buttons()
         for item in (self.lines, self.points):
             item.setZValue(Z_EVENTS)
             mapplot.plotwidget.addItem(item, ignoreBounds=True)
         if self.redvypr is not None:
             self.redvypr.metadata_changed_signal.connect(self._metadata_changed)
+
+    def _create_buttons(self):
+        self.buttons = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(self.buttons)
+        layout.setContentsMargins(6, 0, 0, 0)
+        self.now_button = QtWidgets.QPushButton(qtawesome.icon('fa5s.bolt'), 'Event now')
+        self.now_button.setToolTip('Saves an event with the time and the position of this moment, and the values of the device event')
+        self.now_button.clicked.connect(lambda: self.choose_ship(self.event_now))
+        self.measurement = MeasurementButtons()
+        self.measurement.started.connect(lambda: self.choose_ship(self.start_measurement))
+        self.measurement.stopped.connect(self.finish)
+        layout.addWidget(self.now_button)
+        layout.addWidget(self.measurement)
+        self.ship_menu = QtWidgets.QMenu(self.map)
 
     def stop(self):
         if self.redvypr is not None:
@@ -103,6 +129,56 @@ class EventTool(QtCore.QObject):
         self.map.stations.finish_event(event)
         self._changed()
 
+    # --- by one click ---
+    def choose_ship(self, function):
+        """Calls function(name of a track), None without a position. Of several ships the followed one or a menu."""
+        names = list(self.map.position_entries())
+        if len(names) <= 1 or self.map.config.follow in names:
+            function(self.map.config.follow if len(names) > 1 else next(iter(names), None))
+            return
+        self.ship_menu.clear()
+        for name in names:
+            self.ship_menu.addAction(name).triggered.connect(lambda _c=False, n=name: function(n))
+        self.ship_menu.popup(QtGui.QCursor.pos())
+
+    def _fields_now(self, ship) -> tuple:
+        """(LiveValues of the device 'event' or None, position and values of a ship)."""
+        live = next((d.live_values for d in events.live_devices(self.redvypr)), None)
+        entry = self.map.position_entries().get(ship)
+        if entry is None:
+            return live, {}
+        values = live.snapshot() if live is not None else {}
+        lat, lon = entry['value']
+        return live, {'lat': lat, 'lon': lon, 'platform': ship, 'values': {**values, live_values.POSITION: entry}}
+
+    def _say(self, text, warning):
+        self.map.show_message(f'<span style="color: #c0392b">{html.escape(text)}</span>' if warning else html.escape(text))
+
+    def event_now(self, ship=None):
+        """Writes an event of this moment at a ship (name of its track)."""
+        live, fields = self._fields_now(ship)
+        eventtype = self.last_type if self.last_type != events.MEASUREMENT else 'generic'
+        event = events.create_now(self.redvypr, live, eventtype, library=self.active_library(), **fields)
+        self._changed()
+        self._say(*created_text(event))
+        return event
+
+    def start_measurement(self, ship=None):
+        """Starts a measurement with the datastreams of the last one, else of the device 'event' or the ship."""
+        live, fields = self._fields_now(ship)
+        datastreams = live.config.named() if live is not None else {}
+        track = next((t.config for t in self.map.tracks if t.config.name == ship), None)
+        if not datastreams and track is not None:
+            datastreams = {'Latitude': str(track.lat_addr), 'Longitude': str(track.lon_addr)}
+            if track.value_addr.datakey:
+                datastreams[str(track.value_addr.datakey)] = str(track.value_addr)
+        position = (track.lat_addr, track.lon_addr) if track is not None else None
+        event, source = events.start_measurement(self.redvypr, live, datastreams, library=self.active_library(),
+                                                 position=position, **fields)
+        self._changed()
+        self._say(*started_text(event, source))
+        return event
+
     def new_dialog(self, position=None, ship=None):
         """ship: an entry of the ships() of the map, then the event has its position and name."""
         name, note = None, ''
@@ -156,6 +232,9 @@ class EventTool(QtCore.QObject):
     # --- drawing ---
     def redraw(self):
         config = self.map.config
+        self._marks_dirty = True
+        self.buttons.setVisible(config.show_event_buttons and self.redvypr is not None)
+        self.measurement.set_events(self.events)
         at_stations = self.map.stations.names_shown() if config.show_station_state else set()
         found = [e for e in self.events if e.position is not None and e.station not in at_stations] \
             if config.show_events else []
@@ -172,6 +251,8 @@ class EventTool(QtCore.QObject):
         for e in self.shown:
             if e.lat_end is None or e.lon_end is None or (e.lat_end, e.lon_end) == e.position:
                 continue
+            if self.is_marked(e):           # the track shows where the ship was
+                continue
             lat, lon = geodesy.geodesic(*e.position, e.lat_end, e.lon_end)
             px, py, connect = self.map.projection.line(lon, lat)
             connect = np.array(connect, dtype=bool)
@@ -186,6 +267,62 @@ class EventTool(QtCore.QObject):
             else:
                 self.lines.setVisible(False)
         self.draw_names()
+
+    # --- measurements on the tracks ---
+    def tracks_of(self, measurement) -> list:
+        """
+        The tracks whose position is a datastream of the measurement, else the one of its ship. The only track, if
+        the measurement says nothing about its position.
+        """
+        tracks, used = self.map.tracks, [str(a) for a in (measurement.datastreams or {}).values()]
+        found = [t for t in tracks if any(live_values.same_stream(t.config.lat_addr, a) for a in used)]
+        if found or live_values.find_positions(used):
+            return found
+        if measurement.platform:
+            return [t for t in tracks if t.config.name == measurement.platform]
+        return tracks if len(tracks) == 1 else []
+
+    def is_marked(self, event) -> bool:
+        """The whole way of a measurement is in a track of the map."""
+        return bool(self.map.config.show_measurements and event.eventtype == events.MEASUREMENT and event.tstart and any(
+            t.samples and t.samples[0][t.TIME] <= event.tstart.timestamp() for t in self.tracks_of(event)))
+
+    def mark_tracks(self, changed=False):
+        """Marks the parts of the tracks during measurements. changed: a track has new positions."""
+        if not (changed or self._marks_dirty):
+            return
+        self._marks_dirty = False
+        parts, widths, times = {color: [] for color in self.marks}, {color: 0 for color in self.marks}, {}
+        measurements = [e for e in self.events if e.eventtype == events.MEASUREMENT and e.tstart is not None] \
+            if self.map.config.show_measurements else []
+        for measurement in measurements:
+            first = measurement.tstart.timestamp()
+            last = np.inf if measurement.tend is None else measurement.tend.timestamp()
+            for track in self.tracks_of(measurement):
+                x, y, connect = track.projected
+                if len(x) != len(track.samples) or not len(x):      # not drawn yet
+                    continue
+                if id(track) not in times:
+                    times[id(track)] = np.array([sample[track.TIME] for sample in track.samples])
+                t = times[id(track)]
+                inside = np.nonzero((t >= first) & (t <= last))[0]
+                if len(inside) < 2:
+                    continue
+                part = slice(inside[0], inside[-1] + 1)
+                connected = connect[part].copy()
+                connected[-1] = False
+                color = RUNNING if measurement.running else MEASURED
+                parts[color].append((x[part], y[part], connected))
+                widths[color] = max(widths[color], track.config.linewidth + 8)
+        for color, item in self.marks.items():
+            x, y, connect = (np.concatenate(values) for values in zip(*parts[color])) if parts[color] else ((), (), np.empty(0, bool))
+            ok = np.isfinite(x)
+            item.setVisible(bool(connect.any()))
+            if connect.any():
+                transparent = QtGui.QColor(color)
+                transparent.setAlpha(120)
+                item.setPen(pyqtgraph.mkPen(transparent, width=widths[color]))
+                item.setData(np.where(ok, x, x[ok][0]), np.where(ok, y, y[ok][0]), connect=connect)
 
     def draw_names(self):
         shown = np.full(len(self.shown), self.map.config.show_event_names)
@@ -269,8 +406,16 @@ class EventTool(QtCore.QObject):
                 geodesy.format_position(*event.position, mapplot.config.position_format)))
             action(sub, 'Remove ...', lambda: self.remove_dialog(event))
         sub = self.menu = menu.addMenu('Events')
+        ships = mapplot.ships()
+        for ship in [s[0] for s in ships] or [None]:
+            at = f' ({ship})' if len(ships) > 1 else ''
+            action(sub, 'Event now' + at, lambda s=ship: self.event_now(s))
+            action(sub, 'Start measurement' + at, lambda s=ship: self.start_measurement(s))
+        for e in events.running_measurements(self.events):
+            action(sub, f'Stop {e.name or e.num}', lambda e=e: self.finish(e))
+        sub.addSeparator()
         action(sub, 'New event here ...', lambda: self.new_dialog(here), here is not None)
-        for ship in mapplot.ships():
+        for ship in ships:
             action(sub, f'New event at {ship[0]} ...', lambda s=ship: self.new_dialog(ship=s))
         action(sub, 'List ...', self.show_list)
         running = [e for e in self.events if e.running]
@@ -278,7 +423,8 @@ class EventTool(QtCore.QObject):
             ends = sub.addMenu('End event')
             for e in running:
                 action(ends, e.name or str(e.num), lambda e=e: self.finish(e))
-        for text, name in (('Show events', 'show_events'), ('Show names', 'show_event_names')):
+        for text, name in (('Show events', 'show_events'), ('Show names', 'show_event_names'),
+                           ('Mark measurements on the tracks', 'show_measurements'), ('Show buttons', 'show_event_buttons')):
             a = sub.addAction(text)
             a.setCheckable(True)
             a.setChecked(getattr(mapplot.config, name))

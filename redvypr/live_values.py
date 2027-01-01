@@ -46,6 +46,13 @@ def find_positions(datastreams) -> list:
     return [(name, *texts) for texts, name in found.items()]
 
 
+def same_stream(a, b) -> bool:
+    """Two addresses of the same datastream, a part which only one of them has does not matter."""
+    a, b = RedvyprAddress(a), RedvyprAddress(b)
+    return bool(a.datakey) and a.datakey == b.datakey and all(
+        x is None or y is None or x == y for x, y in ((getattr(a, k), getattr(b, k)) for k in ('device', 'packetid', 'host')))
+
+
 class LiveStream(pydantic.BaseModel):
     name: str = pydantic.Field(default='', description='Name of the value')
     address: RedvyprAddress = pydantic.Field(default=RedvyprAddress(''), description='Datastream')
@@ -107,6 +114,17 @@ def format_value(value, unit='') -> str:
     return f'{text} {unit}' if unit else text
 
 
+def value_entry(value, t, address, now, unit='') -> dict:
+    """A value as it is saved with an event. t: time of its reception [unix]."""
+    out = {'value': value, 't': datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(),
+           'age': round(max(now - t, 0.0), 1), 'address': address}
+    return {**out, 'unit': unit} if unit else out
+
+
+def position_entry(position, t, lat_addr, lon_addr, now) -> dict:
+    return value_entry(list(position), t, [str(lat_addr), str(lon_addr)], now)
+
+
 class LiveValues:
     """The latest value of each datastream of a LiveConfig, with the time redvypr has received it."""
 
@@ -154,17 +172,12 @@ class LiveValues:
     def snapshot(self, now: typing.Optional[float] = None) -> dict:
         """{name: {value, unit, t, age, address}} of everything that has a value, t and age [s] of its reception."""
         now = time.time() if now is None else now
-
-        def entry(value, t, address, unit=''):
-            out = {'value': value, 't': datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(),
-                   'age': round(max(now - t, 0.0), 1), 'address': address}
-            return {**out, 'unit': unit} if unit else out
         out = {}
         position, t = self.position()
         if position is not None:
-            out[POSITION] = entry(list(position), t, [str(self.config.lat_addr), str(self.config.lon_addr)])
+            out[POSITION] = position_entry(position, t, self.config.lat_addr, self.config.lon_addr, now)
         for stream in self.config.streams:
             value, t = self.value(stream.address)
             if value is not None:
-                out[stream.name] = entry(value, t, str(stream.address), self.unit(stream.address))
+                out[stream.name] = value_entry(value, t, str(stream.address), now, self.unit(stream.address))
         return out

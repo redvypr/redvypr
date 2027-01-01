@@ -22,7 +22,7 @@ from redvypr.devices.plot import map_raster as raster
 from redvypr.devices.plot import map_events, map_libraries, map_stations
 from redvypr.devices.plot import map_tools as tools
 from redvypr.devices.plot.subscriptions import PlotSubscriptions
-from redvypr.live_values import find_positions
+from redvypr.live_values import find_positions, position_entry
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.redvypr_datadict import RedvyprDatadict, check_for_command
 from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetStartonly
@@ -108,6 +108,8 @@ class ConfigMapPlot(pydantic.BaseModel):
     show_station_names: bool = pydantic.Field(default=True, description='Show the names of the stations, as far as there is space')
     show_station_state: bool = pydantic.Field(default=True, description='Show which stations have running or finished events')
     show_events: bool = pydantic.Field(default=True, description='Show the events which are not at a station of the map')
+    show_measurements: bool = pydantic.Field(default=True, description='Mark the part of a track during a measurement')
+    show_event_buttons: bool = pydantic.Field(default=True, description='Show the buttons Event now and Start measurement')
     show_event_names: bool = pydantic.Field(default=True, description='Show the names of these events, as far as there is space')
     station_size: float = pydantic.Field(default=10.0, gt=0, description='Size of the symbols of the stations and events')
     station_library: str = pydantic.Field(default='', description='Active station library: new stations are saved there')
@@ -217,6 +219,7 @@ class Track:
         self.heading = None
         self.rejected = 0
         self.changed = True
+        self.projected = np.empty(0), np.empty(0), np.empty(0, dtype=bool)      # x, y, connect of the positions
         self.key = None
         self.value_key = None
         self.line = pyqtgraph.PlotCurveItem()
@@ -429,6 +432,7 @@ class Track:
         x, y, connect = np.empty(0), np.empty(0), np.empty(0, dtype=bool)
         if self.positions:
             x, y, connect = projection.line(*np.asarray(self.positions).T)
+        self.projected = x, y, connect
         ok = np.isfinite(x)
         colors, table, self.levels = None, None, None
         if config.value_addr.datakey:
@@ -952,6 +956,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.status = QtWidgets.QLabel(' ')
         row.addWidget(self.status, 1)
         row.addWidget(self.stations.status)
+        row.addWidget(self.events.buttons)
         layout.addLayout(row)
         self.plotwidget.scene().sigMouseMoved.connect(self.mouse_moved)
         self.plotwidget.scene().sigMouseClicked.connect(self.mouse_clicked)
@@ -1476,11 +1481,17 @@ class MapPlotWidget(QtWidgets.QWidget):
 
     def ships(self) -> list:
         """(name, (lat, lon), age of the position [s]) of the tracks with a position."""
-        out = []
+        return [(name, tuple(entry['value']), entry['age']) for name, entry in self.position_entries().items()]
+
+    def position_entries(self) -> dict:
+        """{name of the track: its latest position as it is saved with an event}."""
+        out, now = {}, time.time()
         for track in self.tracks:
-            position = track.last_position
-            if position is not None:
-                out.append((track.config.name, (position[1], position[0]), max(time.time() - track.samples[-1][track.TIME], 0.0)))
+            for (lon, lat), sample in zip(reversed(track.positions), reversed(track.samples)):
+                if lon == lon:
+                    out[track.config.name] = position_entry((lat, lon), sample[track.TIME], track.config.lat_addr,
+                                                            track.config.lon_addr, now)
+                    break
         return out
 
     def snap_targets(self) -> list:
@@ -1694,6 +1705,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         if self.stations.update() or changed:
             self.measure.refresh()
         self.events.update()
+        self.events.mark_tracks(bool(changed))
         self.update_track_colorbars()
         if changed and self.config.follow:
             self.follow_track()
