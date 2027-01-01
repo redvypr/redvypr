@@ -12,6 +12,7 @@ from PyQt6 import QtCore, QtWidgets
 from redvypr import events, metadata_sources, stations
 from redvypr.devices.measurement import event as event_device
 from redvypr.devices.measurement.event_definitions import EventBaseConfig
+from redvypr.redvypr_datadict import create_redvypr_dict
 from redvypr.redvypr_main_widget import redvyprMainWidget
 from redvypr.widgets.redvypr_events_widget import EventEditor
 
@@ -245,3 +246,120 @@ def test_list(app, main, tmp_path):
     assert not actions['Latitude'].isChecked()
     actions['Latitude'].trigger()
     assert not widget.table.isColumnHidden(columns.index('lat'))
+
+
+def live_packet(received, device='ctd', **values):
+    out = create_redvypr_dict(device=device, packetid=device)
+    out.update(values)
+    out['_redvypr']['t'] = received
+    return out
+
+
+def test_event_now(app, main):
+    """One click: time, position and the values shown, an old one is marked."""
+    device, panel = main.device, main.widget.live
+    main.r.add_metadata("temp @ d:'ctd'", {'unit': 'degC'})
+    panel.now_button.click()                        # nothing chosen
+    first, = events.of_redvypr(main.r)
+    assert first.position is None and first.values is None and events.event_state(first) == 'done'
+    assert 'without a position' in panel.message.text()
+    panel.set_position("lat @ d:'ctd'", "lon @ d:'ctd'")
+    panel.add_stream("temp @ d:'ctd'")
+    panel.add_stream("temp @ d:'ctd'")              # only once
+    panel.add_stream("sal @ d:'ctd'")
+    panel.add_stream("temp @ d:'other'")
+    assert [s.name for s in device.custom_config.live.streams] == ['temp', 'sal', 'temp 2']
+    assert device.thread_running() and len(device.subscribed_addresses) >= 5
+    panel.table.item(1, panel.NAME).setText('Temperature')
+    panel.table.item(2, panel.NAME).setText('temperature')      # names are unique
+    assert [s.name for s in device.custom_config.live.streams] == ['Temperature', 'temperature 2', 'temp 2']
+    now = time.time()
+    device._new_data([live_packet(now - 300, sal=14.1), live_packet(now, lat=54.5, lon=12.0, temp=[8.1, 8.42, float('nan')]),
+                      live_packet(now, lat=float('nan'), lon=float('nan')), live_packet(now, 'another', temp=99)])
+    panel.update_values()
+    assert [panel.table.item(i, panel.VALUE).text() for i in range(1, 4)] == ['8.42 degC', '14.1', 'waiting for data']
+    assert panel.table.item(2, panel.AGE).text() == '5 min' and panel.table.item(0, panel.VALUE).text().startswith('54°30')
+    panel.type_box.setCurrentText('mooring')
+    panel.now_button.click()
+    event = events.of_redvypr(main.r)[-1]
+    assert (event.num, event.eventtype, event.position, event.tstart) == (2, 'mooring', (54.5, 12.0), event.tend)
+    assert abs(event.tstart.timestamp() - time.time()) < 10
+    assert (event.values['Temperature']['value'], event.values['Temperature']['unit']) == (8.42, 'degC')
+    assert set(event.values) == {'Position', 'Temperature', 'temperature 2'} and event.values['temperature 2']['age'] >= 300
+    assert events.values_text(event) == 'Temperature 8.42 degC, temperature 2 14.1 (5 min old)'
+    assert [e.id for e in main.widget.list.selected()] == [event.id]
+    assert events.values_text(event) in table(main, main.widget.list.model.columns.index('values'))
+    # the values stay if the event is edited
+    main.widget.edit_event(event)
+    editor = main.widget.tabs.widget(1)
+    assert editor.values_text.text() == events.values_text(event)
+    editor.edit_comment.setPlainText('x')
+    editor.save()
+    assert events.of_redvypr(main.r)[-1].values == event.values and events.of_redvypr(main.r)[-1].comment == 'x'
+    # an old position is saved, but said
+    device._new_data([live_packet(now - 600, lat=54.6, lon=12.0)])
+    panel.now_button.click()
+    assert 'Position 10 min old' in panel.message.text()
+    panel.table.selectRow(1)
+    panel.remove_selected()
+    assert [s.name for s in device.custom_config.live.streams] == ['temperature 2', 'temp 2']
+
+
+def test_new_event_of_the_form_has_the_values(app, main):
+    device, panel = main.device, main.widget.live
+    panel.set_position("lat @ d:'ctd'", "lon @ d:'ctd'")
+    panel.add_stream("temp @ d:'ctd'")
+    main.widget.open_event_widget(new=True)
+    editor = main.widget.tabs.widget(1)
+    assert 'ctd' in editor.address_lat.text()
+    device.new_data.emit([live_packet(time.time(), lat=54.5, lon=12.0, temp=8.0, t=time.time())])
+    editor.end.set_mode('running')
+    editor.save()
+    event, = events.of_redvypr(main.r)
+    assert event.position == (54.5, 12.0) and event.values['temp']['value'] == 8.0
+    # the end gets the position of the same datastreams
+    device._new_data([live_packet(time.time(), lat=54.7, lon=12.0)])
+    main.widget.list.select({event.id})
+    main.widget.list.finish_selected()
+    event, = events.of_redvypr(main.r)
+    assert (event.lat_end, event.lon_end) == (54.7, 12.0)
+    assert device.thread_running()                  # the panel still needs the data
+    # an event of another ship does not get it
+    other = events.add(main.r, events.new_event(name='other', tstart=T0))
+    assert device.finish_event(other).lat_end is None
+
+
+def test_live_values_after_loading_a_configuration(app, main, tmp_path):
+    main.r.add_device(devicemodulename='redvypr.devices.test.test_position')
+    ship = main.r.devices[-1]['device']
+    ship.custom_config.interval = 0.1
+    ship.thread_start()
+    panel = main.widget.live
+    try:
+        def positions():
+            panel.fill_position_menu()
+            return [a for a in panel.position_menu.actions() if a.isCheckable()]
+        assert wait_for(app, positions)
+        positions()[0].trigger()
+        assert wait_for(app, lambda: main.device.live_values.position()[0] is not None)
+    finally:
+        ship.thread_stop()
+    panel.add_stream(f"sog @ d:'{ship.name}'")
+    fname = str(tmp_path / 'config.yaml')
+    main.r.save_config(fname)
+    other = redvyprMainWidget(width=800, height=600, hostname='events3')
+    r2 = other.redvypr_widget.redvypr
+    r2.load_config(fname)
+
+    def find(module):
+        return [d['device'] for d in r2.devices if d['device'].start.__module__.endswith(module)]
+    assert wait_for(app, lambda: find('.event') and find('test_position'))
+    device = find('.event')[0]
+    assert wait_for(app, device.thread_running)     # it subscribes and runs by itself
+    ship2 = find('test_position')[0]
+    ship2.thread_start()
+    try:
+        assert wait_for(app, lambda: len(device.live_values.snapshot()) == 2)
+    finally:
+        ship2.thread_stop()
+        device.thread_stop()

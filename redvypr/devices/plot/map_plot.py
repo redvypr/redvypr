@@ -6,7 +6,6 @@ The projections and shorelines are in map_geography, the raster layers in map_ra
 import collections
 import logging
 import os
-import re
 import time
 import typing
 
@@ -23,6 +22,7 @@ from redvypr.devices.plot import map_raster as raster
 from redvypr.devices.plot import map_events, map_libraries, map_stations
 from redvypr.devices.plot import map_tools as tools
 from redvypr.devices.plot.subscriptions import PlotSubscriptions
+from redvypr.live_values import find_positions
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.redvypr_datadict import RedvyprDatadict, check_for_command
 from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetStartonly
@@ -134,32 +134,6 @@ start = device_start_standard
 
 def qcolor(color) -> QtGui.QColor:
     return QtGui.QColor(*color.as_rgb_tuple(alpha=False))
-
-
-def find_positions(datastreams) -> list:
-    """
-    Pairs of latitude and longitude in a list of datastreams: list of (name, latitude address,
-    longitude address).
-    """
-    streams = {}
-    for stream in datastreams:
-        address = RedvyprAddress(stream)
-        if address.datakey:
-            streams[(str(address.datakey), address.device, address.packetid, address.host)] = address
-    found = {}
-    for (key, *source), address in streams.items():
-        match = re.search(r'(?<![a-zA-Z])lat(itude)?(?![a-zA-Z])', key, re.IGNORECASE)
-        if match is None:
-            continue
-        lat = match.group(0)
-        lon = 'lon' + ('gitude' if match.group(1) else '')
-        lon = lon.upper() if lat.isupper() else lon.capitalize() if lat[0].isupper() else lon
-        other = streams.get((key[:match.start()] + lon + key[match.end():], *source))
-        if other is not None:
-            texts = [a.to_address_string('k,d,i') for a in (address, other)]
-            found[tuple(texts)] = f'{address.device} ({address.packetid})' if address.packetid != address.device \
-                else str(address.device)
-    return [(name, *texts) for texts, name in found.items()]
 
 
 class MapAxis(pyqtgraph.AxisItem):

@@ -10,9 +10,10 @@ import pydantic
 
 from redvypr import geodesy
 from redvypr import items as redvypr_items
-from redvypr import metadata_sources, stations
+from redvypr import live_values, metadata_sources, stations
 
 NEAR = 2000.0           # a station is offered for an event up to this distance [m]
+OLD = 60.0              # older values and positions are marked [s]
 EVENT_TYPES = ('measurement', 'station', 'generic', 'mooring', 'calibration')
 
 
@@ -43,6 +44,8 @@ class Event(redvypr_items.Item):
     tmodified: typing.Optional[datetime.datetime] = pydantic.Field(default=None)
     contacts: typing.Optional[list] = pydantic.Field(default=None, description='Persons')
     datastreams: typing.Optional[dict] = pydantic.Field(default=None, description='Datastreams of the event')
+    values: typing.Optional[dict] = pydantic.Field(
+        default=None, description='Values of datastreams when the event was created (LiveValues.snapshot())')
 
     @pydantic.field_validator('tstart', 'tend', 'tcreated', 'tmodified')
     @classmethod
@@ -204,6 +207,29 @@ def by_station(found: typing.Iterable[Event]) -> dict:
 def event_state(event) -> str:
     """'planned' (without a start and an end), 'running' or 'done'."""
     return 'running' if event.running else 'done' if event.tend is not None else 'planned'
+
+
+def values_text(event) -> str:
+    """The measured values of an event in one line. The position only if it was old."""
+    out = []
+    for name, entry in (event.values or {}).items():
+        old = f'{geodesy.format_duration(entry["age"])} old' if entry.get('age', 0) > OLD else ''
+        if name != live_values.POSITION:
+            out.append(f'{name} {live_values.format_value(entry.get("value"), entry.get("unit"))}' + (f' ({old})' if old else ''))
+        elif old:
+            out.append(f'{name} {old}')
+    return ', '.join(out)
+
+
+def create_now(redvypr, live: 'live_values.LiveValues', eventtype='generic', library=None) -> Event:
+    """Writes an event of this moment, with the latest position and values."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    values = live.snapshot(now.timestamp())
+    lat, lon = live.position()[0] or (None, None)
+    number = next_number(of_redvypr(redvypr))
+    event = new_event(num=number, name=f'Event {number}', eventtype=eventtype or 'generic', tcreated=now, tstart=now, tend=now,
+                      lat=lat, lon=lon, values=values or None)
+    return add(redvypr, event, library=library)
 
 
 def station_state(found: typing.Iterable[Event]) -> str:

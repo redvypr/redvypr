@@ -32,6 +32,8 @@ redvypr changelog
   *Events* in the menu of a station, whose events could not be edited there.
 - Map: menu *Libraries* with all loaded libraries, for stations and events (before in the menu *Stations*). A new library
   can be for stations, events or both. The library for new events is the same for the maps and the device `event`.
+- event: live values of a position and other datastreams, *Event now* saves an event with them by one click
+  (`redvypr.live_values`, field `values` of an event).
 - Metadata libraries can be unloaded. A library can be made for certain item types: other items are not saved into it.
 - New device `test_position` (Test position): lat, lon, course and speed of a simulated ship.
 - Devices can have a readable name (`display_name`), which is shown in "Add Device".

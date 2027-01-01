@@ -179,6 +179,7 @@ class EventEditor(QtWidgets.QWidget):
                  note='', parent=None):
         super().__init__(parent)
         self.device, self.redvypr = device, redvypr
+        self.live_values = getattr(device, 'live_values', None)     # the chosen datastreams of the device
         self.new, self.with_live = new, device is not None if live is None else live
         self.position_format = position_format
         self.config = event.model_copy()        # changes can be discarded
@@ -261,11 +262,18 @@ class EventEditor(QtWidgets.QWidget):
             self.more.form.addRow(label, edit)
         layout.addWidget(self.more)
 
+        self.values_text = QtWidgets.QLabel(wordWrap=True)
+        self.values_text.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        form.addRow('Values', self.values_text)
+
         self.datastreams = Section('Values of datastreams', is_open=self.new)
         self.check_live = QtWidgets.QCheckBox('Auto update')
         self.check_live.setToolTip('The position is the one of the datastreams until the event is saved')
         self.address_lat, self.address_lon = QtWidgets.QLineEdit('lat@'), QtWidgets.QLineEdit('lon@')
         self.address_edits = (self.address_lat, self.address_lon)
+        if self.live_values is not None and self.live_values.config.has_position:
+            self.address_lat.setText(str(self.live_values.config.lat_addr))
+            self.address_lon.setText(str(self.live_values.config.lon_addr))
         self.datastreams.form.addRow('Position', self.check_live)
         for label, edit in (('Latitude', self.address_lat), ('Longitude', self.address_lon)):
             button = QtWidgets.QPushButton('Datastream')
@@ -325,6 +333,8 @@ class EventEditor(QtWidgets.QWidget):
         if event.tend is not None and event.tend == event.tstart:
             self.end.set_mode('moment')
         self.edit_comment.setPlainText(event.comment or '')
+        self.values_text.setText(events.values_text(event))
+        self.form.setRowVisible(self.values_text, bool(self.values_text.text()))
         self.edit_platform.setText(event.platform or '')
         self.edit_loc.setText(event.location or '')
         self.edit_description.setText(event.description or '')
@@ -406,6 +416,8 @@ class EventEditor(QtWidgets.QWidget):
                            ('platform', self.edit_platform.text()), ('location', self.edit_loc.text()),
                            ('description', self.edit_description.text())):
             fields[name] = text.strip() or None
+        if self.new and self.start.live and self.live_values is not None:       # an event of this moment
+            fields['values'] = self.live_values.snapshot() or None
         return fields
 
     @property
@@ -433,7 +445,7 @@ class EventEditor(QtWidgets.QWidget):
         """A new event with the next number, the other fields as in the last one."""
         number = saved.num + 1
         name = re.sub(rf'(?<!\d)0*{saved.num}$', lambda m: str(number).zfill(len(m.group())), saved.name or '')
-        kept = saved.model_dump(exclude={'id', 'uuid', 'tstart', 'tend', 'lat', 'lon', 'lat_end', 'lon_end', 'tcreated', 'tmodified', 'attachments',
+        kept = saved.model_dump(exclude={'id', 'uuid', 'tstart', 'tend', 'lat', 'lon', 'lat_end', 'lon_end', 'tcreated', 'tmodified', 'attachments', 'values',
                                         'station', 'station_lat', 'station_lon', 'comment'})
         self.config = events.new_event(**{**kept, 'num': number, 'name': name})
         self.new = True
@@ -548,7 +560,7 @@ class EventDialog(QtWidgets.QDialog):
 
 class EventTableModel(QtCore.QAbstractTableModel):
     COLUMN_MAP = {'num': 'No.', 'name': 'Name', 'eventtype': 'Type', 'station': 'Station', 'tstart': 'Start [UTC]',
-                  'tend': 'End [UTC]', 'state': 'State', 'comment': 'Comment', 'library': 'Library', 'platform': 'Platform',
+                  'tend': 'End [UTC]', 'state': 'State', 'comment': 'Comment', 'values': 'Values', 'library': 'Library', 'platform': 'Platform',
                   'location': 'Location', 'lat': 'Latitude', 'lon': 'Longitude', 'uuid': 'UUID'}
     HIDDEN = ('platform', 'location', 'lat', 'lon', 'uuid')
     SORT = QtCore.Qt.ItemDataRole.UserRole
@@ -570,6 +582,8 @@ class EventTableModel(QtCore.QAbstractTableModel):
             return events.event_state(event)
         if column == 'library':
             return self.libraries.get(event.address)
+        if column == 'values':
+            return events.values_text(event) or None
         return getattr(event, column, None)
 
     def data(self, index, role=QtCore.Qt.ItemDataRole.DisplayRole):
@@ -578,7 +592,7 @@ class EventTableModel(QtCore.QAbstractTableModel):
         value = self.value(self.event_list[index.row()], self.columns[index.column()])
         if role == self.SORT:
             return value.timestamp() if isinstance(value, datetime.datetime) else value
-        if role == QtCore.Qt.ItemDataRole.ToolTipRole and self.columns[index.column()] == 'comment':
+        if role == QtCore.Qt.ItemDataRole.ToolTipRole and self.columns[index.column()] in ('comment', 'values'):
             return value
         if role != QtCore.Qt.ItemDataRole.DisplayRole:
             return None
@@ -723,6 +737,13 @@ class EventList(QtWidgets.QWidget):
             index = self.proxy.index(i, 0)
             if self._event(index).id in ids:
                 selection.select(index, mode)
+
+    def show_event(self, event):
+        """Selects an event and scrolls to it."""
+        self.select({event.id})
+        index = next(iter(self.table.selectionModel().selectedRows()), None)
+        if index is not None:
+            self.table.scrollTo(index)
 
     def _selection_changed(self, *_args):
         found = self.selected()

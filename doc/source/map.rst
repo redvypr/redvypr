@@ -94,7 +94,11 @@ a station which is on the map are shown by the station only, *Events* in the men
 *Events*, *List* shows all events, also the ones without a position, with their state and library. A double click opens
 the form, *Show on the map* moves the view there. A right click on the table chooses the columns.
 
-The device ``event`` (Measurement) has the same list and the same form. There a new event can follow datastreams until it is saved. New events go into the library chosen
+The device ``event`` (Measurement) has the same list and the same form. Above the list it shows the latest values of the
+datastreams chosen there: a position (*Position* offers the ones found in the data) and any others, e.g. a temperature
+(*Add datastream*). They stay subscribed and are saved in the configuration. A double click on a name changes it. *Event now* saves an event with the time, the
+position and all values of this moment, a comment can be added later. Values older than a minute are grey, their age is saved with the
+event. The form of a new event can follow datastreams until it is saved. New events go into the library chosen
 there or on the map, e.g. ``EMB300_events.yaml``. It has to be saved, like a library of stations. In the
 device only new events follow the live position and time, an existing one is changed only by hand or with *Auto update*.
 

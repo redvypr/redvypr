@@ -223,6 +223,8 @@ class EventTool(QtCore.QObject):
         for label, text in (('Station', event.station), ('Platform', event.platform)):
             if text:
                 lines.append(f'{label}: {html.escape(text)}')
+        if events.values_text(event):
+            lines.append(html.escape(events.values_text(event)))
         if event.comment:
             lines.append(html.escape(event.comment).replace('\n', '<br>'))
         return '<br>'.join(lines)
