@@ -20,6 +20,7 @@ from abc import ABC, abstractmethod
 from typing import Union, Iterator, Optional, Any, Dict, List, Literal
 from dataclasses import dataclass
 from redvypr.devices.db.db_values import Cell, encode, kind_of_datatype, merge
+from redvypr.project import PROJECT_FOLDER
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.redvypr_datadict import RedvyprDatadict
 from redvypr.serialize import serialize_json, deserialize_json
@@ -50,6 +51,7 @@ class SqliteConfig(pydantic.BaseModel):
     )
     filepath: str = pydantic.Field(
         default="data.sqlite",
+        json_schema_extra={PROJECT_FOLDER: 'data'},
         description="The base filename or path for the SQLite database."
     )
     max_file_size_mb: typing.Optional[float] = pydantic.Field(

@@ -4,6 +4,15 @@ redvypr changelog
 
 ---
 
+## [unreleased] -
+
+### Added
+- Projects: a folder with the configuration, libraries, data and maps, menu *Project* (New, Open, Save, Open folder) and
+  `redvypr -c <folder>`. Paths in the folder are saved relative to it (`{project}/...`), so it can be moved. Writers
+  write into its folder `data`. Configurations without a project work as before.
+### Fixed
+- `redvypr -c redvypr.yaml` in the folder of this file loaded its devices twice.
+
 ## [0.9.25] - 2027-01-01
 
 The map, events and measurements are tested with simulated data, not yet in the field.

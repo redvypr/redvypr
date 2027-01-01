@@ -35,6 +35,7 @@ processes, redistributes and saves their data.
    :caption: User guide
 
    devices
+   project
    map
    data_packets
    addresses

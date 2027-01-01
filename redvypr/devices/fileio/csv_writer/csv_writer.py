@@ -25,6 +25,7 @@ import redvypr
 import redvypr.metadata
 import redvypr.redvypr_datadict as data_packets
 from redvypr.device import RedvyprDevice
+from redvypr.project import PROJECT_FOLDER
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.devices.fileio.netcdf_writer import netcdf_writer
 from redvypr.devices.fileio.xlsx_writer.xlsx_writer import time_steps, value_of
@@ -72,7 +73,8 @@ class DeviceCustomConfig(pydantic.BaseModel):
     clearqueue: bool = pydantic.Field(default=True, description='Discard the data received before the start')
     size_newfile: int = pydantic.Field(default=0, description='Size after which a new file is created')
     size_newfile_unit: typing.Literal['none', 'bytes', 'kB', 'MB'] = pydantic.Field(default='bytes')
-    datafolder: str = pydantic.Field(default='./', description='Folder the data is saved to')
+    datafolder: str = pydantic.Field(default='./', json_schema_extra={PROJECT_FOLDER: 'data'},
+                                    description='Folder the data is saved to')
     fileextension: str = pydantic.Field(default='csv', description='File extension, if empty not used')
     fileprefix: str = pydantic.Field(default='redvypr', description='If empty not used')
     filepostfix: str = pydantic.Field(default='csvlogger', description='If empty not used')

@@ -39,6 +39,7 @@ import redvypr.packet_statistic as redvypr_packet_statistic
 import redvypr.metadata as redvypr_metadata
 import redvypr.items as redvypr_items
 import redvypr.metadata_sources as redvypr_metadata_sources
+import redvypr.project as redvypr_project
 from redvypr.devices.renamed_devices import resolve_device_name
 from redvypr.datasource import DataSourceConfig, DatasourceRegistry
 from redvypr.version import version
@@ -98,6 +99,8 @@ class RedvyprConfig(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(extra="allow")
     hostname: typing.Optional[str] = pydantic.Field(default=None)
     gui: typing.Optional[GuiConfig] = pydantic.Field(default=None)
+    project: typing.Optional[redvypr_project.ProjectConfig] = pydantic.Field(
+        default=None, description='The folder of the configuration is a project (redvypr.project)')
     metadata: typing.Optional[dict] = pydantic.Field(default=None)
     datapath: str=pydantic.Field(default="redvypr_data")
     devices: typing.List[typing.Annotated[typing.Union[RedvyprDeviceConfig], pydantic.Field(discriminator='config_type')]] = pydantic.Field(default=[])
@@ -541,6 +544,9 @@ class Redvypr(QtCore.QObject):
         self.theme_override = None
 
         self.config = config # This is the initial version
+        self.project = config.project       # redvypr.project, None: no project is open
+        if self.project is not None:
+            redvypr_project.enter(self.project)
         # Databases to read from (redvypr.datasource), used by their name
         self.datasource_registry = DatasourceRegistry(config.datasources or [],
                                                       on_change=self.datasources_changed_signal.emit,
@@ -633,6 +639,8 @@ class Redvypr(QtCore.QObject):
         """
         funcname = __name__ + '.apply_config():'
         redvypr_config = merge_configuration(config)
+        if redvypr_config.project is not None:
+            self._open_project(redvypr_config)
         if redvypr_config.gui:      # a configuration without gui keeps the current one
             self.gui_config = redvypr_config.gui.model_copy()
             self.apply_theme()
@@ -656,6 +664,59 @@ class Redvypr(QtCore.QObject):
             for addr, fingerprint in self._metadata_fingerprints(self._config_metadata()).items():
                 if addr not in changed_before:
                     self._metadata_in_config[addr] = fingerprint
+
+    # --- project (redvypr.project) ---
+    def _open_project(self, config: RedvyprConfig):
+        """A configuration of a project is applied: it is the project of this instance, if there is none yet."""
+        if self.project is not None:
+            if self.project.folder != config.project.folder:
+                logger.warning(f'{config.project.folder} is added to the open project {self.project.folder}')
+            return
+        self.project = config.project
+        redvypr_project.enter(self.project)
+        self.item_type_paths += [p for p in config.item_type_paths if p not in self.item_type_paths]
+        self.item_attachments_path = self.item_attachments_path or config.item_attachments_path
+
+    def is_empty(self) -> bool:
+        """Nothing was loaded or added yet."""
+        return not (self.project or self.devices or self.metadata_libraries or self.datasources
+                    or self.metadata_unsaved() or self.library_unsaved())
+
+    def create_project(self, folder: str, name: str | None = None, use_current: bool = True) -> str:
+        """
+        Creates a project: the folder with its configuration and a library for stations and events. use_current:
+        with the devices, settings and metadata of this instance, whose own files stay where they are. The
+        project is not opened. Returns its configuration file. FileExistsError if the folder is a project already.
+        """
+        folder = os.path.abspath(folder)
+        name = name or os.path.basename(folder)
+        redvypr_project.create_folders(folder)
+        library = os.path.join(folder, *redvypr_project.CRUISE.split('/'))
+        if not os.path.exists(library):
+            redvypr_metadata_sources.create_metadata_library(library, itemtypes=redvypr_project.CRUISE_TYPES, name=name)
+        data, libraries = {}, []
+        if use_current:
+            config, old = self.get_config(), self.project.folder if self.project else None
+            for device, device_config in zip(self.devices, config.devices):
+                custom_config = redvypr_project.for_new_project(device['device'].custom_config, old, folder)
+                if isinstance(custom_config, pydantic.BaseModel):
+                    device_config.custom_config = type(device_config.custom_config).model_validate(
+                        custom_config.model_dump())
+            data = self._config_to_save(config)
+            # the stations and events of another project stay there, its other libraries are used further on
+            own = os.path.join(old, *redvypr_project.CRUISE.split('/')) if old else None
+            libraries = [p for p in map(os.path.abspath, self.metadata_libraries) if p != own]
+            data = redvypr_project.to_absolute(data, os.getcwd())
+            self._metadata_in_config = self._metadata_fingerprints(data['metadata'])
+        else:
+            data = RedvyprConfig(hostname=self.hostinfo['host']).model_dump()
+        project = redvypr_project.ProjectConfig(name=name, folder=folder)
+        data.update(project=project.model_dump(), metadata_libraries=[library] + libraries)
+        file = os.path.join(folder, redvypr_project.CONFIG)
+        with open(file, 'x') as f:
+            yaml.dump(redvypr_project.to_save(data, project, file), f)
+        logger.info(f'Created the project {name} in {folder}')
+        return file
 
     # --- appearance of the gui ---
     @property
@@ -721,7 +782,7 @@ class Redvypr(QtCore.QObject):
         loglevel_tmp = logging.getLevelName(logger.getEffectiveLevel())
         # only what differs from the default
         gui = self.gui_config.model_dump(exclude_defaults=True) or None
-        config = RedvyprConfig(hostname=self.hostinfo['host'], metadata=self.metadata, gui=gui,
+        config = RedvyprConfig(hostname=self.hostinfo['host'], metadata=self.metadata, gui=gui, project=self.project,
                                devicepaths=self.device_paths, loglevel=loglevel_tmp,
                                redvyp_version=version, date_created=str(datetime.datetime.utcnow()),
                                devices=devices, datasources=[d.model_copy() for d in self.datasources],
@@ -739,9 +800,8 @@ class Redvypr(QtCore.QObject):
 
     def save_config(self, fname=None, autostart: typing.Optional[bool]=None, add_metadata=True, set_loglevel:typing.Optional[typing.Literal["DEBUG","INFO","WARNING"]]=None):
         """Saves the configuration; autostart and set_loglevel are set for all devices, None: as they are."""
-        config = self.get_config()
-        data_save = config.model_dump()
-        logger.info(f"Data save:{data_save}")
+        data_save = self._config_to_save(self.get_config(), add_metadata=add_metadata)
+        logger.debug(f"Data save:{data_save}")
         if not(fname):
             tstr = datetime.datetime.now().strftime('%Y-%m-%d_%H%M%S')
             fname = 'config_' + self.hostinfo[
@@ -755,19 +815,23 @@ class Redvypr(QtCore.QObject):
             if set_loglevel:
                 d['base_config']['loglevel'] = set_loglevel
 
-        if add_metadata:
-            # The stored entries with their history and constraints (get_metadata()
-            # would give only the current values); loaded again by normalize_metadata()
-            # without the entries of the loaded item libraries: the configuration stores their
-            # location (metadata_libraries) and they are loaded from there when it is applied
-            data_save['metadata'] = self._config_metadata()
-
         if fname:
+            data_save = redvypr_project.to_save(data_save, self.project, fname)
             logger.debug('Saving to file {:s}'.format(fname))
             with open(fname, 'w') as fyaml:
                 yaml.dump(data_save, fyaml)
             if add_metadata:
                 self._metadata_in_config = self._metadata_fingerprints(data_save['metadata'])
+
+    def _config_to_save(self, config: RedvyprConfig, add_metadata=True) -> dict:
+        data = config.model_dump()
+        if add_metadata:
+            # The stored entries with their history and constraints (get_metadata()
+            # would give only the current values); loaded again by normalize_metadata()
+            # without the entries of the loaded item libraries: the configuration stores their
+            # location (metadata_libraries) and they are loaded from there when it is applied
+            data['metadata'] = self._config_metadata()
+        return data
 
     # --- metadata which are saved nowhere yet ---
     def _config_metadata(self) -> dict:
@@ -1101,6 +1165,9 @@ class Redvypr(QtCore.QObject):
                     #logger.exception(e)
                     FLAG_HAS_PYDANTIC = False
                     pydantic_custom_config = None
+
+                if self.project is not None:
+                    redvypr_project.use_project_folders(pydantic_custom_config, self.project.folder)
 
                 if(device_parameter.maxdevices > 0):
                     ndevices = 0
@@ -2654,6 +2721,7 @@ _ConfigLoader.add_constructor('tag:yaml.org,2002:python/tuple',
 
 def load_config_file(fname):
     funcname = __name__ + '.load_config_file()'
+    fname = redvypr_project.config_file(fname)
     if (os.path.exists(fname)):
         try:
             with open(fname) as fconfig:
@@ -2662,7 +2730,7 @@ def load_config_file(fname):
             logger.warning(funcname + f'Could not load the yaml file {fname}', exc_info=True)
             return None
 
-        config_tmp = redvypr.RedvyprConfig(**config_tmp)
+        config_tmp = redvypr.RedvyprConfig(**redvypr_project.read(config_tmp, fname))
         return config_tmp
     else:
         logger.warning(funcname + 'Yaml file: ' + str(fname) + ' does not exist!')

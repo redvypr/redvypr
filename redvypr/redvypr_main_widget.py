@@ -5,6 +5,7 @@ import time
 import datetime
 import logging
 import queue
+import subprocess
 import sys
 import yaml
 from PyQt6 import QtWidgets, QtCore, QtGui
@@ -26,6 +27,7 @@ from redvypr.widgets.redvypr_address_widget import RedvyprAddressTable
 from redvypr.widgets.redvypr_subscribe_widget import SubscribeWidget
 #from redvypr.gui import datastreamWidget # Do we need this?
 import redvypr.gui as gui
+from redvypr import project
 from redvypr.version import version
 import redvypr.files as files
 from redvypr.redvypr_address import RedvyprAddress
@@ -332,11 +334,13 @@ class redvyprWidget(QtWidgets.QWidget):
         if config is not None:
             config_tmp = config.model_dump(exclude='devices')
             config_tmp_obj = redvypr.RedvyprConfig(**config_tmp)
+            config_tmp_obj.project = config.project     # with its folder
         else:
             config_tmp_obj = config
 
         # folder of the configuration (main window), else the one redvypr was started in
         self.config_folder = os.getcwd()
+        self.start_after_close = None       # configuration redvypr starts with after it was closed
 
         self.__init_params__ = {
             'width': width, 'height': height,
@@ -585,9 +589,76 @@ class redvyprWidget(QtWidgets.QWidget):
         logger.debug(funcname)
         conffile, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Load configuration", self.config_folder,
                                                             "Yaml Files (*.yaml);;All Files (*)")
-        if conffile:
+        if conffile and project.is_project(conffile):
+            self.open_project(conffile)
+        elif conffile:
             self.config_folder = os.path.dirname(os.path.abspath(conffile))
             self.redvypr.apply_config(conffile)
+
+    # --- project (redvypr.project) ---
+    def new_project(self):
+        """Creates a project, with or without the present devices, and opens it."""
+        from redvypr.widgets.redvypr_project_widget import NewProjectDialog
+        current = self.redvypr.project
+        dialog = NewProjectDialog(self, os.path.dirname(current.folder) if current else self.config_folder,
+                                  has_content=not self.redvypr.is_empty())
+        if not dialog.exec():
+            return
+        try:
+            file = self.redvypr.create_project(dialog.folder(), dialog.name.text().strip(),
+                                               use_current=dialog.use_current.isChecked())
+        except Exception as e:
+            logger.warning('Could not create the project', exc_info=True)
+            QtWidgets.QMessageBox.warning(self, 'New project', f'The project was not created: {e}')
+            return
+        self.open_project(file)
+
+    def open_project_dialog(self):
+        current = self.redvypr.project
+        file, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, 'Open project', os.path.dirname(current.folder) if current else self.config_folder,
+            f'Projects ({project.CONFIG});;Yaml Files (*.yaml)')
+        if file:
+            self.open_project(file)
+
+    def open_project(self, file: str):
+        """Opens a project here if nothing is loaded yet, else redvypr starts again with it."""
+        if not project.is_project(file):
+            QtWidgets.QMessageBox.information(
+                self, 'Open project', f'{file} is a configuration without a project.\n\nLoad it with "File", "Load" and '
+                                      'make a project of it with "Project", "New".')
+            return
+        if self.redvypr.is_empty():
+            self.redvypr.apply_config(file)
+            self.project_opened()
+            return
+        box = QtWidgets.QMessageBox
+        answer = box.question(self, 'Open project', f'redvypr stops its devices, closes and starts again with the project\n'
+                                                    f'{project.config_file(file)}',
+                              box.StandardButton.Ok | box.StandardButton.Cancel, box.StandardButton.Ok)
+        if answer == box.StandardButton.Ok:
+            self.start_after_close = project.config_file(file)
+            self.window().close()
+            self.start_after_close = None       # still here: closing was cancelled
+
+    def project_opened(self):
+        current = self.redvypr.project
+        if current is not None:
+            self.config_folder = current.folder
+            self.window().setWindowTitle(f"{current.name} - {self.redvypr.hostinfo['host']}")
+
+    def save_project(self) -> bool:
+        """Saves the configuration of the project into its file."""
+        current = self.redvypr.project
+        if current is None:
+            return self.save_config()
+        try:
+            self.redvypr.save_config(current.file)
+        except Exception as e:
+            logger.warning('Could not save the project', exc_info=True)
+            QtWidgets.QMessageBox.warning(self, 'Save project', f'The project was not saved: {e}')
+            return False
+        return True
 
     def save_config(self) -> bool:
         """ Saves a configuration file, False if it was cancelled
@@ -597,6 +668,8 @@ class redvyprWidget(QtWidgets.QWidget):
         tstr = datetime.datetime.now().strftime('%Y-%m-%d_%H%M%S')
         fname_suggestion = 'config_' + self.redvypr.hostinfo[
             'host'] + '_' + tstr + '.yaml'
+        if self.redvypr.project is not None:
+            fname_suggestion = os.path.basename(self.redvypr.project.file)
         dialog = RedvyprSaveFileDialog(self, default_file=fname_suggestion, folder=self.config_folder)
         if dialog.exec():
             fname_full = dialog.selectedFiles()
@@ -1296,6 +1369,10 @@ class redvyprWidget(QtWidgets.QWidget):
                     pass
 
             logger.info('All stopped, sys.exit()')
+        if self.start_after_close:
+            command, environment = project.start_command(self.start_after_close, self.redvypr.hostinfo['host'])
+            logger.info(f'Starting {command}')
+            subprocess.Popen(command, env=environment)
         # sys.exit()
         os._exit(1)
 
@@ -1326,6 +1403,7 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
         self.setCentralWidget(self.redvypr_widget)
         if config_folder:      # where the dialogs for configurations begin
             self.redvypr_widget.config_folder = config_folder
+        self.redvypr_widget.project_opened()
         self.redvypr_widget.redvypr.theme_override = theme
         self.redvypr_widget.redvypr.apply_theme()
         quitAction = QtGui.QAction("&Quit", self)
@@ -1369,6 +1447,17 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
         fileMenu.addAction(loadcfgAction)
         fileMenu.addAction(savecfgAction)
         fileMenu.addAction(quitAction)
+
+        projectMenu = self.project_menu = mainMenu.addMenu('&Project')
+        for text, tip, function in (
+                ('&New ...', 'A folder with the configuration, libraries and data of e.g. a cruise', self.redvypr_widget.new_project),
+                ('&Open ...', 'Open another project', self.redvypr_widget.open_project_dialog),
+                ('&Save', 'Save the configuration of the project', self.redvypr_widget.save_project),
+                ('Open &folder', 'Show the folder of the project', self.open_project_folder)):
+            action = projectMenu.addAction(text)
+            action.setStatusTip(tip)
+            action.triggered.connect(lambda _checked=False, f=function: f())
+        projectMenu.aboutToShow.connect(self.update_project_actions)
 
         deviceMenu = mainMenu.addMenu('&Devices')
         deviceMenu.addAction(devcurAction)
@@ -1510,6 +1599,13 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
     def open_add_device_widget(self):
         self.redvypr_widget.open_add_device_widget()
 
+    def update_project_actions(self):
+        for action in self.project_menu.actions()[2:]:
+            action.setEnabled(self.redvypr_widget.redvypr.project is not None)
+
+    def open_project_folder(self):
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(self.redvypr_widget.redvypr.project.folder))
+
     def update_theme_actions(self):
         for action in self.theme_actions.actions():
             action.setChecked(action.data() == self.redvypr_widget.redvypr.theme)
@@ -1557,7 +1653,7 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
                               box.StandardButton.Save | box.StandardButton.Discard | box.StandardButton.Cancel,
                               box.StandardButton.Save)
         if answer == box.StandardButton.Save:
-            return bool(self.redvypr_widget.save_config())
+            return bool(self.redvypr_widget.save_project())
         return answer == box.StandardButton.Discard
 
     def close_application(self):

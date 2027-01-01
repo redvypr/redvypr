@@ -14,6 +14,7 @@ import redvypr
 from redvypr.gui_config import THEMES
 import redvypr.files as files
 from redvypr import merge_configuration
+from redvypr import project
 from redvypr.redvypr import merge_metadata
 from redvypr.redvypr_main_widget import redvyprMainWidget
 import faulthandler
@@ -129,7 +130,7 @@ def redvypr_main():
 
     redvypr_help = 'redvypr'
     config_help_verbose = 'verbosity, if argument is called at least once loglevel=DEBUG, otherwise loglevel=INFO'
-    config_help = 'Using a yaml config file'
+    config_help = 'Using a yaml config file or the folder of a project'
     config_help_nogui = 'start redvypr without a gui'
     config_help_path = 'add path to search for redvypr modules'
     config_help_hostname = 'hostname of redvypr, overwrites the hostname in a possible configuration '
@@ -170,7 +171,9 @@ def redvypr_main():
 
     # Check if we have a redvypr.yaml, TODO, add also default path
     config_all = [] # Make a config all, the list can have several dictionaries that will be all processed by the redvypr initialization
-    if (os.path.exists('redvypr.yaml')):
+    # not together with a project or with itself
+    if os.path.exists('redvypr.yaml') and not (args.config and (
+            project.is_project(args.config) or project.config_file(args.config) == os.path.abspath('redvypr.yaml'))):
         config_all.append('redvypr.yaml')
 
     # Adding device module pathes
@@ -184,6 +187,7 @@ def redvypr_main():
 
     # Add the configuration
     config = args.config
+    config_file = project.config_file(config) if config else None     # before a project changes the working directory
     if (config is not None):
         config_all.append(config)
 
@@ -346,7 +350,7 @@ def redvypr_main():
             'Available screen size: {:d} x {:d} using {:d} x {:d}'.format(rect.width(), rect.height(), width, height))
         ex = redvyprMainWidget(width=width, height=height, config=config, hostname=hostname, loglevel=loglevel_redvypr,
                                theme=args.theme,
-                               config_folder=os.path.dirname(os.path.abspath(args.config)) if args.config else None)
+                               config_folder=os.path.dirname(config_file) if args.config else None)
 
         sys.exit(app.exec_())
 

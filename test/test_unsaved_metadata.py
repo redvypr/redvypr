@@ -68,6 +68,7 @@ def test_questions(r, tmp_path, monkeypatch):
     class Widget(QtWidgets.QWidget):
         redvypr = r
         config_folder = str(tmp_path)
+        save_project = main.redvyprWidget.save_project      # without a project: save_config()
 
         def save_config(self):
             return saved.append(1) or answers.pop(0)

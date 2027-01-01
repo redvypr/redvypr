@@ -103,6 +103,7 @@ import redvypr.metadata
 import redvypr.items as ritems
 from redvypr.device import RedvyprDeviceCustomConfig
 from redvypr.gui import iconnames
+from redvypr.project import PROJECT_FOLDER
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.redvypr_datadict import check_for_command, create_redvypr_dict
 from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetSimple
@@ -191,7 +192,8 @@ class DeviceCustomConfig(RedvyprDeviceCustomConfig):
                                                                              'Thread member')
     console_show_commands: bool = pydantic.Field(default=False, description='Show the traffic of internal '
                                                                             'ot commands in the console')
-    archive_folder: str = pydantic.Field(default='norlog_archive', description='Folder of the downloaded log files '
+    archive_folder: str = pydantic.Field(default='norlog_archive', json_schema_extra={PROJECT_FOLDER: 'data'},
+                                        description='Folder of the downloaded log files '
                                                                           '(one subfolder per hardware ID)')
     archive_publish: bool = pydantic.Field(default=False, description='Not used anymore: publish selected packets '
                                                                       'in the tab Datafiles (right click)')

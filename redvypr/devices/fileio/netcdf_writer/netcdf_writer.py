@@ -25,6 +25,7 @@ import redvypr
 import redvypr.metadata
 import redvypr.redvypr_datadict as data_packets
 from redvypr.device import RedvyprDevice
+from redvypr.project import PROJECT_FOLDER
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.widgets import dict_qtree_widget
 from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetSimple
@@ -59,7 +60,8 @@ class DeviceCustomConfig(pydantic.BaseModel):
     zlib: bool = pydantic.Field(default=False, description='Flag if zlib compression shall be used for the netCDF data')
     size_newfile: int = pydantic.Field(default=500, description='Size of the file after which a new one is created')
     size_newfile_unit: typing.Literal['none', 'bytes', 'kB', 'MB'] = pydantic.Field(default='MB')
-    datafolder: str = pydantic.Field(default='.', description='Folder the data is saved to')
+    datafolder: str = pydantic.Field(default='.', json_schema_extra={PROJECT_FOLDER: 'data'},
+                                    description='Folder the data is saved to')
     fileextension: str = pydantic.Field(default='nc', description='File extension, if empty not used')
     fileprefix: str = pydantic.Field(default='redvypr', description='If empty not used')
     filepostfix: str = pydantic.Field(default='netcdfwriter', description='If empty not used')

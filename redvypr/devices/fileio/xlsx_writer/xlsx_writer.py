@@ -26,6 +26,7 @@ import redvypr
 import redvypr.metadata
 import redvypr.redvypr_datadict as data_packets
 from redvypr.device import RedvyprDevice
+from redvypr.project import PROJECT_FOLDER
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.devices.fileio.netcdf_writer import netcdf_writer
 
@@ -74,7 +75,8 @@ class DeviceCustomConfig(pydantic.BaseModel):
                                                                   'created, 0: the limit of Excel')
     dt_update: int = pydantic.Field(default=2, description='Time after which an upate is sent to the gui')
     datakey_expansionlevel: int = pydantic.Field(default=3, description='Level of the datakey expansionlevel')
-    datafolder: str = pydantic.Field(default='./', description='Folder the data is saved to')
+    datafolder: str = pydantic.Field(default='./', json_schema_extra={PROJECT_FOLDER: 'data'},
+                                    description='Folder the data is saved to')
     fileextension: str = pydantic.Field(default='xlsx', description='File extension, if empty not used')
     fileprefix: str = pydantic.Field(default='redvypr', description='If empty not used')
     filepostfix: str = pydantic.Field(default='xlsxwriter', description='If empty not used')
