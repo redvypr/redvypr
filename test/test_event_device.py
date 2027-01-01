@@ -7,7 +7,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
 import yaml
-from PyQt6 import QtWidgets
+from PyQt6 import QtCore, QtWidgets
 
 from redvypr import events, metadata_sources, stations
 from redvypr.devices.measurement import event as event_device
@@ -122,13 +122,13 @@ def add(main, **fields):
     main.widget.save_event(events.new_event(**fields))
 
 
-def table(main, column=2):
-    model = main.widget.event_model
+def table(main, column=1):
+    model = main.widget.list.proxy
     return [model.data(model.index(i, column)) for i in range(model.rowCount())]
 
 
 def test_events_are_items_in_a_library(app, main, tmp_path, monkeypatch):
-    r, widget = main.r, main.widget
+    r, widget = main.r, main.widget.list
     add(main, name='first', num=1, tstart=T0, lat=54.5, lon=12)
     event, = events.of_redvypr(r)
     assert event.id.endswith(event.uuid[:8]) and event.running and event.position == (54.5, 12)
@@ -146,9 +146,9 @@ def test_events_are_items_in_a_library(app, main, tmp_path, monkeypatch):
     widget.refresh()
     assert not events.of_redvypr(r)[0].running and len(events.of_redvypr(r)) == 2
     assert [e.name for e in main.device.custom_config.events] == ['first']      # not saved
-    widget.event_table.selectRow(1)
+    widget.table.selectRow(1)
     monkeypatch.setattr(QtWidgets.QMessageBox, 'question', lambda *a: QtWidgets.QMessageBox.StandardButton.Yes)
-    widget.remove_measurement()
+    widget.remove_selected()
     assert table(main) == ['first']
 
 
@@ -197,7 +197,8 @@ def test_station_of_an_event(app, main):
     # the station moves and disappears: the event keeps the position of that time
     r.add_items([stations.new_station('TF1', 50, 12)])
     r.remove_item('station/TF1')
-    main.widget.event_table.setCurrentIndex(main.widget.event_model.index(0, 0))
+    main.widget.list.refresh()
+    main.widget.list.table.selectRow(0)
     main.widget.open_event_widget(new=False)
     editor = main.widget.tabs.widget(1)
     assert editor.station_box.currentText() == 'TF1 (not known)'
@@ -205,3 +206,42 @@ def test_station_of_an_event(app, main):
     event, = events.of_redvypr(r)
     assert (event.station, event.station_lat) == ('TF1', 54.5)
     assert events.station_state([]) == 'open' and events.station_state([events.new_event(tend=T0)]) == 'done'
+
+
+def test_list(app, main, tmp_path):
+    widget = main.widget.list
+    path = widget.create_library(str(tmp_path / 'events.yaml'))
+    add(main, name='b', num=1, tstart=T0, comment='lost a\nbuoy')
+    add(main, name='C', num=10, tstart=T0 - datetime.timedelta(days=1), tend=T0, station='TF1')
+    add(main, name='a', num=2)
+    assert table(main) == ['C', 'b', 'a']           # by start, the one without at the end
+    columns = widget.model.columns
+    assert table(main, columns.index('state')) == ['done', 'running', 'planned']
+    assert table(main, columns.index('library')) == ['events.yaml'] * 3
+    for column, up, down in (('num', ['b', 'a', 'C'], ['C', 'a', 'b']), ('name', ['a', 'b', 'C'], ['C', 'b', 'a']),
+                             ('tstart', ['C', 'b', 'a'], ['b', 'C', 'a'])):
+        for order, names in ((QtCore.Qt.SortOrder.AscendingOrder, up), (QtCore.Qt.SortOrder.DescendingOrder, down)):
+            widget.table.sortByColumn(columns.index(column), order)
+            assert table(main) == names, (column, order)
+    for text, names in (('BUOY', ['b']), ('tf1', ['C']), ('running', ['b']), ('', ['b', 'C', 'a'])):
+        widget.filter.setText(text)
+        assert table(main) == names
+    # the buttons
+    assert not widget.buttons['Edit ...'].isEnabled() and 'Show on the map' not in widget.buttons
+    widget.table.selectRow(1)
+    assert widget.buttons['Edit ...'].isEnabled() and not widget.buttons['End event'].isEnabled()
+    widget.table.selectRow(0)
+    widget.buttons['End event'].click()
+    assert [e.name for e in widget.selected()] == ['b'] and not widget.selected()[0].running
+    # one form for each event
+    for _i in range(2):
+        widget.buttons['Edit ...'].click()
+    assert main.widget.tabs.count() == 2
+    editor = main.widget.tabs.widget(1)
+    assert editor.edit_comment.toPlainText() == 'lost a\nbuoy' and editor.library == path
+    editor.cancel_btn.click()
+    assert main.widget.tabs.count() == 1
+    actions = {a.text(): a for a in widget.column_menu().actions()}
+    assert not actions['Latitude'].isChecked()
+    actions['Latitude'].trigger()
+    assert not widget.table.isColumnHidden(columns.index('lat'))

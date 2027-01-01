@@ -1,20 +1,22 @@
 """
 The GUI of the events (redvypr.events), used by the device 'event' and by the map: EventEditor is the form of one
-event, EventDialog the form in a window.
+event, EventDialog the form in a window, EventList the table of all events.
 """
 import datetime
 import logging
 import math
+import os
 import re
 
 import pydantic
 import qtawesome
-from PyQt6 import QtCore, QtWidgets
+from PyQt6 import QtCore, QtGui, QtWidgets
 
 from redvypr import events, geodesy, stations
 from redvypr import items as redvypr_items
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.stations import NO_LIBRARY, same_path
+from redvypr.widgets.redvypr_items_widget import LIBRARY_FILTER, unload_with_question
 
 logger = logging.getLogger('redvypr.events_widget')
 logger.setLevel(logging.INFO)
@@ -542,3 +544,327 @@ class EventDialog(QtWidgets.QDialog):
     def _close(self):
         self.editor.stop()
         self.accept() if self.event is not None else self.reject()
+
+
+class EventTableModel(QtCore.QAbstractTableModel):
+    COLUMN_MAP = {'num': 'No.', 'name': 'Name', 'eventtype': 'Type', 'station': 'Station', 'tstart': 'Start [UTC]',
+                  'tend': 'End [UTC]', 'state': 'State', 'comment': 'Comment', 'library': 'Library', 'platform': 'Platform',
+                  'location': 'Location', 'lat': 'Latitude', 'lon': 'Longitude', 'uuid': 'UUID'}
+    HIDDEN = ('platform', 'location', 'lat', 'lon', 'uuid')
+    SORT = QtCore.Qt.ItemDataRole.UserRole
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.event_list = []
+        self.libraries = {}             # address -> name of the library
+        self.columns = list(self.COLUMN_MAP)
+
+    def rowCount(self, parent=QtCore.QModelIndex()):
+        return 0 if parent.isValid() else len(self.event_list)
+
+    def columnCount(self, parent=QtCore.QModelIndex()):
+        return 0 if parent.isValid() else len(self.columns)
+
+    def value(self, event, column):
+        if column == 'state':
+            return events.event_state(event)
+        if column == 'library':
+            return self.libraries.get(event.address)
+        return getattr(event, column, None)
+
+    def data(self, index, role=QtCore.Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():
+            return None
+        value = self.value(self.event_list[index.row()], self.columns[index.column()])
+        if role == self.SORT:
+            return value.timestamp() if isinstance(value, datetime.datetime) else value
+        if role == QtCore.Qt.ItemDataRole.ToolTipRole and self.columns[index.column()] == 'comment':
+            return value
+        if role != QtCore.Qt.ItemDataRole.DisplayRole:
+            return None
+        if isinstance(value, datetime.datetime):
+            return value.astimezone(UTC).strftime('%Y-%m-%d %H:%M')
+        if isinstance(value, float):
+            return f'{value:.5f}'
+        return '' if value is None else ' '.join(str(value).split())
+
+    def headerData(self, section, orientation, role=QtCore.Qt.ItemDataRole.DisplayRole):
+        if role == QtCore.Qt.ItemDataRole.DisplayRole and orientation == QtCore.Qt.Orientation.Horizontal:
+            return self.COLUMN_MAP[self.columns[section]]
+        return None
+
+    def set_events(self, event_list, libraries=None):
+        self.beginResetModel()
+        self.event_list, self.libraries = list(event_list), dict(libraries or {})
+        self.endResetModel()
+
+
+class _Sorted(QtCore.QSortFilterProxyModel):
+    """Sorted by the values, empty ones at the end. The filter finds a text in any column."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.needle = ''
+        self.setSortRole(EventTableModel.SORT)
+
+    def set_filter(self, text):
+        self.needle = text.strip().lower()
+        self.invalidateFilter()
+
+    def lessThan(self, left, right):
+        a, b = left.data(EventTableModel.SORT), right.data(EventTableModel.SORT)
+        if a is None or b is None:
+            return (b is None and a is not None) == (self.sortOrder() == QtCore.Qt.SortOrder.AscendingOrder) and a != b
+        return a.lower() < b.lower() if isinstance(a, str) else a < b
+
+    def filterAcceptsRow(self, row, parent):
+        model = self.sourceModel()
+        return not self.needle or any(
+            self.needle in model.data(model.index(row, j)).lower() for j, name in enumerate(model.columns) if name != 'uuid')
+
+
+class EventList(QtWidgets.QWidget):
+    """
+    All events, with their libraries. What happens with an event is decided by the functions:
+    new(), edit(event), finish(event), show(events) (optional, a button 'Show on the map'), and
+    for the libraries read() -> events, active_library() and set_library(path).
+    """
+
+    def __init__(self, redvypr, new, edit, finish=None, show=None, read=None, active_library=None, set_library=None,
+                 parent=None):
+        super().__init__(parent)
+        self.redvypr = redvypr
+        self.edit = edit
+        self.finish = finish or (lambda event: events.finish(redvypr, event))
+        self.read = read or (lambda: events.of_redvypr(redvypr))
+        self.active_library = active_library or (lambda: events.active_library(redvypr))
+        self._set_library = set_library or (lambda path: events.choose_library(redvypr, path))
+        self._dirty, self._library_state = False, None
+        self.filter = QtWidgets.QLineEdit(placeholderText='Filter (name, type, station, state, comment, library ...)',
+                                          clearButtonEnabled=True)
+        self.model = EventTableModel(self)
+        self.proxy = _Sorted(self)
+        self.proxy.setSourceModel(self.model)
+        self.filter.textChanged.connect(self.proxy.set_filter)
+        self.table = QtWidgets.QTableView()
+        self.table.setModel(self.proxy)
+        self.table.setSortingEnabled(True)
+        self.table.sortByColumn(self.model.columns.index('tstart'), QtCore.Qt.SortOrder.AscendingOrder)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().hide()
+        header = self.table.horizontalHeader()
+        header.setStretchLastSection(True)
+        header.setToolTip('Right click: choose the columns')
+        for widget in (self.table, header):
+            widget.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+            widget.customContextMenuRequested.connect(lambda _pos: self.column_menu().exec(QtGui.QCursor.pos()))
+        for name in self.model.HIDDEN:
+            self.table.setColumnHidden(self.model.columns.index(name), True)
+        self.table.doubleClicked.connect(lambda index: self.edit(self._event(index)))
+        self.table.selectionModel().selectionChanged.connect(self._selection_changed)
+        self.proxy.modelReset.connect(self._selection_changed)
+        self.buttons = {}
+        row = QtWidgets.QHBoxLayout()
+        functions = [('New ...', 'fa5s.plus-circle', new), ('Edit ...', 'fa5s.edit', lambda: self.edit(self.selected()[0])),
+                     ('End event', 'fa5s.stop-circle', self.finish_selected), ('Remove', 'fa5s.trash-alt', self.remove_selected)]
+        if show is not None:
+            functions.insert(1, ('Show on the map', 'fa5s.map-marker-alt', lambda: show(self.selected())))
+        for name, icon, function in functions:
+            button = self.buttons[name] = QtWidgets.QPushButton(qtawesome.icon(icon), name)
+            button.clicked.connect(lambda _c=False, f=function: f())
+            row.addWidget(button)
+        row.addStretch(1)
+        library_row = QtWidgets.QHBoxLayout()
+        self.library_box = QtWidgets.QComboBox()
+        self.library_box.setToolTip('Library into which new events are saved')
+        self.library_box.activated.connect(lambda _i: self.set_library(self.library_box.currentData()))
+        library_row.addWidget(QtWidgets.QLabel('Library of new events'))
+        library_row.addWidget(self.library_box, 1)
+        self.library_buttons = {}
+        for name, function in (('New ...', self.create_library_dialog), ('Load ...', self.load_library_dialog),
+                               ('Save', self.save_libraries), ('Unload', self.unload_library)):
+            button = self.library_buttons[name] = QtWidgets.QPushButton(name)
+            button.clicked.connect(lambda _c=False, f=function: f())
+            library_row.addWidget(button)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addWidget(self.filter)
+        layout.addWidget(self.table)
+        layout.addLayout(row)
+        layout.addLayout(library_row)
+        self.refresh()
+        self.table.resizeColumnsToContents()
+        self._selection_changed()
+        self.redvypr.metadata_changed_signal.connect(self._metadata_changed)
+        self.refresh_timer = QtCore.QTimer(self)
+        self.refresh_timer.timeout.connect(self._refresh_if_changed)
+        self.refresh_timer.start(1000)
+
+    def stop(self):
+        self.refresh_timer.stop()
+        try:
+            self.redvypr.metadata_changed_signal.disconnect(self._metadata_changed)
+        except (TypeError, RuntimeError):       # not connected any more
+            pass
+
+    # --- events ---
+    def _event(self, index):
+        return self.model.event_list[self.proxy.mapToSource(index).row()]
+
+    def selected(self) -> list:
+        return [self._event(i) for i in self.table.selectionModel().selectedRows()]
+
+    def select(self, ids):
+        """Selects the events with these ids."""
+        selection = self.table.selectionModel()
+        selection.clearSelection()
+        mode = QtCore.QItemSelectionModel.SelectionFlag.Select | QtCore.QItemSelectionModel.SelectionFlag.Rows
+        for i in range(self.proxy.rowCount()):
+            index = self.proxy.index(i, 0)
+            if self._event(index).id in ids:
+                selection.select(index, mode)
+
+    def _selection_changed(self, *_args):
+        found = self.selected()
+        self.buttons['Edit ...'].setEnabled(len(found) == 1)
+        self.buttons['End event'].setEnabled(any(e.running for e in found))
+        self.buttons['Remove'].setEnabled(bool(found))
+        if 'Show on the map' in self.buttons:
+            self.buttons['Show on the map'].setEnabled(any(e.position is not None for e in found))
+
+    def finish_selected(self):
+        for event in self.selected():
+            if event.running:
+                self.finish(event)
+        self.refresh()
+
+    def remove_selected(self):
+        if remove_with_question(self, self.redvypr, self.selected()):
+            self.refresh()
+
+    def column_menu(self):
+        """The menu which shows and hides columns."""
+        menu = QtWidgets.QMenu(self)
+        for i, name in enumerate(self.model.columns):
+            action = menu.addAction(self.model.COLUMN_MAP[name])
+            action.setCheckable(True)
+            action.setChecked(not self.table.isColumnHidden(i))
+            action.toggled.connect(lambda on, i=i: self.table.setColumnHidden(i, not on))
+        return menu
+
+    def _metadata_changed(self):
+        self._dirty = True
+
+    def _refresh_if_changed(self):
+        if self._dirty:
+            self.refresh()
+        elif self.isVisible():
+            self.update_libraries()         # e.g. saved in the Metadata window
+
+    def refresh(self):
+        """Reads the events, the selection stays."""
+        self._dirty = False
+        found = self.read()
+        paths = {e.address: self.redvypr.library_of(e.address) for e in found}
+        if None in paths.values() and self.redvypr.metadata_libraries:      # where they will be saved
+            assigned = self.redvypr.entry_libraries()
+            paths = {address: path or assigned.get(address) for address, path in paths.items()}
+        labels = {path: self.redvypr.library_label(path) for path in set(paths.values()) if path}
+        libraries = {address: labels.get(path) for address, path in paths.items()}
+        if (found, libraries) != (self.model.event_list, self.model.libraries):
+            selected = {e.id for e in self.selected()}
+            self.model.set_events(found, libraries)
+            self.select(selected)
+        self.update_libraries()
+
+    # --- libraries ---
+    def update_libraries(self):
+        r = self.redvypr
+        found, active = events.libraries(r), self.active_library()
+        if active is not None and active not in found:      # a general one without events
+            found.append(active)
+        changes = [len(r.library_unsaved_of(p)) for p in found]
+        state = [r.library_label(p) + (f' ({n} not saved)' if n else '') for p, n in zip(found, changes)], found, active
+        if state != self._library_state:
+            self._library_state = state
+            self.library_box.clear()
+            for label, path in zip(state[0], found):
+                self.library_box.addItem(label, path)
+            if not found:
+                self.library_box.addItem(NO_LIBRARY, None)
+            self.library_box.setCurrentIndex(max(self.library_box.findData(active), 0))
+            self.library_buttons['Unload'].setEnabled(bool(found))
+        self.library_buttons['Save'].setEnabled(any(changes))
+
+    def set_library(self, path):
+        self._set_library(path)
+        self.update_libraries()
+
+    def _folder(self) -> str:
+        active = self.active_library()
+        return os.path.dirname(active) if active else ''
+
+    def create_library(self, path):
+        """Creates a library for events. The events which are in no library are saved into it."""
+        path = events.create_library(self.redvypr, path)
+        self.set_library(path)
+        self.refresh()
+        return path
+
+    def create_library_dialog(self):
+        path, _filter = QtWidgets.QFileDialog.getSaveFileName(
+            self, 'New event library', os.path.join(self._folder(), 'events.yaml'), 'YAML (*.yaml)',
+            options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
+        if path:
+            try:
+                self.create_library(path if path.lower().endswith(('.yaml', '.yml')) else path + '.yaml')
+            except FileExistsError:
+                QtWidgets.QMessageBox.warning(self, 'New event library', f'{path} exists already. Load it, or choose '
+                                              'another name.')
+            except OSError as e:
+                QtWidgets.QMessageBox.critical(self, 'New event library', str(e))
+
+    def load_library(self, path):
+        self.redvypr.load_metadata_library(path)
+        if any(same_path(path, p) for p in events.libraries(self.redvypr)):
+            self.set_library(path)
+        self.refresh()
+
+    def load_library_dialog(self):
+        path, _filter = QtWidgets.QFileDialog.getOpenFileName(self, 'Load event library', self._folder(), LIBRARY_FILTER)
+        if path:
+            try:
+                self.load_library(path)
+            except Exception as e:
+                logger.warning(f'{path} not loaded', exc_info=True)
+                QtWidgets.QMessageBox.critical(self, 'Load event library', f'{path} is not loaded: {e}')
+
+    def save_libraries(self):
+        """Saves all libraries with changed events."""
+        r = self.redvypr
+        for path in [self.library_box.itemData(i) for i in range(self.library_box.count())]:
+            if path and r.library_unsaved_of(path):
+                try:
+                    r.save_metadata_library(path)
+                except Exception as e:
+                    logger.warning(f'{path} not saved', exc_info=True)
+                    QtWidgets.QMessageBox.critical(self, 'Event library', f'{path} is not saved: {e}')
+        self.refresh()
+
+    def unload_library(self):
+        path = self.library_box.currentData()
+        if path and unload_with_question(self, self.redvypr, path):
+            self.refresh()
+
+
+def remove_with_question(parent, redvypr, found) -> bool:
+    """Removes events after a question. False if they stay."""
+    if not found:
+        return False
+    text = f'the event {found[0].name or found[0].num}' if len(found) == 1 else f'{len(found)} events'
+    if QtWidgets.QMessageBox.question(parent, 'Remove events', f'Remove {text} with the history?') != \
+            QtWidgets.QMessageBox.StandardButton.Yes:
+        return False
+    for event in found:
+        redvypr.remove_item(event.ref)
+    return True

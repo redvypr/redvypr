@@ -116,9 +116,7 @@ def test_same_choice_for_map_and_event_device(app, tmp_path):
     # a map in a dashboard has its configuration elsewhere: it uses the same library
     other = map_plot.MapPlotWidget(map_plot.ConfigMapPlot(), redvypr_device=types.SimpleNamespace(redvypr=r))
     assert other.events.active_library() == paths[1]
-    widget = eventdevice.redvyprdevicewidget
-    widget = next(w for w in [widget] + widget.findChildren(QtWidgets.QWidget) if hasattr(w, 'set_library'))
-    widget.set_library(paths[0])
+    eventdevice.redvyprdevicewidget.list.set_library(paths[0])
     assert plot.events.active_library() == other.events.active_library() == paths[0]
     other.unsubscribe()
     other.close()

@@ -106,9 +106,13 @@ def possible_libraries(redvypr) -> list:
                     if p not in first and metadata_sources.library_itemtypes(p) is None]
 
 
-def create_library(redvypr, path: str, name=None) -> str:
-    """Creates and loads an empty library for events only."""
-    return redvypr.create_metadata_library(path, itemtypes=[Event.ITEMTYPE], name=name)
+def create_library(redvypr, path: str, name=None, itemtypes=(Event.ITEMTYPE,)) -> str:
+    """Creates and loads an empty library, usually for events only. The events which are in no library go into it."""
+    free = [e.address for e in of_redvypr(redvypr) if redvypr.library_of(e.address) is None]
+    path = redvypr.create_metadata_library(path, itemtypes=list(itemtypes), name=name)
+    if free:
+        redvypr.set_entries_library(free, path)
+    return path
 
 
 def next_number(events: typing.Iterable[Event]) -> int:
@@ -195,6 +199,11 @@ def by_station(found: typing.Iterable[Event]) -> dict:
         if event.station:
             out.setdefault(event.station, []).append(event)
     return out
+
+
+def event_state(event) -> str:
+    """'planned' (without a start and an end), 'running' or 'done'."""
+    return 'running' if event.running else 'done' if event.tend is not None else 'planned'
 
 
 def station_state(found: typing.Iterable[Event]) -> str:

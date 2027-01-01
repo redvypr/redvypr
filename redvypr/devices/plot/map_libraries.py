@@ -37,12 +37,11 @@ class LibraryTool:
 
     def create(self, path, itemtypes):
         """Creates and loads an empty library for these item types, new stations and events go there."""
-        free = [e.address for e in events.of_redvypr(self.redvypr) if self.redvypr.library_of(e.address) is None]
-        path = self.redvypr.create_metadata_library(path, itemtypes=itemtypes)
         if EVENT in itemtypes:
-            if free:            # as in the device 'event'
-                self.redvypr.set_entries_library(free, path)
+            path = events.create_library(self.redvypr, path, itemtypes=itemtypes)
             self.map.events.set_active(path)
+        else:
+            path = self.redvypr.create_metadata_library(path, itemtypes=itemtypes)
         if STATION in itemtypes:
             self.map.stations.set_active(path)
         self._changed()
