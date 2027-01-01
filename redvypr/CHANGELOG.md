@@ -4,7 +4,9 @@ redvypr changelog
 
 ---
 
-## [unreleased] -
+## [0.9.25] - 2027-01-01
+
+The map, events and measurements are tested with simulated data, not yet in the field.
 
 ### Added
 - New device `map_plot` (Map), also in the dashboard: live tracks of positions on a map with shorelines
