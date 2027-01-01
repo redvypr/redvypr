@@ -103,7 +103,37 @@ Files outside of the project can be added in two ways:
 *Add map ...*
   A raster file (GeoTIFF, netCDF grid) as a layer of a map, which needs a device *Map* or a map in a dashboard.
 
+*Collect files ...*
+  Copies everything the project uses from outside into its folder, see below.
+
 Save the project afterwards.
+
+Collect files
+-------------
+
+Makes a project complete, e.g. for the archive or for another computer. A list shows all files the project uses outside of
+its folder, with their sizes, the sum of the chosen ones and the free space. *Copy into the project* copies them, and the
+project uses the copies from then on. The originals stay as they are. Save the project afterwards.
+
+- **Libraries** with the attachments of their items and the definitions of their item types. Changes have to be saved
+  before. A copy of a library in a git repository is not connected to it any more: later changes do not get there.
+- **Databases** and the files the devices read. A file that is used several times is copied once.
+- **Maps** with the files that belong to them (``.ovr``, ``.tfw`` ...), and further shorelines.
+- **Writers** with another folder write into ``data`` from then on. What SQLite writers have recorded elsewhere is in the
+  list as well, files of the other writers are not. Stop a writer before: while it is running it cannot be chosen.
+
+Not copied are databases on a server, missing files and folders with device modules, the list shows them in grey. If two
+files have the same name, one of them gets a number. If something fails or is cancelled, the copies are deleted and the
+project is as before. Devices that are running read the originals until they are started again.
+
+In Python:
+
+.. code-block:: python
+
+    from redvypr.project_collect import collect, make_plan
+
+    plan = make_plan(redvypr)
+    collect(redvypr, [entry for entry in plan if entry.possible])
 
 Measurements
 ------------

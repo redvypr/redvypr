@@ -1,7 +1,7 @@
 """
 The files a redvypr instance uses (libraries, databases, background maps, files of the devices), and adding new ones
 to it, as a link or as a copy in the folder of the project (redvypr.project). Without a gui, the window is
-redvypr.widgets.redvypr_files_widget.
+redvypr.widgets.redvypr_files_widget. Copying everything into the project at once is in redvypr.project_collect.
 
     for entry in list_files(redvypr):
         print(entry.kind, entry.name, entry.path, entry.state)
@@ -41,6 +41,7 @@ class FileEntry:
     remove: typing.Optional[typing.Callable] = None         # takes it out of redvypr, the file stays
     set_path: typing.Optional[typing.Callable] = None       # set_path(new path)
     output: bool = False            # redvypr writes there
+    folder: str = ''                # for a copy in the project, of a file of a device
 
     @property
     def missing(self) -> bool:
@@ -106,7 +107,7 @@ def _libraries(redvypr_instance) -> list:
 def _datasources(redvypr_instance) -> list:
     out = []
     for config in redvypr_instance.datasources:
-        entry = FileEntry(DATA, config.name, '', 'reading (plots)',
+        entry = FileEntry(DATA, config.name, '', 'reading (plots)', folder=project.DATA,
                           remove=lambda n=config.name: redvypr_instance.remove_datasource(n))
         if config.dbtype == 'sqlite':
             entry.path, entry.state = config.filepath, _state(config.filepath)
@@ -126,7 +127,7 @@ def _of_device(device) -> list:
             path = os.path.abspath(path)
             there = os.path.isdir(path) or os.path.isdir(os.path.dirname(path))
             out.append(FileEntry(KIND_OF_FOLDER.get(folder, OTHER), os.path.basename(path), path, f'{device.name} writes',
-                                 '' if there else 'missing folder', output=True))
+                                 '' if there else 'missing folder', output=True, folder=folder))
     for model, name, folder, _default in project.marked_fields(device.custom_config, project.PROJECT_FILE):
         value = getattr(model, name)
         for index, path in enumerate(value if isinstance(value, list) else [value]):
@@ -141,7 +142,7 @@ def _of_device(device) -> list:
                 config_changed(device)
             path_now = os.path.abspath(path)
             entry = FileEntry(KIND_OF_FOLDER.get(folder, OTHER), getattr(model, 'name', '') or os.path.basename(path_now),
-                              path_now, f'{device.name} reads', _state(path_now), set_path=set_path)
+                              path_now, f'{device.name} reads', _state(path_now), set_path=set_path, folder=folder)
             rasters = next((c.rasters for c in _map_configs(device) if any(r is model for r in c.rasters)), None)
             if rasters is not None:
                 def remove(model=model, rasters=rasters):
@@ -255,6 +256,22 @@ def _copy_sqlite(source: str, target: str, report):
         origin.close()
 
 
+def _files_to_copy(source: str) -> list:
+    """The files of a folder relative to it, without .git. [''] for a file."""
+    if not os.path.isdir(source):
+        return ['']
+    files = []
+    for folder, folders, names in os.walk(source):
+        folders[:] = [f for f in folders if f != '.git']
+        files += [os.path.relpath(os.path.join(folder, n), source) for n in names if n != '.git']
+    return files
+
+
+def copy_size(source: str) -> int:
+    """Bytes copy_path() copies."""
+    return sum(os.path.getsize(os.path.join(source, f) if f else source) for f in _files_to_copy(source))
+
+
 def copy_path(source: str, target: str, progress=None):
     """
     Copies a file or a folder (without .git) to a target which does not exist. progress(text, done, total) may raise
@@ -262,14 +279,8 @@ def copy_path(source: str, target: str, progress=None):
     """
     if os.path.exists(target):
         raise FileExistsError(f'{target} exists already')
-    files = []
-    if os.path.isdir(source):
-        for folder, folders, names in os.walk(source):
-            folders[:] = [f for f in folders if f != '.git']
-            files += [os.path.relpath(os.path.join(folder, n), source) for n in names if n != '.git']
-    else:
-        files = ['']
-    size = sum(os.path.getsize(os.path.join(source, f) if f else source) for f in files)
+    files = _files_to_copy(source)
+    size = copy_size(source)
     copied = 0
 
     def report(number):
@@ -278,7 +289,7 @@ def copy_path(source: str, target: str, progress=None):
         if progress is not None:
             progress(f'Copying {os.path.basename(source)} [MB]', round(copied / 1e6), round(size / 1e6))
     part = target + '.part'
-    _delete(part)
+    delete_copy(part)
     try:
         if os.path.isdir(source):
             os.makedirs(part)
@@ -288,12 +299,12 @@ def copy_path(source: str, target: str, progress=None):
             (_copy_sqlite if _is_sqlite(a) else _copy_plain)(a, b, report)
         os.rename(part, target)
     except BaseException:
-        _delete(part)
+        delete_copy(part)
         raise
 
 
-def _delete(path: str):
-    """Only for what was written here."""
+def delete_copy(path: str):
+    """Only for what was written by redvypr."""
     if os.path.isdir(path):
         shutil.rmtree(path, ignore_errors=True)
     elif os.path.exists(path):

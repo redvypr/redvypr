@@ -106,12 +106,15 @@ class FilesWidget(QtWidgets.QWidget):
         self.locate_button = button('Locate ...', 'fa5s.search', self.locate, 'Another path for the selected file')
         self.remove_button = button('Remove', 'fa5s.minus', self.remove, 'redvypr does not use it any more, the file stays')
         self.folder_button = button('Open folder', 'fa5s.folder-open', self.open_folder)
+        self.collect_button = button('Collect files ...', 'fa5s.box', self.collect, 'Copies what is outside of the project '
+                                                                                  'into it')
         self.git_button = button('Git ...', 'fa5b.git-alt', self.open_git, 'Commit, pull and push of the libraries')
         self.refresh_button = button('Refresh', 'fa5s.sync', self.refresh)
         add, edit = QtWidgets.QHBoxLayout(), QtWidgets.QHBoxLayout()
         for b in (self.library_button, self.data_button, self.map_button):
             add.addWidget(b)
         add.addStretch()
+        add.addWidget(self.collect_button)
         add.addWidget(self.git_button)
         add.addWidget(self.refresh_button)
         for b in (self.locate_button, self.remove_button, self.folder_button):
@@ -156,6 +159,7 @@ class FilesWidget(QtWidgets.QWidget):
             top.setExpanded(True)
         for column in range(len(COLUMNS)):
             self.tree.resizeColumnToContents(column)
+        self.collect_button.setEnabled(current is not None)
         self.map_button.setEnabled(bool(project_files.maps_of(self.redvypr)))
         self.map_button.setToolTip('A raster file as a layer of a map' if self.map_button.isEnabled() else
                                    'Add a device "Map" first')
@@ -325,6 +329,30 @@ class FilesWidget(QtWidgets.QWidget):
             for path in paths:
                 project_files.add_map(path, chosen[1], chosen[2], self.redvypr, copy=copy, progress=progress)
         self.run('Add map', add, f'Added to {chosen[0]}.')
+
+    def collect(self):
+        """Copies what the project uses from outside into it, after a dialog with the sizes."""
+        from redvypr import project_collect
+        from redvypr.widgets.redvypr_collect_widget import CollectDialog
+        try:
+            with LoadProgress(self, 'Collect files') as progress:
+                plan = project_collect.make_plan(self.redvypr, progress)
+        except LoadCancelled:
+            return
+        except Exception as e:
+            logger.warning('no list of the files', exc_info=True)
+            self.say(f'Collect files: {e}', warning=True)
+            return
+        if not plan:
+            self.say('Everything the project uses is in its folder already.')
+            return
+        dialog = CollectDialog(plan, project_collect.free_space(self.redvypr), self)
+        if not dialog.exec():
+            return
+        result = self.run('Collect files', lambda progress: project_collect.collect(self.redvypr, dialog.chosen(), progress),
+                          'The project uses its own files now, the originals are still there.')
+        if result is not None and result.restart:
+            self.say(f'{self.message.text()} Start again to use the copies: {", ".join(result.restart)}.')
 
     # --- the selected one ---
     def locate(self):

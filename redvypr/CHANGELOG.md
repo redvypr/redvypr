@@ -17,6 +17,8 @@ redvypr changelog
   of them are missing, and another path for them. Libraries, databases and maps are added here, linked or copied into the
   project.
 - Git: a new repository of libraries from a server, *New from server ...* in the git window (before only from a bundle).
+- *Collect files ...* in the window *Files* copies everything a project uses from outside (libraries with attachments,
+  databases, maps, files of the devices) into its folder, after a list with the sizes (`redvypr.project_collect`).
 - Measurements: *Data ...* in the list of events checks whether the datastreams were recorded completely (gaps, range of the
   values) and exports them as netCDF, CSV or Excel into the folder `exports` of the project (`redvypr.measurement_data`).
 - Replay of a part of a SQLite database: the packets are found with the index instead of reading the whole table.

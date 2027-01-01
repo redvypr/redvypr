@@ -319,6 +319,8 @@ class initDeviceWidget(QtWidgets.QWidget):
         self.folderbtn   = QtWidgets.QPushButton("Folder")
         self.config_widgets.append(self.folderbtn)
         self.folderbtn.clicked.connect(self.get_datafolder)
+        # the folder can be changed in the window "Files"
+        self.device.config_changed_signal.connect(lambda: self.folder_text.setText(self.device.custom_config.datafolder))
         
         # The rest
         #self.conbtn = QtWidgets.QPushButton("Connect logger to devices")

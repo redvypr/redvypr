@@ -49,7 +49,7 @@ def has_period(event) -> bool:
 
 
 # --- where the data are ---
-def _files_of_writer(config) -> list:
+def files_of_writer(config) -> list:
     """The files a SQLite writer has written with its present configuration."""
     folder, name = os.path.split(os.path.abspath(config.filepath))
     stem, extension = os.path.splitext(name)
@@ -88,7 +88,7 @@ def candidates(redvypr) -> typing.List[DataSourceConfig]:
         custom = entry['device'].custom_config
         database = getattr(custom, 'database', None)
         if getattr(database, 'dbtype', None) == 'sqlite' and hasattr(database, 'file_format'):
-            for path in _files_of_writer(database):
+            for path in files_of_writer(database):
                 add_file(path)
         elif getattr(database, 'dbtype', None) == 'timescaledb':
             add(DataSourceConfig(name=entry['device'].name, dbtype='timescaledb', host=database.host, port=database.port,

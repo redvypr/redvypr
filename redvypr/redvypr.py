@@ -2333,6 +2333,46 @@ class Redvypr(QtCore.QObject):
         self.load_metadata_library(path)
         return path
 
+    def move_metadata_library(self, path: str, new_path: str):
+        """
+        Uses new_path, a copy of the loaded library path with the same content, instead of it from now on. Nothing is
+        read or written. The entries get the name of the copy as their source if it has another one.
+        """
+        if path not in self.metadata_libraries:
+            raise ValueError(f'the library {path} is not loaded')
+        libraries = [new_path if p == path else p for p in self.metadata_libraries]
+        old_names, names = self.library_names(), redvypr_metadata_sources.library_names(libraries)
+        renamed = {f'library:{old_names[old]}': f'library:{names[new]}'
+                   for old, new in zip(self.metadata_libraries, libraries) if old_names[old] != names[new]}
+        self.metadata_libraries[:] = libraries
+        if path in self._library_members:
+            self._library_members[new_path] = self._library_members.pop(path)
+        for address, (library, fingerprint) in list(self._library_saved.items()):
+            if library == path:
+                self._library_saved[address] = (new_path, fingerprint)
+        for address, library in list(self._library_targets.items()):
+            if library == path:
+                self._library_targets[address] = new_path
+        if not renamed:
+            return
+        changed = {}
+        for address, entries in self._copy_metadata().items():
+            different = False
+            for entry in entries:
+                sources = redvypr_metadata_sources.sources_of(entry.get('constraints'))
+                new = [renamed.get(s, s) for s in sources]
+                if new != sources:
+                    entry['constraints']['source'] = new if len(new) > 1 else new[0]
+                    different = True
+            if different:
+                changed[address] = entries
+        if changed:
+            datapacket = redvypr.data_packets.commandpacket(command='reply')
+            datapacket['_metadata_remove'] = {a: {'keys': [], 'mode': 'exact'} for a in changed}
+            datapacket['_metadata'] = changed
+            self.redvyprqueue.put(datapacket)
+            self.redvyprreplyqueue.get()
+
     def library_unsaved_of(self, path: str) -> list:
         """The addresses of a library which are changed, new or removed since it was saved."""
         unsaved = set(self.library_unsaved())

@@ -260,6 +260,7 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetSimple):
         self.startbutton.disconnect()
         self.startbutton.clicked.connect(self.start_clicked)
         self.layout.addLayout(layout)
+        self.device.config_changed_signal.connect(self.update_filenamelist)     # e.g. other paths
 
         self.statustimer_2 = QtCore.QTimer()
         self.statustimer_2.timeout.connect(self.update_status)

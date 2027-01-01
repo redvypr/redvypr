@@ -1061,6 +1061,7 @@ class initDeviceWidget(QtWidgets.QWidget):
         self.label.setStyleSheet(''' font-size: 24px; font: bold''')
 
         self.file_config = FileReplayConfigWidget(self.device.custom_config)
+        self.device.config_changed_signal.connect(self.file_config.update_filenamelist)    # e.g. other paths
         self.file_config.speedupChanged.connect(self.speedup_changed_live)
 
         self.startbtn = QtWidgets.QPushButton("Start replay")

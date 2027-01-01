@@ -284,6 +284,9 @@ class RedvyprDeviceWidget(QtWidgets.QWidget):
         self.db_config_widget = SqliteConfigWidget(initial_config=self.device.custom_config.database)
         self.layout_device.addWidget(self.db_config_widget)
         self.db_config_widget.db_config_changed.connect(self.dbfile_config_changed)
+        # the path can be changed in the window "Files"
+        self.device.config_changed_signal.connect(
+            lambda: self.db_config_widget.path_edit.setText(self.device.custom_config.database.filepath))
 
         self.layout_device.addWidget(self.startstop, alignment=QtCore.Qt.AlignBottom)
         self.tabwidget.addTab(self.device_widget,'Init/Start/Stop')
