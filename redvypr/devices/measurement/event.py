@@ -1,5 +1,4 @@
 import datetime
-import math
 import os
 from PyQt6 import QtWidgets, QtCore, QtGui
 import logging
@@ -7,16 +6,14 @@ import sys
 
 from redvypr.device import RedvyprDeviceCustomConfig, RedvyprDevice
 from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetStartonly
-from redvypr.widgets.redvypr_address_widget import RedvyprAddressWidget
+from redvypr.widgets.redvypr_events_widget import EventEditor
 from redvypr.redvypr_datadict import check_for_command
 from redvypr.widgets.redvypr_items_widget import LIBRARY_FILTER, unload_with_question
 from .event_definitions import EventBaseConfig
 import pydantic
 import typing
 import qtawesome
-import re
-from redvypr import events, geodesy, stations
-from redvypr.redvypr_address import RedvyprAddress
+from redvypr import events, stations
 
 logging.basicConfig(stream=sys.stderr)
 logger = logging.getLogger('redvypr.device.event')
@@ -162,403 +159,6 @@ class EventTableModel(QtCore.QAbstractTableModel):
         self.beginResetModel()
         self.event_list = list(event_list)
         self.endResetModel()
-
-def to_qdatetime(t: datetime.datetime) -> QtCore.QDateTime:
-    return QtCore.QDateTime.fromSecsSinceEpoch(math.floor(t.timestamp()), QtCore.Qt.TimeSpec.UTC)
-
-
-class TimeControl(QtWidgets.QWidget):
-    """A time (UTC) or none, set by hand or by a datastream."""
-    changed = QtCore.pyqtSignal()
-    live_changed = QtCore.pyqtSignal()
-    UNITS = {'s': 1, 'min': 60, 'h': 3600, 'days': 86400}
-
-    def __init__(self, choose_address, parent=None):
-        super().__init__(parent)
-        self._given = None              # the time as it was set, with the fractions of the second
-        self.check_use = QtWidgets.QCheckBox('Use')
-        self.edit = QtWidgets.QDateTimeEdit(calendarPopup=True)
-        self.edit.setTimeSpec(QtCore.Qt.TimeSpec.UTC)
-        self.edit.setDisplayFormat("yyyy-MM-dd HH:mm:ss 'UTC'")
-        self.step = QtWidgets.QDoubleSpinBox(minimum=0, maximum=9999, value=10)
-        self.step.setFixedWidth(100)
-        self.unit = QtWidgets.QComboBox()
-        self.unit.addItems(list(self.UNITS))
-        self.earlier, self.later = QtWidgets.QPushButton('-'), QtWidgets.QPushButton('+')
-        self.now = QtWidgets.QPushButton('Now')
-        self.check_live = QtWidgets.QCheckBox('Auto update')
-        self.check_live.setToolTip('The time is the one of the datastream until the event is saved')
-        self.address = QtWidgets.QLineEdit('t@')
-        self.choose = QtWidgets.QPushButton('Datastream')
-        layout = QtWidgets.QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
-        for widget in (self.check_use, self.step, self.unit, self.earlier, self.later, self.edit, self.now,
-                       self.check_live, self.address, self.choose):
-            layout.addWidget(widget)
-        self.earlier.clicked.connect(lambda: self._shift(-1))
-        self.later.clicked.connect(lambda: self._shift(1))
-        self.now.clicked.connect(lambda: self.set_time(datetime.datetime.now(datetime.timezone.utc)))
-        self.choose.clicked.connect(lambda: choose_address(self.address))
-        self.check_use.toggled.connect(self._use_toggled)
-        self.check_live.toggled.connect(self._live_toggled)
-        self.address.editingFinished.connect(self.live_changed)
-        self.edit.dateTimeChanged.connect(lambda _t: self.changed.emit())
-        self._enable()
-
-    @property
-    def live(self) -> bool:
-        return self.check_use.isChecked() and self.check_live.isChecked()
-
-    @property
-    def time(self) -> typing.Optional[datetime.datetime]:
-        if not self.check_use.isChecked():
-            return None
-        if self._given is not None and to_qdatetime(self._given) == self.edit.dateTime():
-            return self._given
-        return datetime.datetime.fromtimestamp(self.edit.dateTime().toSecsSinceEpoch(), datetime.timezone.utc)
-
-    def set_time(self, t: typing.Optional[datetime.datetime]):
-        """None: no time."""
-        self.check_use.setChecked(t is not None)
-        if t is not None:
-            self._given = t
-            self.edit.setDateTime(to_qdatetime(t))
-
-    def _shift(self, sign):
-        self.edit.setDateTime(self.edit.dateTime().addSecs(int(sign * self.step.value() * self.UNITS[self.unit.currentText()])))
-
-    def _use_toggled(self, on):
-        if on and self._given is None:      # not the year 2000
-            self.set_time(datetime.datetime.now(datetime.timezone.utc))
-        if not on:
-            self.check_live.setChecked(False)
-        self._enable()
-        self.changed.emit()
-
-    def _live_toggled(self, _on):
-        self._enable()
-        self.live_changed.emit()
-
-    def _enable(self):
-        use, live = self.check_use.isChecked(), self.check_live.isChecked()
-        for widget in (self.step, self.unit, self.earlier, self.later, self.edit, self.now):
-            widget.setEnabled(use and not live)
-        for widget in (self.check_live, self.address, self.choose):
-            widget.setEnabled(use)
-
-
-class EventConfigEditor(QtWidgets.QWidget):
-    """
-    The fields of an event. Only a new event takes position and start from the datastreams by itself,
-    an existing one keeps its values until 'Auto update' is switched on.
-    """
-    config_updated = QtCore.pyqtSignal(object)
-    request_close = QtCore.pyqtSignal()
-
-    def __init__(self, config: events.Event, parent=None, device=None, new=False):
-        super().__init__(parent)
-        self.device = device
-        self.new = new
-        self.config = config.model_copy()       # changes can be discarded
-        self._given = {}                        # position edit -> (text, value): not rounded if not edited
-        self.setup_ui()
-        self.load_config_into_ui()
-        for control in self.times:
-            control.live_changed.connect(self.update_live)
-        self.check_live.toggled.connect(self._live_position_toggled)
-        for edit in self.address_edits:
-            edit.editingFinished.connect(self.update_live)
-        if self.device is not None:
-            self.device.new_data.connect(self.new_data)
-        if new:
-            self.begin_live()
-        self._live_position_toggled()
-
-    def setup_ui(self):
-        self.main_layout = QtWidgets.QVBoxLayout(self)
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-        content = QtWidgets.QWidget()
-        self.layout = QtWidgets.QVBoxLayout(content)
-
-        base_group = QtWidgets.QGroupBox('Basic Event Metadata')
-        self.base_form = QtWidgets.QFormLayout(base_group)
-        self.edit_name = QtWidgets.QLineEdit()
-        self.combo_type = QtWidgets.QComboBox(editable=True)
-        self.combo_type.addItems(events.EVENT_TYPES)
-        self.edit_num = QtWidgets.QSpinBox(minimum=0, maximum=99999)
-        self.edit_description = QtWidgets.QLineEdit()
-        self.base_form.addRow('Event Name:', self.edit_name)
-        self.base_form.addRow('Event Type:', self.combo_type)
-        self.base_form.addRow('Event Number:', self.edit_num)
-        self.base_form.addRow('Description:', self.edit_description)
-        self.layout.addWidget(base_group)
-
-        self.time_sec, time_content = self.create_section('Time && Duration', checked=True)
-        form = QtWidgets.QFormLayout(time_content)
-        self.start = TimeControl(self.choose_address)
-        self.end = TimeControl(self.choose_address)
-        self.times = (self.start, self.end)
-        form.addRow('Start:', self.start)
-        form.addRow('End:', self.end)
-        self.layout.addWidget(self.time_sec)
-
-        self.stations = stations.of_redvypr(self.device.redvypr) if self.device is not None else []
-        self.station_box = QtWidgets.QComboBox()
-        self.station_box.addItem('', None)
-        for station in self.stations:
-            self.station_box.addItem(station.id, station.id)
-        self.station_box.currentIndexChanged.connect(self.update_station)
-        self.use_nearest = QtWidgets.QPushButton('Use the nearest')
-        self.use_nearest.clicked.connect(lambda: self.set_station(self.nearest.id))
-        self.nearest = None
-        self.station_text = QtWidgets.QLabel()
-
-        self.loc_sec, loc_content = self.create_section('Location && Coordinates', checked=True)
-        self.location_form = form = QtWidgets.QFormLayout(loc_content)
-        self.edit_loc = QtWidgets.QLineEdit()
-        self.edit_lat = QtWidgets.QLineEdit(placeholderText='54.5083 or 54 30.5 N, empty: unknown')
-        self.edit_lon = QtWidgets.QLineEdit(placeholderText='12.25 or 12 15 E, empty: unknown')
-        for edit in (self.edit_lat, self.edit_lon):
-            edit.textChanged.connect(self.update_station)
-        self.check_live = QtWidgets.QCheckBox('Auto update')
-        self.check_live.setToolTip('The position is the one of the datastreams until the event is saved')
-        self.address_lat, self.address_lon = QtWidgets.QLineEdit('lat@'), QtWidgets.QLineEdit('lon@')
-        self.address_edits = (self.address_lat, self.address_lon)
-        row = QtWidgets.QHBoxLayout()
-        row.addWidget(self.station_box, 1)
-        row.addWidget(self.station_text, 1)
-        row.addWidget(self.use_nearest)
-        form.addRow('Station:', row)
-        form.addRow('Location Label:', self.edit_loc)
-        form.addRow('Latitude:', self.edit_lat)
-        form.addRow('Longitude:', self.edit_lon)
-        form.addRow('', self.check_live)
-        for label, edit in (('Datastream latitude:', self.address_lat), ('Datastream longitude:', self.address_lon)):
-            row = QtWidgets.QHBoxLayout()
-            button = QtWidgets.QPushButton('Datastream')
-            button.clicked.connect(lambda _c=False, e=edit: self.choose_address(e))
-            row.addWidget(edit, 1)
-            row.addWidget(button)
-            form.addRow(label, row)
-        self.layout.addWidget(self.loc_sec)
-
-        self.layout.addStretch()
-        scroll.setWidget(content)
-        self.main_layout.addWidget(scroll)
-
-        self.message = QtWidgets.QLabel(wordWrap=True)
-        self.message.setStyleSheet('color: red')
-        self.main_layout.addWidget(self.message)
-        buttons = QtWidgets.QHBoxLayout()
-        self.save_next_btn = QtWidgets.QPushButton('Apply && Next')
-        self.save_next_btn.setIcon(qtawesome.icon('fa5s.redo-alt'))
-        self.save_next_btn.setToolTip('Save the event and continue with a new one with the next number')
-        self.save_next_btn.clicked.connect(lambda: self.save_to_config(close_after=False))
-        self.save_btn = QtWidgets.QPushButton('Apply && Save Event')
-        self.save_btn.setIcon(qtawesome.icon('fa5s.check'))
-        self.save_btn.setStyleSheet('font-weight: bold;')
-        self.save_btn.clicked.connect(lambda: self.save_to_config(close_after=True))
-        buttons.addStretch()
-        buttons.addWidget(self.save_next_btn)
-        buttons.addWidget(self.save_btn)
-        self.main_layout.addLayout(buttons)
-
-    def create_section(self, title: str, checked: bool = False):
-        """A group box whose content is hidden if it is not checked."""
-        group = QtWidgets.QGroupBox(title)
-        group.setCheckable(True)
-        group.setChecked(checked)
-        layout = QtWidgets.QVBoxLayout(group)
-        content = QtWidgets.QWidget()
-        content.setVisible(checked)
-        layout.addWidget(content)
-        group.toggled.connect(content.setVisible)
-        return group, content
-
-    # --- fields ---
-    def load_config_into_ui(self):
-        self.edit_name.setText(self.config.name or '')
-        self.combo_type.setCurrentText(self.config.eventtype)
-        self.edit_num.setValue(self.config.num)
-        self.edit_description.setText(self.config.description or '')
-        self.start.set_time(self.config.tstart)
-        self.end.set_time(self.config.tend)
-        self.edit_loc.setText(self.config.location or '')
-        self.set_station(self.config.station)
-        self.set_position(self.config.lat, self.config.lon)
-        self.update_station()
-
-    def set_station(self, name):
-        if name and self.station_box.findData(name) < 0:        # removed, or its library is not loaded
-            self.station_box.addItem(f'{name} (not known)', name)
-        self.station_box.setCurrentIndex(max(self.station_box.findData(name), 0) if name else 0)
-
-    def linked(self, event):
-        """The event at the chosen station. The same station as before keeps its position of that time."""
-        name = self.station_box.currentData()
-        if name == self.config.station:
-            return event
-        return events.link_station(event, next((s for s in self.stations if s.id == name), None))
-
-    def update_station(self, *_args):
-        """Distance to the chosen station, and the suggestion of the nearest one."""
-        position, name = self.position, self.station_box.currentData()
-        self.nearest, text = None, ''
-        if position is not None:
-            distance = events.distance_to_station(self.linked(self.config.model_copy(
-                update={'lat': position[0], 'lon': position[1]})))
-            if distance is not None:
-                text = f'{geodesy.format_distance(distance)} from here'
-            self.nearest, distance = events.nearest_station(self.stations, position)
-            if self.nearest is not None and self.nearest.id == name:
-                self.nearest = None
-            if self.nearest is not None:
-                text += (', nearest: ' if text else 'Nearest: ') + f'{self.nearest.id}, {geodesy.format_distance(distance)}'
-        self.station_text.setText(text)
-        self.use_nearest.setEnabled(self.nearest is not None)
-
-    def set_position(self, lat=None, lon=None):
-        for edit, value in ((self.edit_lat, lat), (self.edit_lon, lon)):
-            edit.setText('' if value is None else f'{value:.6f}')
-            self._given[edit] = edit.text(), value
-
-    def _angle(self, edit, axis):
-        text, value = self._given.get(edit, ('', None))
-        if edit.text() == text:
-            return value
-        return geodesy.parse_angle(edit.text(), axis) if edit.text().strip() else None
-
-    @property
-    def position(self) -> typing.Optional[tuple]:
-        """(lat, lon), None if they are not complete."""
-        try:
-            lat, lon = self._angle(self.edit_lat, 'lat'), self._angle(self.edit_lon, 'lon')
-        except ValueError:
-            return None
-        return None if lat is None or lon is None else (lat, lon)
-
-    def fields(self) -> dict:
-        """The values of the widgets, ValueError if they are not valid."""
-        lat, lon = self._angle(self.edit_lat, 'lat'), self._angle(self.edit_lon, 'lon')
-        if (lat is None) != (lon is None):
-            raise ValueError('A position needs latitude and longitude')
-        start, end = self.start.time, self.end.time
-        if start is not None and end is not None and end < start:
-            raise ValueError('The end is before the start')
-        return {'name': self.edit_name.text().strip() or None, 'eventtype': self.combo_type.currentText(), 'num': self.edit_num.value(),
-                'description': self.edit_description.text().strip() or None, 'tstart': start, 'tend': end,
-                'location': self.edit_loc.text().strip() or None, 'lat': lat, 'lon': lon}
-
-    def save_to_config(self, close_after: bool = True):
-        """Validates the values and emits the event."""
-        try:
-            values = {**self.config.model_dump(), **self.fields()}
-            event = self.linked(type(self.config).model_validate(values))
-        except ValueError as e:         # also the ValidationError of pydantic
-            self.message.setText(str(e))
-            return
-        self.message.setText('')
-        self.config_updated.emit(event)
-        if close_after:
-            self.request_close.emit()
-        else:
-            self._prepare_next_event(event)
-
-    def _prepare_next_event(self, saved):
-        """A new event with the next number, the other fields as in the last one."""
-        number = saved.num + 1
-        name = re.sub(rf'(?<!\d)0*{saved.num}$', lambda m: str(number).zfill(len(m.group())), saved.name or '')
-        kept = saved.model_dump(exclude={'id', 'uuid', 'tstart', 'tend', 'lat', 'lon', 'lat_end', 'lon_end', 'tcreated', 'tmodified', 'attachments',
-                                        'station', 'station_lat', 'station_lon'})
-        self.config = events.new_event(**{**kept, 'num': number, 'name': name})
-        self.new = True
-        self.load_config_into_ui()
-        self.begin_live()
-        self.edit_name.setFocus()
-        self.edit_name.selectAll()
-
-    # --- values of the datastreams ---
-    def begin_live(self):
-        """Position and start of a new event follow the datastreams."""
-        self.start.set_time(self.start.time or datetime.datetime.now(datetime.timezone.utc))
-        self.start.check_live.setChecked(True)
-        self.check_live.setChecked(True)
-
-    def _live_position_toggled(self, *_args):
-        for edit in (self.edit_lat, self.edit_lon):
-            edit.setReadOnly(self.check_live.isChecked())
-        self.update_live()
-
-    def live_addresses(self) -> list:
-        texts = [e.text() for e in self.address_edits] if self.check_live.isChecked() else []
-        texts += [control.address.text() for control in self.times if control.live]
-        out = []
-        for text in texts:
-            try:
-                out.append(RedvyprAddress(text))
-            except Exception:
-                self.message.setText(f'{text} is not an address')
-        return out
-
-    def update_live(self, *_args):
-        if self.device is not None:
-            self.device.set_live_addresses(self, self.live_addresses())
-
-    def stop(self):
-        """To be called before the editor is deleted."""
-        if self.device is not None:
-            self.device.set_live_addresses(self, [])
-            try:
-                self.device.new_data.disconnect(self.new_data)
-            except (TypeError, RuntimeError):       # not connected any more
-                pass
-
-    def choose_address(self, edit):
-        """Fills an address edit with a datastream."""
-        chooser = self._chooser = RedvyprAddressWidget(device=self.device, redvypr=self.device.redvypr)
-
-        def chosen(address_dict):
-            edit.setText(address_dict['datastream_address'].to_address_string())
-            self.update_live()
-        chooser.apply.connect(chosen)
-        chooser.show()
-
-    def new_data(self, data_list):
-        for data in data_list:
-            if self.check_live.isChecked():
-                lat = self._number(self.address_lat.text(), data)
-                lon = self._number(self.address_lon.text(), data)
-                if lat is not None or lon is not None:
-                    old_lat, old_lon = self._given[self.edit_lat][1], self._given[self.edit_lon][1]
-                    self.set_position(old_lat if lat is None else lat, old_lon if lon is None else lon)
-            for control in self.times:
-                if control.live:
-                    t = self._value(control.address.text(), data)
-                    if isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t):
-                        t = datetime.datetime.fromtimestamp(t, datetime.timezone.utc)
-                    if isinstance(t, datetime.datetime):
-                        control.set_time(t if t.tzinfo is not None else t.replace(tzinfo=datetime.timezone.utc))
-
-    @staticmethod
-    def _value(address, data):
-        """The value of an address in a packet, None if it is not in there."""
-        try:
-            address = RedvyprAddress(address)
-            return address(data) if address.matches(data) else None
-        except Exception:
-            return None
-
-    @classmethod
-    def _number(cls, address, data):
-        value = cls._value(address, data)
-        try:
-            return float(value) if math.isfinite(value) else None
-        except (TypeError, ValueError):
-            return None
-
 
 #
 #
@@ -815,10 +415,8 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
     # --- Measurement Logic ---
 
     def open_event_widget(self, new=False):
-        """Öffnet den EventConfigEditor in einem neuen Tab."""
+        """Opens the form of an event in a new tab."""
         if new:
-            # Erstelle ein neues Event-Objekt mit Standardwerten
-            # Wir berechnen die nächste Nummer basierend auf der Liste
             next_num = events.next_number(self.event_model.event_list)
             event_to_edit = events.new_event(name=f"New Event {next_num}", num=next_num)
         else:
@@ -830,12 +428,10 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
                 return
             event_to_edit = self.event_model.event_list[index.row()]
 
-        # Den Editor instanziieren (wir nutzen die Klasse von vorhin)
-        editor = EventConfigEditor(config=event_to_edit, device=self.device, new=new)
+        editor = EventEditor(event_to_edit, redvypr=self.device.redvypr, device=self.device, new=new)
 
         # Signale verbinden
-        editor.config_updated.connect(
-            self.on_event_config_updated)
+        editor.saved.connect(self.save_event)
         editor.request_close.connect(lambda: self.close_active_editor_tab(editor))
 
         # Icon und Titel festlegen
@@ -846,9 +442,9 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
         new_tab_index = self.tabs.addTab(editor, icon, title)
         self.tabs.setCurrentIndex(new_tab_index)
 
-    def on_event_config_updated(self, event):
+    def save_event(self, event, library=None):
         """Writes a new or changed event into the metadata."""
-        events.add(self.device.redvypr, event)
+        events.save(self.device.redvypr, event, library)
         self.refresh()
 
     def close_active_editor_tab(self, widget):

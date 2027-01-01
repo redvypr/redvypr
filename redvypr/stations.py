@@ -57,6 +57,9 @@ def in_storage(storage: dict) -> typing.List[Station]:
             if isinstance(s, Station) and s.position is not None]
 
 
+NO_LIBRARY = 'no library, only in the configuration'
+
+
 def same_path(a, b) -> bool:
     return bool(a) == bool(b) and os.path.normcase(os.path.abspath(a or '.')) == os.path.normcase(os.path.abspath(b or '.'))
 

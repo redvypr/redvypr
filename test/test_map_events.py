@@ -48,20 +48,25 @@ def menu(plot, lat, lon):
     return {a.text(): a for a in plot.events.menu.actions()}
 
 
+def save(dialog):
+    dialog.event = None
+    dialog.editor.save()
+
+
 def answer(monkeypatch, fill):
     """The dialogs are filled in and accepted."""
     def execute(dialog):
-        fill(dialog)
-        dialog.accept()
+        fill(dialog.editor)
+        save(dialog)
         return dialog.event is not None
     monkeypatch.setattr(map_events.EventDialog, 'exec', execute)
 
 
 def test_new_event_here(r, plot, monkeypatch):
     def fill(d):
-        d.name.setText('Buoy lost')
-        d.comment.setPlainText('seen <last>')
-        d.type.setCurrentText('mooring')
+        d.edit_name.setText('Buoy lost')
+        d.edit_comment.setPlainText('seen <last>')
+        d.combo_type.setCurrentText('mooring')
     answer(monkeypatch, fill)
     menu(plot, 55, 10)['New event here ...'].trigger()
     event, = events.of_redvypr(r)
@@ -73,7 +78,10 @@ def test_new_event_here(r, plot, monkeypatch):
     assert 'running since' in tool.text_at(*here) and 'seen &lt;last&gt;' in tool.details(event)
     assert tool.clicked(*here) and not tool.clicked(*at(plot, 57, 15))
     # the next one: number and type
-    assert map_events.EventDialog(tool).name.text() == 'Event 2' and tool.last_type == 'mooring'
+    shown = []
+    monkeypatch.setattr(map_events.EventDialog, 'exec', lambda d: shown.append(d.editor.edit_name.text()))
+    tool.new_dialog()
+    assert shown == ['Event 2'] and tool.last_type == 'mooring' and len(events.of_redvypr(r)) == 1
     # its own menu
     menu(plot, 55, 10)
     actions = {a.text(): a for a in tool.event_menu.actions()}
@@ -115,11 +123,12 @@ def test_event_at_the_ship(r, plot, monkeypatch):
 def test_station_is_offered_and_shows_the_event(r, plot, monkeypatch):
     r.add_items([stations.new_station('TF1', 55, 10), stations.new_station('Far', 58, 20)])
     plot.stations.refresh()
-    dialog = map_events.EventDialog(plot.events, position=(55.005, 10))
-    assert 'TF1' in dialog.nearest.text() and not dialog.nearest.isHidden() and dialog.station.currentData() is None
-    dialog.nearest.click()
-    assert dialog.station.currentData() == 'TF1' and dialog.nearest.isHidden()
-    dialog.accept()
+    dialog = plot.events.dialog(events.new_event(lat=55.005, lon=10, tstart=T0), new=True)
+    editor = dialog.editor
+    assert 'TF1' in editor.use_nearest.text() and not editor.use_nearest.isHidden() and editor.station_box.currentData() is None
+    editor.use_nearest.click()
+    assert editor.station_box.currentData() == 'TF1' and editor.use_nearest.isHidden()
+    save(dialog)
     event = plot.events.add(dialog.event)
     assert (event.station, event.station_lat, event.station_lon) == ('TF1', 55, 10)
     # the station shows it, without the station the event has its own symbol
@@ -135,8 +144,8 @@ def test_station_is_offered_and_shows_the_event(r, plot, monkeypatch):
     plot.events._set('show_events', True)
     # the planned position stays if the station moves
     plot.stations.add(stations.new_station('TF1', 55.1, 10))
-    dialog = map_events.EventDialog(plot.events, event=event)
-    dialog.accept()
+    dialog = plot.events.dialog(event)
+    save(dialog)
     assert dialog.event.station_lat == 55
 
 
@@ -144,37 +153,37 @@ def test_edit(r, plot):
     old = events.new_event(num=7, name='Net', tstart=T0, tend=T0 + datetime.timedelta(hours=2), lat=54.123456789, lon=11,
                            lat_end=54.2, lon_end=11.1, platform='Ship', contacts=['A'], note='extra')
     old = plot.events.add(old)
-    dialog = map_events.EventDialog(plot.events, event=old)
-    dialog.accept()
+    dialog = plot.events.dialog(old)
+    save(dialog)
     assert dialog.event == old                              # nothing is lost or rounded
-    dialog.state.setCurrentIndex(dialog.state.findData('moment'))
-    dialog.accept()
+    dialog.editor.end.set_mode('moment')
+    save(dialog)
     assert dialog.event.tend == T0 and dialog.event.lat_end is None and dialog.event.contacts == ['A']
     plot.events.add(dialog.event)
     event, = events.of_redvypr(r)
     assert event.tend == T0 and event.lat_end is None and event.platform == 'Ship' and not event.running
     # errors
-    dialog = map_events.EventDialog(plot.events, event=old)
-    dialog.end.setDateTime(QtCore.QDateTime.fromSecsSinceEpoch(int(T0.timestamp()) - 60, QtCore.QTimeZone.utc()))
-    dialog.accept()
-    assert 'before the start' in dialog.message.text() and dialog.event is None
-    dialog = map_events.EventDialog(plot.events, event=old)
-    dialog.lat.setText('95')
-    dialog.accept()
-    assert dialog.message.text() and dialog.event is None
+    dialog = plot.events.dialog(old)
+    dialog.editor.end.edit.setDateTime(QtCore.QDateTime.fromSecsSinceEpoch(int(T0.timestamp()) - 60, QtCore.QTimeZone.utc()))
+    save(dialog)
+    assert 'before the start' in dialog.editor.message.text() and dialog.event is None
+    dialog = plot.events.dialog(old)
+    dialog.editor.edit_lat.setText('95')
+    save(dialog)
+    assert dialog.editor.message.text() and dialog.event is None
     # without start and position: stays so
     bare = plot.events.add(events.new_event(num=8, name='Plan'))
-    dialog = map_events.EventDialog(plot.events, event=bare)
-    dialog.accept()
+    dialog = plot.events.dialog(bare)
+    save(dialog)
     assert dialog.event == bare and bare not in plot.events.shown
 
 
 def test_library(r, plot, tmp_path):
     path = events.create_library(r, str(tmp_path / 'events.yaml'))
     stations.create_library(r, str(tmp_path / 'stations.yaml'))
-    dialog = map_events.EventDialog(plot.events, position=(55, 10))
-    assert [dialog.library_box.itemData(i) for i in range(dialog.library_box.count())] == [path]
-    dialog.accept()
+    dialog = plot.events.dialog(events.new_event(lat=55, lon=10), new=True)
+    assert [dialog.editor.library_box.itemData(i) for i in range(dialog.editor.library_box.count())] == [path]
+    save(dialog)
     event = plot.events.add(dialog.event, dialog.library)
     assert r.library_unsaved_of(path) == [event.address]
     menu(plot, 55, 10)

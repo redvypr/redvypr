@@ -16,17 +16,16 @@ from redvypr import events, geodesy
 from redvypr import items as redvypr_items
 from redvypr import metadata_sources, stations
 from redvypr.devices.plot import map_tools as tools
-from redvypr.stations import same_path
+from redvypr.stations import NO_LIBRARY, same_path
 
 logger = logging.getLogger('redvypr.device.map_stations')
 logger.setLevel(logging.INFO)
 
 Z_STATIONS = 65         # above the tracks, below the ships
 COLORS = ('#1a7f37', '#8250df', '#bc4c00', '#0969da', '#6e7781', '#a40e26')
-FAR = 2000.0            # distance of a ship from a station [m] which is asked for
+FAR = events.NEAR            # distance of a ship from a station [m] which is asked for
 OLD = 60.0              # age of a position [s] which is asked for
 MOST_NAMES = 300        # names drawn at the same time
-NO_LIBRARY = 'no library, only in the configuration'
 
 
 def draw_labels(mapplot, labels, x, y, shown, texts, z, boxes=None) -> np.ndarray:

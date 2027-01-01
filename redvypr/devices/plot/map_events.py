@@ -7,190 +7,19 @@ import html
 import logging
 
 import numpy as np
-import pydantic
 import pyqtgraph
 from PyQt6 import QtCore, QtGui, QtWidgets
 
 from redvypr import events, geodesy
-from redvypr import items as redvypr_items
 from redvypr.devices.plot import map_tools as tools
-from redvypr.devices.plot.map_stations import FAR, NO_LIBRARY, OLD, Z_STATIONS, draw_labels
-from redvypr.stations import same_path
+from redvypr.devices.plot.map_stations import OLD, Z_STATIONS, draw_labels
+from redvypr.widgets.redvypr_events_widget import EventDialog
 
 logger = logging.getLogger('redvypr.device.map_events')
 logger.setLevel(logging.INFO)
 
 Z_EVENTS = Z_STATIONS + 2       # still below the ships
 RUNNING, DONE = '#ff8c00', '#6e7781'
-STATES = {'running': 'Running, the end is open', 'moment': 'A moment, the end is the start', 'ended': 'Ended at'}
-
-
-def _qtime(t) -> QtCore.QDateTime:
-    return QtCore.QDateTime.fromSecsSinceEpoch(int(t.timestamp() // 1), QtCore.QTimeZone.utc())
-
-
-def _now():
-    return datetime.datetime.now(datetime.timezone.utc)
-
-
-class TimeEdit(QtWidgets.QDateTimeEdit):
-    """A time in UTC. A time which was not edited keeps the fractions of its second."""
-
-    def __init__(self, t):
-        super().__init__(calendarPopup=True)
-        self.setTimeZone(QtCore.QTimeZone.utc())
-        self.setDisplayFormat("yyyy-MM-dd HH:mm:ss 'UTC'")
-        self._given = t
-        self.setDateTime(_qtime(t))
-
-    @property
-    def time_utc(self) -> datetime.datetime:
-        if self.dateTime() == _qtime(self._given):
-            return self._given
-        return datetime.datetime.fromtimestamp(self.dateTime().toSecsSinceEpoch(), datetime.timezone.utc)
-
-
-class EventDialog(QtWidgets.QDialog):
-    """The fields of a new or an existing event. The result is in 'event' and 'library'."""
-
-    def __init__(self, tool, event=None, position=None, platform=None, note='', parent=None):
-        super().__init__(parent)
-        self.tool, self.old, self.platform = tool, event, platform
-        self.event = None
-        self.setWindowTitle(f'Event {event.name or event.num}' if event is not None else 'New event')
-        self.setMinimumWidth(480)
-        layout = QtWidgets.QFormLayout(self)
-        style = tool.map.config.position_format
-        self.number = event.num if event is not None else events.next_number(tool.events)
-        self.name = QtWidgets.QLineEdit((event.name or '') if event is not None else f'Event {self.number}')
-        self.name.selectAll()
-        self.type = QtWidgets.QComboBox(editable=True)
-        self.type.addItems(sorted(set(events.EVENT_TYPES) | {e.eventtype for e in tool.events if e.eventtype}))
-        self.type.setCurrentText(event.eventtype if event is not None else tool.last_type)
-        lat, lon = (event.lat, event.lon) if event is not None else position or (None, None)
-        self.lat = QtWidgets.QLineEdit('' if lat is None else geodesy.format_angle(lat, 'NS', style))
-        self.lon = QtWidgets.QLineEdit('' if lon is None else geodesy.format_angle(lon, 'EW', style))
-        self._given = {self.lat: (self.lat.text(), lat), self.lon: (self.lon.text(), lon)}     # not edited: not rounded
-        self.station = QtWidgets.QComboBox()
-        self.station.addItem('', None)
-        for s in tool.map.stations.stations:
-            self.station.addItem(s.id, s.id)
-        if event is not None and event.station:
-            if self.station.findData(event.station) < 0:        # its library is not loaded
-                self.station.addItem(event.station, event.station)
-            self.station.setCurrentIndex(self.station.findData(event.station))
-        self.nearest = QtWidgets.QPushButton()
-        self.nearest.clicked.connect(lambda: self.station.setCurrentIndex(self.station.findData(self._nearest)))
-        station_row = QtWidgets.QHBoxLayout()
-        station_row.addWidget(self.station, 1)
-        station_row.addWidget(self.nearest)
-        start = event.tstart if event is not None else _now()
-        self.use_start = QtWidgets.QCheckBox(checked=start is not None)
-        self.use_start.setToolTip('Off: the event has no start')
-        self.start = TimeEdit(start or _now())
-        self.start.setEnabled(start is not None)
-        start_row = QtWidgets.QHBoxLayout()
-        start_row.addWidget(self.use_start)
-        start_row.addWidget(self.start, 1)
-        self.state = QtWidgets.QComboBox()
-        for state, text in STATES.items():
-            self.state.addItem(text, state)
-        end = event.tend if event is not None else None
-        state = 'running' if end is None else 'moment' if end == start else 'ended'
-        self.state.setCurrentIndex(self.state.findData(state))
-        self.end = TimeEdit(end or _now())
-        self.end.setVisible(state == 'ended')
-        end_row = QtWidgets.QHBoxLayout()
-        end_row.addWidget(self.state)
-        end_row.addWidget(self.end, 1)
-        self.use_start.toggled.connect(self.start.setEnabled)
-        self.state.currentIndexChanged.connect(lambda _i: self.end.setVisible(self.state.currentData() == 'ended'))
-        self.comment = QtWidgets.QPlainTextEdit((event.comment or '') if event is not None else '')
-        self.comment.setMaximumHeight(80)
-        self.library_box = QtWidgets.QComboBox()
-        current = tool.redvypr.library_of(event.address) if event is not None else tool.target_library()
-        for path in tool.possible_libraries():
-            self.library_box.addItem(tool.redvypr.library_label(path), path)
-            if same_path(path, current):
-                self.library_box.setCurrentIndex(self.library_box.count() - 1)
-        if not self.library_box.count():
-            self.library_box.addItem(NO_LIBRARY, None)
-        for label, widget in (('Name', self.name), ('Type', self.type), ('Latitude', self.lat), ('Longitude', self.lon),
-                              ('Station', station_row), ('Start', start_row), ('End', end_row),
-                              ('Comment', self.comment), ('Library', self.library_box)):
-            layout.addRow(label, widget)
-        if platform:
-            layout.addRow('Position of', QtWidgets.QLabel(platform))
-        self.message = QtWidgets.QLabel(note, wordWrap=True)
-        self.message.setStyleSheet('color: red')
-        layout.addRow(self.message)
-        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
-                                             QtWidgets.QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addRow(buttons)
-        for edit in (self.lat, self.lon):
-            edit.setPlaceholderText('54.5083 or 54 30.5 N')
-            edit.textChanged.connect(self.update_nearest)
-        self.station.currentIndexChanged.connect(self.update_nearest)
-        self.update_nearest()
-
-    def position(self) -> tuple:
-        """(lat, lon), (None, None) if both are empty. ValueError."""
-        if not self.lat.text().strip() and not self.lon.text().strip():
-            return None, None
-        return tuple(value if edit.text() == text else geodesy.parse_angle(edit.text(), axis)
-                     for edit, axis in ((self.lat, 'lat'), (self.lon, 'lon')) for text, value in [self._given[edit]])
-
-    def update_nearest(self, *_args):
-        """The button which takes the nearest station."""
-        self._nearest = None
-        try:
-            position = self.position()
-        except ValueError:
-            position = None, None
-        if None not in position:
-            station, distance = events.nearest_station(self.tool.map.stations.stations, position)
-            if station is not None and distance <= FAR and station.id != self.station.currentData():
-                self._nearest = station.id
-                self.nearest.setText(f'Take {station.id}, {geodesy.format_distance(distance)} away')
-        self.nearest.setVisible(self._nearest is not None)
-
-    @property
-    def library(self):
-        return self.library_box.currentData()
-
-    def accept(self):
-        try:
-            lat, lon = self.position()
-            start = self.start.time_utc if self.use_start.isChecked() else None
-            state = self.state.currentData()
-            end = {'running': None, 'moment': start}.get(state) if state != 'ended' else self.end.time_utc
-            if state != 'running' and start is None:
-                raise ValueError('An event with an end needs a start')
-            if end is not None and end < start:
-                raise ValueError('The end is before the start')
-            fields = {'num': self.number, 'name': self.name.text().strip() or None,
-                      'eventtype': self.type.currentText().strip() or 'generic', 'lat': lat, 'lon': lon,
-                      'tstart': start, 'tend': end, 'comment': self.comment.toPlainText().strip() or None}
-            if self.old is None:
-                event = events.new_event(**fields, platform=self.platform)
-            else:
-                if state != 'ended':
-                    fields.update(lat_end=None, lon_end=None)
-                event = type(self.old).model_validate({**self.old.model_dump(), **fields})
-            name = self.station.currentData()
-            if name != event.station:
-                event = events.link_station(event, self.tool.map.stations.get(name) if name else None)
-        except pydantic.ValidationError as e:
-            self.message.setText('; '.join(f"{error['loc'][-1] if error['loc'] else ''}: {error['msg']}" for error in e.errors()))
-            return
-        except (ValueError, redvypr_items.ItemError) as e:
-            self.message.setText(str(e))
-            return
-        self.event = event
-        super().accept()
-
 
 class EventTool(QtCore.QObject):
     """The events of one map."""
@@ -260,10 +89,7 @@ class EventTool(QtCore.QObject):
 
     def add(self, event, library=None):
         """Writes a new or changed event."""
-        known = any(e.id == event.id for e in self.events)
-        event = events.add(self.redvypr, event, library=library or self.active_library())
-        if known and library is not None and not same_path(library, self.redvypr.library_of(event.address)):
-            self.redvypr.set_entries_library([event.address], library)
+        event = events.save(self.redvypr, event, library, suggested=self.active_library())
         self._changed()
         return event
 
@@ -282,14 +108,22 @@ class EventTool(QtCore.QObject):
             name, position, age = ship
             if age > OLD:
                 note = f'The position of {name} is {geodesy.format_duration(age)} old.'
-        dialog = EventDialog(self, position=position, platform=name, note=note, parent=self.map)
+        lat, lon = position or (None, None)
+        number, now = events.next_number(self.events), datetime.datetime.now(datetime.timezone.utc)
+        event = events.new_event(num=number, name=f'Event {number}', eventtype=self.last_type, lat=lat, lon=lon,
+                                 platform=name, tcreated=now, tstart=now)
+        dialog = self.dialog(event, new=True, note=note)
         if dialog.exec():
             self.last_type = dialog.event.eventtype
             event = self.add(dialog.event, dialog.library)
             self.map.show_message(f'Event {event.name or event.num} created')
 
+    def dialog(self, event, **kwargs):
+        return EventDialog(event, self.redvypr, library=self.target_library(), parent=self.map,
+                           position_format=self.map.config.position_format, **kwargs)
+
     def edit_dialog(self, event):
-        dialog = EventDialog(self, event=event, parent=self.map)
+        dialog = self.dialog(event)
         if dialog.exec():
             self.add(dialog.event, dialog.library)
 

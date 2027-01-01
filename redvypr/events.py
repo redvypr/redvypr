@@ -12,6 +12,7 @@ from redvypr import geodesy
 from redvypr import items as redvypr_items
 from redvypr import metadata_sources, stations
 
+NEAR = 2000.0           # a station is offered for an event up to this distance [m]
 EVENT_TYPES = ('measurement', 'station', 'generic', 'mooring', 'calibration')
 
 
@@ -118,6 +119,18 @@ def add(redvypr, event: Event, library=None) -> Event:
     """Writes a new or changed event. library: for a new one, default: active_library()."""
     event = event.model_copy(update={'tmodified': datetime.datetime.now(datetime.timezone.utc)})
     redvypr.add_items([event], library=library or active_library(redvypr))
+    return event
+
+
+def save(redvypr, event: Event, library=None, suggested=None) -> Event:
+    """
+    Writes an event which was edited, also an existing one moves into the library. Without a library: a new one goes
+    into active_library(redvypr, suggested).
+    """
+    known = any(e.id == event.id for e in of_redvypr(redvypr))
+    event = add(redvypr, event, library=library or active_library(redvypr, suggested))
+    if known and library is not None and not stations.same_path(library, redvypr.library_of(event.address)):
+        redvypr.set_entries_library([event.address], library)
     return event
 
 

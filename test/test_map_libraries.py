@@ -9,7 +9,7 @@ from PyQt6 import QtWidgets
 
 import redvypr
 from redvypr import events, items, metadata_sources, stations
-from redvypr.devices.plot import map_events, map_plot, map_stations
+from redvypr.devices.plot import map_plot, map_stations
 from redvypr.redvypr_main_widget import redvyprMainWidget
 
 
@@ -59,7 +59,7 @@ def test_all_loaded_libraries_are_shown(r, plot, tmp_path):
     assert plot.stations.active_library() == plot.events.active_library() == general
     assert plot.stations.status.text() == 'Stations and events: general.yaml'
     assert map_stations.StationDialog(plot.stations, position=(55, 10)).library == general
-    assert map_events.EventDialog(plot.events, position=(55, 10)).library == general
+    assert plot.events.dialog(events.new_event(lat=55, lon=10), new=True).editor.library == general
     actions = menu(plot)
     assert actions['general.yaml']['New events go here'].isChecked()
     assert not actions['events.yaml']['New events go here'].isChecked()

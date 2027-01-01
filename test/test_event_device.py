@@ -13,6 +13,7 @@ from redvypr import events, metadata_sources, stations
 from redvypr.devices.measurement import event as event_device
 from redvypr.devices.measurement.event_definitions import EventBaseConfig
 from redvypr.redvypr_main_widget import redvyprMainWidget
+from redvypr.widgets.redvypr_events_widget import EventEditor
 
 UTC = datetime.timezone.utc
 T0 = datetime.datetime(2020, 1, 1, 12, 0, 0, 250000, tzinfo=UTC)
@@ -41,11 +42,11 @@ def packet(lat, lon, t):
 
 def test_existing_event_keeps_its_values(app):
     old = events.new_event(name='old', num=1, lat=-60.123456789, lon=-30.5, tstart=T0)
-    editor = event_device.EventConfigEditor(old)
+    editor = EventEditor(old, live=True)
     saved = []
-    editor.config_updated.connect(saved.append)
+    editor.saved.connect(lambda event, _library: saved.append(event))
     editor.new_data([packet(54, 12, T0.timestamp() + 1000)])
-    editor.save_to_config()
+    editor.save()
     assert (saved[0].lat, saved[0].lon, saved[0].tstart, saved[0].tend) == (old.lat, old.lon, T0, None)
     assert saved[0].uuid == old.uuid
     editor.check_live.setChecked(True)
@@ -54,39 +55,39 @@ def test_existing_event_keeps_its_values(app):
 
 
 def test_new_event_follows_the_data(app):
-    editor = event_device.EventConfigEditor(events.new_event(name='CTD 09', num=9), new=True)
+    editor = EventEditor(events.new_event(name='CTD 09', num=9), new=True, live=True)
     saved = []
-    editor.config_updated.connect(saved.append)
+    editor.saved.connect(lambda event, _library: saved.append(event))
     assert editor.position is None
     editor.new_data([{'x': 1}, packet(54, 12, T0.timestamp()), packet(54.1, float('nan'), T0.timestamp() + 1)])
     assert editor.position == (54.1, 12) and editor.start.time == T0 + datetime.timedelta(seconds=1)
-    editor.save_to_config(close_after=False)
+    editor.save(close_after=False)
     # the next one: new number, no values of the last one
     assert (editor.edit_name.text(), editor.edit_num.value()) == ('CTD 10', 10) and editor.position is None
     editor.new_data([packet(55, 13, T0.timestamp() + 60)])
-    editor.save_to_config()
+    editor.save()
     assert [(e.name, e.lat, e.tend) for e in saved] == [('CTD 09', 54.1, None), ('CTD 10', 55, None)]
     assert saved[0].uuid != saved[1].uuid
 
 
 def test_editor_checks_the_values(app):
-    editor = event_device.EventConfigEditor(events.new_event(name='a', tstart=T0))
+    editor = EventEditor(events.new_event(name='a', tstart=T0))
     saved = []
-    editor.config_updated.connect(saved.append)
-    editor.save_to_config()
+    editor.saved.connect(lambda event, _library: saved.append(event))
+    editor.save()
     assert (saved[0].lat, saved[0].lon) == (None, None)     # not 0, 0
     editor.edit_lat.setText('54 30 N')
-    editor.save_to_config()
+    editor.save()
     assert len(saved) == 1 and 'longitude' in editor.message.text()
     editor.edit_lon.setText('12,25')
     editor.end.set_time(T0 - datetime.timedelta(hours=1))
-    editor.save_to_config()
+    editor.save()
     assert len(saved) == 1 and 'before' in editor.message.text()
     editor.end.set_time(T0 + datetime.timedelta(hours=1))
-    editor.save_to_config()
+    editor.save()
     assert (saved[1].lat, saved[1].lon, saved[1].tend) == (54.5, 12.25, T0 + datetime.timedelta(hours=1))
-    editor.end.check_use.setChecked(False)
-    editor.save_to_config()
+    editor.end.set_mode('running')
+    editor.save()
     assert saved[2].tend is None
 
 
@@ -118,7 +119,7 @@ def test_live_data_of_a_device(app, main):
 
 
 def add(main, **fields):
-    main.widget.on_event_config_updated(events.new_event(**fields))
+    main.widget.save_event(events.new_event(**fields))
 
 
 def table(main, column=2):
@@ -183,13 +184,13 @@ def test_station_of_an_event(app, main):
     r.add_items([stations.new_station('TF1', 54.5, 12), stations.new_station('TF2', 55.5, 13)])
     main.widget.open_event_widget(new=True)
     editor = main.widget.tabs.widget(1)
-    assert editor.station_text.text() == '' and not editor.use_nearest.isEnabled()
+    assert editor.station_text.text() == '' and editor.use_nearest.isHidden()
     editor.new_data([packet(54.501, 12, T0.timestamp())])
-    assert editor.nearest.id == 'TF1' and editor.station_text.text().startswith('Nearest: TF1, 111')
+    assert editor.nearest.id == 'TF1' and editor.use_nearest.text().startswith('Take TF1, 111')
     assert editor.station_box.currentData() is None         # only suggested
     editor.use_nearest.click()
     assert editor.station_box.currentData() == 'TF1' and editor.station_text.text().startswith('111')
-    editor.save_to_config()
+    editor.save()
     event, = events.of_redvypr(r)
     assert event.station == 'TF1' and round(events.distance_to_station(event)) == 111
     assert events.station_state([event]) == 'running'
@@ -200,7 +201,7 @@ def test_station_of_an_event(app, main):
     main.widget.open_event_widget(new=False)
     editor = main.widget.tabs.widget(1)
     assert editor.station_box.currentText() == 'TF1 (not known)'
-    editor.save_to_config()
+    editor.save()
     event, = events.of_redvypr(r)
     assert (event.station, event.station_lat) == ('TF1', 54.5)
     assert events.station_state([]) == 'open' and events.station_state([events.new_event(tend=T0)]) == 'done'
