@@ -111,6 +111,7 @@ with a start, an end, datastreams and contacts. *Start measurement* in the devic
 datastreams and contacts of the last measurement, the first one the live values shown. All of it can be changed in the
 form, also afterwards. The list shows for each event the measurements during which it started, according to the times.
 A measurement only marks the period: the data are recorded by a writer (e.g. ``sqlite_writer``) which has to run.
+*Data ...* in the list checks whether its data are complete and exports them, see :doc:`project`.
 
 New events go into the library chosen
 there or on the map, e.g. ``EMB300_events.yaml``. It has to be saved, like a library of stations. In the

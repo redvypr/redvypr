@@ -9,6 +9,7 @@ A project is a folder with a configuration and everything that belongs to it, e.
         cruise.yaml       stations, events and measurements
       data/               databases and files of the writers
       maps/               background maps
+      exports/            measurements exported as files, made by the first export
 
 *Project*, *New ...* creates it. With *Use the present devices, settings and metadata* it gets a copy of the present
 configuration. Out of an open project this makes the one for the next cruise: with the same devices, which write into the
@@ -103,6 +104,49 @@ Files outside of the project can be added in two ways:
   A raster file (GeoTIFF, netCDF grid) as a layer of a map, which needs a device *Map* or a map in a dashboard.
 
 Save the project afterwards.
+
+Measurements
+------------
+
+*Data ...* in the list of the events (device ``event`` or map, *Events*, *List*) shows what was recorded during a
+measurement, or another event with a start and an end. It works without a project as well.
+
+**Check.** For every datastream of the measurement: the number of packets, the usual interval between them, the first and
+the last one, the smallest and the largest value, and the state:
+
+- *starts ... late*, *gap of ...*, *ends ... early*: time without data. A gap is longer than five usual intervals and
+  than 5 seconds. Its times are shown when the mouse is over the state.
+- *... without a value*: packets with the datastream but without a number in it.
+- *... sources*: the address fits to several devices or computers.
+- *complete*: nothing of this.
+
+The times are the ones at which redvypr received the packets, like the start and the end of the measurement.
+
+The data are searched in the *data sources*, the files of the SQLite writers, the TimescaleDB of its writer, the databases
+of a replay and the SQLite files in the folder ``data``. A packet which is in several of them counts once. Files of the
+other writers (netCDF, CSV, Excel, raw) are not read. By default the SQLite writer copies its data to the file every two
+minutes only: shortly after a measurement the end can be missing, the window says so.
+
+**Export.** Writes a new folder, e.g. ``exports/2027-02-14_103000_CTD_12``, with the same file writers as the devices:
+
+- *netCDF*: all values with their metadata, the measurement is in the attributes of the file.
+- *CSV*: a column for each datastream of the measurement, a row for each packet.
+- *Excel*: a sheet for each device. It is made in the memory, so it is for small amounts of data.
+- ``measurement.yaml`` is always written: the measurement with its contacts, and the result of the check.
+
+*Content* chooses between the datastreams of the measurement and all data recorded in this time. Of a datastream like
+``data['x']`` netCDF and Excel get the whole entry ``data``. Units and other metadata are the ones valid during the
+measurement, not the present ones. An export never overwrites an older one, and one that was cancelled leaves nothing.
+
+In Python, see ``redvypr.measurement_data``:
+
+.. code-block:: python
+
+    from redvypr.measurement_data import Recording, candidates, check, export
+
+    with Recording(event, candidates(redvypr)) as recording:
+        result = check(recording)
+        export(recording, 'exports', ['netcdf', 'csv'], result=result)
 
 In your own device
 ------------------

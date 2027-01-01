@@ -12,7 +12,7 @@ import pydantic
 import qtawesome
 from PyQt6 import QtCore, QtGui, QtWidgets
 
-from redvypr import events, geodesy, stations
+from redvypr import events, geodesy, measurement_data, stations
 from redvypr import items as redvypr_items
 from redvypr.live_values import POSITION
 from redvypr.redvypr_address import RedvyprAddress
@@ -895,13 +895,15 @@ class EventList(QtWidgets.QWidget):
         self.buttons = {}
         row = QtWidgets.QHBoxLayout()
         functions = [('New ...', 'fa5s.plus-circle', new), ('Edit ...', 'fa5s.edit', lambda: self.edit(self.selected()[0])),
-                     ('End event', 'fa5s.stop-circle', self.finish_selected), ('Remove', 'fa5s.trash-alt', self.remove_selected)]
+                     ('End event', 'fa5s.stop-circle', self.finish_selected),
+                     ('Data ...', 'fa5s.database', self.show_data), ('Remove', 'fa5s.trash-alt', self.remove_selected)]
         if show is not None:
             functions.insert(1, ('Show on the map', 'fa5s.map-marker-alt', lambda: show(self.selected())))
         for name, icon, function in functions:
             button = self.buttons[name] = QtWidgets.QPushButton(qtawesome.icon(icon), name)
             button.clicked.connect(lambda _c=False, f=function: f())
             row.addWidget(button)
+        self.buttons['Data ...'].setToolTip('Recorded data of a measurement: check and export')
         row.addStretch(1)
         library_row = QtWidgets.QHBoxLayout()
         self.library_box = QtWidgets.QComboBox()
@@ -963,6 +965,7 @@ class EventList(QtWidgets.QWidget):
         found = self.selected()
         self.buttons['Edit ...'].setEnabled(len(found) == 1)
         self.buttons['End event'].setEnabled(any(e.running for e in found))
+        self.buttons['Data ...'].setEnabled(len(found) == 1 and measurement_data.has_period(found[0]))
         self.buttons['Remove'].setEnabled(bool(found))
         if 'Show on the map' in self.buttons:
             self.buttons['Show on the map'].setEnabled(any(e.position is not None for e in found))
@@ -972,6 +975,11 @@ class EventList(QtWidgets.QWidget):
             if event.running:
                 self.finish(event)
         self.refresh()
+
+    def show_data(self):
+        """The recorded data of the selected measurement, in a window of its own."""
+        from redvypr.widgets.redvypr_measurement_data_widget import show_data
+        return show_data(self.redvypr, self.selected()[0], self)
 
     def remove_selected(self):
         if remove_with_question(self, self.redvypr, self.selected()):

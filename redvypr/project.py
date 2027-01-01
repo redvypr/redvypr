@@ -6,6 +6,7 @@ Projects: a folder with a configuration and everything that belongs to it.
       libraries/        metadata libraries, cruise.yaml is for the stations and events
       data/             databases and files of the writers
       maps/             background maps
+      exports/          measurements exported as files (redvypr.measurement_data), made when needed
 
 A path within the folder is saved as "{project}/data/ctd.sqlite", all others as absolute ones, so the folder can
 be moved or copied. While a project is open its folder is the working directory of redvypr: a relative path starts
@@ -29,6 +30,7 @@ logger = logging.getLogger('redvypr.project')
 CONFIG = 'redvypr.yaml'
 LIBRARIES, DATA, MAPS = 'libraries', 'data', 'maps'
 FOLDERS = (LIBRARIES, DATA, MAPS)
+EXPORTS = 'exports'
 CRUISE = f'{LIBRARIES}/cruise.yaml'             # library of a new project ...
 CRUISE_FOLDER = f'{LIBRARIES}/cruise'           # ... or this one, if it is a folder or a repository
 ATTACHMENTS = f'{LIBRARIES}/attachments'

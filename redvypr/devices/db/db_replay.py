@@ -571,6 +571,11 @@ def read_table(reader, table: str, t_start=None, t_end=None, chunk=CHUNK):
     if reader.config.dbtype == 'sqlite':        # in the order of the insert
         condition = ' AND '.join(['rowid > ?'] + where)
         last = 0
+        if where:                               # found with the index of the time, not by reading the whole table
+            first, final = reader._query(f"SELECT MIN(rowid), MAX(rowid) FROM {name} WHERE {' AND '.join(where)}", params)[0]
+            if first is None:
+                return
+            last, condition, params = first - 1, condition + ' AND rowid <= ?', params + [final]
         while True:
             rows = reader._query(f"SELECT rowid, t_packet, data FROM {name} WHERE {condition} "
                                  f"ORDER BY rowid LIMIT {int(chunk)}", [last] + params)
