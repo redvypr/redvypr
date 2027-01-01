@@ -70,17 +70,9 @@ dragged after *Move*, and only *Save position* changes them. *List* shows all st
 of travel from a ship or the cursor (with the speed of the distance measurement). A double click shows
 the station on the map.
 
-**Libraries.** Stations are items of the :doc:`metadata <metadata>`, all maps show the same ones. They
-are saved in library files:
-
-- *New station library* creates an empty file for stations only. Sensors and other items are never saved into it.
-- *Load station library* loads a file. Several libraries can be loaded, each with its own color.
-- *Active* is the library into which new stations go. It is shown at the bottom right of the map, with the number of
-  changes that are not saved yet.
-- *Save* writes the file, *Unload* takes the library and its stations out of redvypr. The file stays.
-
-The configuration of redvypr contains the path of a library, not its stations. Without a library the stations are
-saved in the configuration. They go into the first station library as soon as there is one.
+**Saving.** Stations are items of the :doc:`metadata <metadata>`, all maps show the same ones. They
+are saved in library files, see `Libraries of stations and events`_. The configuration of redvypr contains the
+path of a library, not its stations. Without a library the stations are saved in the configuration. They go into the first station library as soon as there is one.
 
 **Events.** A station is the planned place, an event is what happened there. *Start event here* in the menu of a
 station creates an event with the time of the computer (UTC) and the position of the ship, *End event* finishes it. redvypr asks if
@@ -100,7 +92,7 @@ diamond (right click) ends, edits or removes it, a left click shows the details.
 shown by the station only. An event that was started at a ship gets the position of the ship as its end position.
 
 The device ``event`` (Measurement) shows and edits the events and suggests the nearest station. New events go into the library chosen
-there, e.g. ``EMB300_events.yaml``. It has to be saved, like a station library. Only new events follow the live position
+there or on the map, e.g. ``EMB300_events.yaml``. It has to be saved, like a library of stations. Only new events follow the live position
 and time, an existing one is changed only by hand or with *Auto update*.
 
 **CSV.** *Import CSV* reads tables with the separators comma, semicolon, tab or space, with or without a line with
@@ -110,7 +102,7 @@ the forms above, also latitude and longitude in one column. Fields which are not
 values. Other columns are kept as further fields. The new stations go into a library, which can be created with the
 import; it has to be saved afterwards.
 
-*Export CSV* in the menu of a library or in the list writes a table which can be imported again.
+*Export CSV* in the menu of a library (*Libraries*) or in the list writes a table which can be imported again.
 
 .. code-block:: text
 
@@ -120,6 +112,21 @@ import; it has to be saved afterwards.
 
 The name of a station is unique, also over several libraries: with the same name in two libraries it is the same
 station. Use names like ``EMB300_TF271`` if two cruises have different stations of the same name.
+
+Libraries of stations and events
+--------------------------------
+
+The menu *Libraries* shows all item libraries that are loaded in redvypr, also the ones loaded in the Metadata window:
+
+- *New library* creates an empty file for stations, for events or for both. Sensors and other items are never saved
+  into it. Separate files are useful if the same stations are used again on another cruise.
+- *Load library* loads a file. Several libraries can be loaded, the stations of each have their own color.
+- *Save all* writes all libraries with changes, also the ones with sensors or calibrations.
+
+Each library has its own menu. *New stations go here* and *New events go here* choose where new ones are saved. The choice for
+events is the same for all maps and the device ``event``. Both libraries are shown at the bottom right of the map, with
+the number of changes that are not saved yet. A library which is made for other items only can be saved and
+unloaded here, but not chosen. *Unload* takes a library and its contents out of redvypr. The file stays.
 
 Color a track by a measured value
 ---------------------------------

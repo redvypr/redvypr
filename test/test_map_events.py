@@ -177,7 +177,9 @@ def test_library(r, plot, tmp_path):
     dialog.accept()
     event = plot.events.add(dialog.event, dialog.library)
     assert r.library_unsaved_of(path) == [event.address]
-    menu(plot, 55, 10)['Save events.yaml'].trigger()
+    menu(plot, 55, 10)
+    library, = [a.menu() for a in plot.libraries.menu.actions() if a.text() == 'events.yaml (1 not saved)']
+    {a.text(): a for a in library.actions()}['Save'].trigger()
     assert r.library_unsaved() == []
 
 

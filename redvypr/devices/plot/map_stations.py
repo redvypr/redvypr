@@ -1,5 +1,5 @@
 """
-Stations on the map (redvypr.stations): showing, creating, moving and listing them, and their libraries.
+Stations on the map (redvypr.stations): showing, creating, moving and listing them.
 """
 import csv
 import logging
@@ -97,7 +97,7 @@ class StationDialog(QtWidgets.QDialog):
         self.title = QtWidgets.QLineEdit((station.name if station is not None else '') or '')
         self.comment = QtWidgets.QLineEdit((station.comment if station is not None else '') or '')
         self.library_box = QtWidgets.QComboBox()
-        current = tool.library_of(station) if station is not None else tool.active_library()
+        current = tool.library_of(station) if station is not None else tool.target_library()
         for path in tool.possible_libraries():
             self.library_box.addItem(tool.label(path), path)
             if same_path(path, current):
@@ -469,8 +469,8 @@ class StationTool(QtCore.QObject):
         self.points = pyqtgraph.ScatterPlotItem(pxMode=True)
         self.points.setZValue(Z_STATIONS)
         mapplot.plotwidget.addItem(self.points, ignoreBounds=True)
-        self.status = QtWidgets.QLabel()        # the active library
-        self.status.setToolTip('Library into which new stations are saved')
+        self.status = QtWidgets.QLabel()        # the active libraries
+        self.status.setToolTip('Libraries into which new stations and events are saved')
         # Moving a station
         self.moving = None              # name
         self.target = pyqtgraph.TargetItem(size=20, movable=True, pen=pyqtgraph.mkPen('#c2185b', width=2))
@@ -636,7 +636,8 @@ class StationTool(QtCore.QObject):
         if doubts and QtWidgets.QMessageBox.question(self.map, 'Start event', ' '.join(doubts) + ' Start the event?') != \
                 QtWidgets.QMessageBox.StandardButton.Yes:
             return None
-        event = events.start_at_station(self.redvypr, station, position, ship_name)
+        event = events.start_at_station(self.redvypr, station, position, ship_name,
+                                        library=self.map.events.active_library())
         self.refresh()
         where = '' if distance is None else f', {geodesy.format_distance(distance)} from the station'
         self.map.show_message(f'Event {event.name} started{where}')
@@ -656,6 +657,8 @@ class StationTool(QtCore.QObject):
 
     def possible_libraries(self) -> list:
         """The libraries a station can be saved into, the ones with stations first."""
+        if self.redvypr is None:
+            return []
         first = self.libraries()
         return first + [p for p in self.redvypr.metadata_libraries
                         if p not in first and metadata_sources.library_itemtypes(p) is None]
@@ -663,7 +666,16 @@ class StationTool(QtCore.QObject):
     def active_library(self):
         """The library for new stations: the chosen one, else the first one with stations."""
         found = self.libraries()
-        return next((p for p in found if same_path(p, self.map.config.station_library)), found[0] if found else None)
+        return next((p for p in self.possible_libraries() if same_path(p, self.map.config.station_library)),
+                    found[0] if found else None)
+
+    def target_library(self):
+        """Where a new station goes if nothing else is chosen, also a library without stations."""
+        return self.active_library() or next(iter(self.possible_libraries()), None)
+
+    def names_in(self, path) -> list:
+        """The names of the stations in a library, None: in no library."""
+        return [s.id for s in self.stations if self.library_of(s) == path]
 
     def set_active(self, path):
         self.map.config.station_library = path
@@ -713,20 +725,23 @@ class StationTool(QtCore.QObject):
         return found
 
     def update_status(self):
-        """The active library and the number of changes which are not saved."""
-        active = self.active_library()
-        if active is None:
-            self.status.setText('')
-            return
-        unsaved = len(self.redvypr.library_unsaved_of(active))
-        self.status.setText(f'Stations: {self.label(active)}' + (f' ({unsaved} not saved)' if unsaved else ''))
+        """The libraries for new stations and events and the number of changes which are not saved."""
+        active = [('Stations', self.active_library()), ('Events', self.map.events.active_library())]
+        if active[0][1] is not None and active[0][1] == active[1][1]:
+            active = [('Stations and events', active[0][1])]
+        texts = []
+        for name, path in active:
+            if path is not None:
+                unsaved = len(self.redvypr.library_unsaved_of(path))
+                texts.append(f'{name}: {self.label(path)}' + (f' ({unsaved} not saved)' if unsaved else ''))
+        self.status.setText('   '.join(texts))
 
     def save_library(self, path):
         try:
             self.redvypr.save_metadata_library(path)
         except Exception as e:
             logger.warning(f'{path} not saved', exc_info=True)
-            QtWidgets.QMessageBox.critical(self.map, 'Station library', f'{path} is not saved: {e}')
+            QtWidgets.QMessageBox.critical(self.map, 'Library', f'{path} is not saved: {e}')
             return False
         self.map.show_message(f'{path} saved')
         self.update_status()
@@ -884,37 +899,6 @@ class StationTool(QtCore.QObject):
         active = self.active_library()
         return os.path.dirname(active) if active else ''
 
-    def create_library_dialog(self):
-        path, _filter = QtWidgets.QFileDialog.getSaveFileName(
-            self.map, 'New station library', os.path.join(self._folder(), 'stations.yaml'), 'YAML (*.yaml)',
-            options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
-        if path:
-            try:
-                self.create_library(path if path.lower().endswith(('.yaml', '.yml')) else path + '.yaml')
-            except FileExistsError:
-                QtWidgets.QMessageBox.warning(self.map, 'New station library', f'{path} exists already. Load it, or '
-                                              'choose another name.')
-            except OSError as e:
-                QtWidgets.QMessageBox.critical(self.map, 'New station library', str(e))
-
-    def load_library_dialog(self):
-        from redvypr.widgets.redvypr_items_widget import LIBRARY_FILTER
-        path, _filter = QtWidgets.QFileDialog.getOpenFileName(self.map, 'Load station library', self._folder(), LIBRARY_FILTER)
-        if not path:
-            return
-        try:
-            found = self.load_library(path)
-        except Exception as e:
-            logger.warning(f'{path} not loaded', exc_info=True)
-            QtWidgets.QMessageBox.critical(self.map, 'Load station library', f'{path} is not loaded: {e}')
-            return
-        if found:
-            lines = [f'{new.id}: {geodesy.format_distance(distance)}' for _old, new, distance in found]
-            more = f'\n... and {len(lines) - 15} more' if len(lines) > 15 else ''
-            QtWidgets.QMessageBox.warning(
-                self.map, 'Load station library', 'These stations are also in another library, at another position. '
-                'Names must be unique:\n\n' + '\n'.join(lines[:15]) + more)
-
     def import_dialog(self):
         path, _filter = QtWidgets.QFileDialog.getOpenFileName(self.map, 'Import stations', self._folder(),
                                                               'Tables (*.csv *.txt *.tsv *.dat);;All files (*)')
@@ -944,11 +928,6 @@ class StationTool(QtCore.QObject):
                 QtWidgets.QMessageBox.critical(self.map, 'Export stations', str(e))
                 return
             self.map.show_message(f'{len(names)} stations written into {path}')
-
-    def unload_library(self, path):
-        from redvypr.widgets.redvypr_items_widget import unload_with_question
-        if unload_with_question(self.map, self.redvypr, path):
-            self.refresh()
 
     def color_dialog(self, path):
         old = QtGui.QColor(*self.style(path).color.as_rgb_tuple(alpha=False))
@@ -1007,25 +986,7 @@ class StationTool(QtCore.QObject):
         check(sub, 'Show names', mapplot.config.show_station_names, lambda on: self._set('show_station_names', on))
         check(sub, 'Show running and done', mapplot.config.show_station_state, lambda on: self._set('show_station_state', on))
         sub.addSeparator()
-        action(sub, 'New station library ...', self.create_library_dialog)
-        action(sub, 'Load station library ...', self.load_library_dialog)
         action(sub, 'Import CSV ...', self.import_dialog)
-        active, paths = self.active_library(), self.libraries()
-        if any(library is None for library in self._libraries_of.values()):
-            paths = paths + [None]
-        for path in paths:
-            library = sub.addMenu(NO_LIBRARY if path is None else self.label(path))
-            if path is not None:
-                check(library, 'Active: new stations go here', same_path(path, active), lambda _on, p=path: self.set_active(p))
-            check(library, 'Show', self.style(path).visible, lambda on, p=path: self.set_library_visible(p, on))
-            action(library, 'Color ...', lambda p=path: self.color_dialog(p))
-            action(library, 'Show its region',
-                   lambda p=path: self.show_stations([s.id for s in self.stations if self.library_of(s) == p]))
-            action(library, 'Export CSV ...',
-                   lambda p=path: self.export_dialog([s.id for s in self.stations if self.library_of(s) == p]))
-            if path is not None:
-                action(library, 'Save', lambda p=path: self.save_library(p))
-                action(library, 'Unload', lambda p=path: self.unload_library(p))
 
     def _set(self, name, value):
         setattr(self.map.config, name, bool(value))

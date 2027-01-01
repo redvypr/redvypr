@@ -732,6 +732,8 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
     def update_libraries(self):
         r = self.device.redvypr
         found, active = events.libraries(r), events.active_library(r)
+        if active is not None and active not in found:        # one without events, chosen on a map
+            found.append(active)
         changes = [len(r.library_unsaved_of(p)) for p in found]
         state = [r.library_label(p) + (f' ({n} not saved)' if n else '') for p, n in zip(found, changes)], found, active
         if state != self._library_state:
@@ -747,6 +749,7 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
 
     def set_library(self, path):
         self.custom_config.event_library = path
+        events.choose_library(self.device.redvypr, path)        # also for the maps
         self.update_libraries()
 
     def _folder(self) -> str:

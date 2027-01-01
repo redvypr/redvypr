@@ -20,7 +20,7 @@ from redvypr import geodesy
 from redvypr.device import device_start_standard
 from redvypr.devices.plot import map_geography as geography
 from redvypr.devices.plot import map_raster as raster
-from redvypr.devices.plot import map_events, map_stations
+from redvypr.devices.plot import map_events, map_libraries, map_stations
 from redvypr.devices.plot import map_tools as tools
 from redvypr.devices.plot.subscriptions import PlotSubscriptions
 from redvypr.redvypr_address import RedvyprAddress
@@ -111,6 +111,7 @@ class ConfigMapPlot(pydantic.BaseModel):
     show_event_names: bool = pydantic.Field(default=True, description='Show the names of these events, as far as there is space')
     station_size: float = pydantic.Field(default=10.0, gt=0, description='Size of the symbols of the stations and events')
     station_library: str = pydantic.Field(default='', description='Active station library: new stations are saved there')
+    event_library: str = pydantic.Field(default='', description='Library into which new events are saved, the choice of a device event counts first')
     station_libraries: typing.List[ConfigMapStationLibrary] = pydantic.Field(default_factory=list, description='Appearance of the stations of each library')
     rasters: typing.List[ConfigMapRaster] = pydantic.Field(default_factory=list, description='Raster layers, the last one is on top')
     tracks: typing.List[ConfigMapTrack] = pydantic.Field(default_factory=list)
@@ -969,6 +970,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.measure = tools.MeasureTool(self)
         self.stations = map_stations.StationTool(self)
         self.events = map_events.EventTool(self)
+        self.libraries = map_libraries.LibraryTool(self)
         self.stations.changed = self.events.redraw
         layout.addWidget(self.measure)
         layout.addWidget(self.stations.move_bar)
@@ -997,6 +999,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.fill_position_menu(menu)
         self.stations.fill_menu(menu)
         self.events.fill_menu(menu)
+        self.libraries.fill_menu(menu)
         menu.addSeparator()
         menu.addAction('Add track ...').triggered.connect(self.add_track_dialog)
         self.tracks_menu = menu.addMenu('Tracks')

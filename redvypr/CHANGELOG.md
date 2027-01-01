@@ -27,6 +27,8 @@ redvypr changelog
   and *Delete entries ...* in the tab *Datastreams* of the Metadata window.
 - Map: events can be created anywhere (*Events*, *New event here*, *New event at <ship>*), not only at stations. They
   are shown on the map and can be ended, edited and removed there.
+- Map: menu *Libraries* with all loaded libraries, for stations and events (before in the menu *Stations*). A new library
+  can be for stations, events or both. The library for new events is the same for the maps and the device `event`.
 - Metadata libraries can be unloaded. A library can be made for certain item types: other items are not saved into it.
 - New device `test_position` (Test position): lat, lon, course and speed of a simulated ship.
 - Devices can have a readable name (`display_name`), which is shown in "Add Device".

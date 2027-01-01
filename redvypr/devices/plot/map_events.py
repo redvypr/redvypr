@@ -13,7 +13,6 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 
 from redvypr import events, geodesy
 from redvypr import items as redvypr_items
-from redvypr import metadata_sources
 from redvypr.devices.plot import map_tools as tools
 from redvypr.devices.plot.map_stations import FAR, NO_LIBRARY, OLD, Z_STATIONS, draw_labels
 from redvypr.stations import same_path
@@ -109,7 +108,7 @@ class EventDialog(QtWidgets.QDialog):
         self.comment = QtWidgets.QPlainTextEdit((event.comment or '') if event is not None else '')
         self.comment.setMaximumHeight(80)
         self.library_box = QtWidgets.QComboBox()
-        current = tool.redvypr.library_of(event.address) if event is not None else events.active_library(tool.redvypr)
+        current = tool.redvypr.library_of(event.address) if event is not None else tool.target_library()
         for path in tool.possible_libraries():
             self.library_box.addItem(tool.redvypr.library_label(path), path)
             if same_path(path, current):
@@ -239,9 +238,21 @@ class EventTool(QtCore.QObject):
     # --- changes ---
     def possible_libraries(self) -> list:
         """The libraries an event can be saved into, the ones with events first."""
-        first = events.libraries(self.redvypr)
-        return first + [p for p in self.redvypr.metadata_libraries
-                        if p not in first and metadata_sources.library_itemtypes(p) is None]
+        return events.possible_libraries(self.redvypr)
+
+    def active_library(self):
+        """The library for new events, see events.active_library()."""
+        return events.active_library(self.redvypr, self.map.config.event_library) if self.redvypr is not None else None
+
+    def target_library(self):
+        """Where a new event goes if nothing else is chosen, also a library without events."""
+        return self.active_library() or next(iter(self.possible_libraries()), None)
+
+    def set_active(self, path):
+        """New events go there, also the ones of the device 'event'."""
+        self.map.config.event_library = path
+        events.choose_library(self.redvypr, path)
+        self.map.stations.update_status()
 
     def _changed(self):
         self.map.stations.refresh()
@@ -250,7 +261,7 @@ class EventTool(QtCore.QObject):
     def add(self, event, library=None):
         """Writes a new or changed event."""
         known = any(e.id == event.id for e in self.events)
-        event = events.add(self.redvypr, event, library=library)
+        event = events.add(self.redvypr, event, library=library or self.active_library())
         if known and library is not None and not same_path(library, self.redvypr.library_of(event.address)):
             self.redvypr.set_entries_library([event.address], library)
         self._changed()
@@ -405,9 +416,6 @@ class EventTool(QtCore.QObject):
             a.setCheckable(True)
             a.setChecked(getattr(mapplot.config, name))
             a.triggered.connect(lambda on, n=name: self._set(n, on))
-        library = events.active_library(self.redvypr)
-        if library is not None:
-            action(sub, f'Save {self.redvypr.library_label(library)}', lambda: mapplot.stations.save_library(library))
 
     def _set(self, name, value):
         setattr(self.map.config, name, bool(value))

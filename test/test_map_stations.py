@@ -190,9 +190,10 @@ def test_menu(app, plot, tmp_path):
     actions['Show stations'].trigger()
     assert not plot.config.show_stations and not tool.points.points().size
     actions['Show stations'].trigger()
-    library = {a.text(): a for a in actions['one.yaml'].menu().actions()}
-    assert library['Active: new stations go here'].isChecked()
-    library['Show'].trigger()
+    libraries = {a.text(): a for a in plot.libraries.menu.actions()}
+    library = {a.text(): a for a in libraries['one.yaml (1 not saved)'].menu().actions()}
+    assert library['New stations go here'].isChecked() and 'New events go here' not in library
+    library['Show stations'].trigger()
     assert not tool.points.points().size
 
 

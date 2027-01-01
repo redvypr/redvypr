@@ -10,7 +10,7 @@ import pydantic
 
 from redvypr import geodesy
 from redvypr import items as redvypr_items
-from redvypr import stations
+from redvypr import metadata_sources, stations
 
 EVENT_TYPES = ('measurement', 'station', 'generic', 'mooring', 'calibration')
 
@@ -98,6 +98,13 @@ def libraries(redvypr) -> list:
     return stations.libraries(redvypr, Event.ITEMTYPE)
 
 
+def possible_libraries(redvypr) -> list:
+    """The loaded libraries an event can be saved into, the ones with events first."""
+    first = libraries(redvypr)
+    return first + [p for p in redvypr.metadata_libraries
+                    if p not in first and metadata_sources.library_itemtypes(p) is None]
+
+
 def create_library(redvypr, path: str, name=None) -> str:
     """Creates and loads an empty library for events only."""
     return redvypr.create_metadata_library(path, itemtypes=[Event.ITEMTYPE], name=name)
@@ -114,15 +121,29 @@ def add(redvypr, event: Event, library=None) -> Event:
     return event
 
 
-def active_library(redvypr) -> typing.Optional[str]:
-    """The library for new events: the one chosen in a device 'event', else the first one with events."""
-    found = libraries(redvypr)
-    for entry in redvypr.devices:
-        chosen = getattr(getattr(entry['device'], 'custom_config', None), 'event_library', None)
-        for path in found:
-            if stations.same_path(path, chosen):
+def _configs(redvypr) -> list:
+    """The configurations of the devices with a library for new events (event, map_plot), 'event' first."""
+    configs = [getattr(entry['device'], 'custom_config', None) for entry in redvypr.devices]
+    return sorted((c for c in configs if hasattr(c, 'event_library')), key=lambda c: getattr(c, 'type', None) == 'Map')
+
+
+def active_library(redvypr, chosen=None) -> typing.Optional[str]:
+    """
+    The library for new events: the one chosen in a device (choose_library()), else chosen (e.g. of a map
+    in a dashboard), else the first one with events.
+    """
+    found, possible = libraries(redvypr), possible_libraries(redvypr)
+    for choice in [c.event_library for c in _configs(redvypr)] + [chosen]:
+        for path in possible:
+            if stations.same_path(path, choice):
                 return path
     return found[0] if found else None
+
+
+def choose_library(redvypr, path: str):
+    """New events go into this library, in all devices."""
+    for config in _configs(redvypr):
+        config.event_library = path
 
 
 # --- events at stations -------------------------------------------------------------
@@ -171,7 +192,7 @@ def station_state(found: typing.Iterable[Event]) -> str:
     return 'done' if any(e.tend is not None for e in found) else 'open'
 
 
-def start_at_station(redvypr, station: stations.Station, position=None, platform=None) -> Event:
+def start_at_station(redvypr, station: stations.Station, position=None, platform=None, library=None) -> Event:
     """Writes a new event which starts now at a station. position: (lat, lon) of the ship, platform: its name."""
     lat, lon = position or (None, None)
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -179,7 +200,7 @@ def start_at_station(redvypr, station: stations.Station, position=None, platform
     number = next_number(of_redvypr(redvypr))
     event = new_event(num=number, name=f'{station.id} {number}', eventtype=eventtype, tcreated=now, tstart=now, lat=lat, lon=lon,
                       platform=platform)
-    return add(redvypr, link_station(event, station))
+    return add(redvypr, link_station(event, station), library=library)
 
 
 def finish(redvypr, event: Event, position=None) -> Event:
