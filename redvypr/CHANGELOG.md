@@ -10,12 +10,16 @@ redvypr changelog
 - Projects: a folder with the configuration, libraries, data and maps, menu *Project* (New, Open, Save, Open folder) and
   `redvypr -c <folder>`. Paths in the folder are saved relative to it (`{project}/...`), so it can be moved. Writers
   write into its folder `data`. Configurations without a project work as before.
+- Options of a new project: the library as a file, a folder, a new git repository or one from a server, the same for the
+  attachments, and the devices that record the data. On the command line: `redvypr --new_project <folder>` with
+  `--library`, `--attachments` and `--data`.
 - Window with all files redvypr uses, *Project*, *Files ...*: libraries, databases, maps and files of the devices, which
   of them are missing, and another path for them. Libraries, databases and maps are added here, linked or copied into the
   project.
 - Git: a new repository of libraries from a server, *New from server ...* in the git window (before only from a bundle).
 ### Fixed
 - `redvypr -c redvypr.yaml` in the folder of this file loaded its devices twice.
+- Attachments of an item were not found if its library was not the first one and had them beside it.
 - A library which could not be loaded, e.g. because a drive was missing, was gone from the configuration after the next save.
 
 ## [0.9.25] - 2027-01-01

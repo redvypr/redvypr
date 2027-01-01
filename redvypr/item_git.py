@@ -405,10 +405,11 @@ class CliBackend(GitBackend):
         return self.head()
 
     def branch(self):
-        return self._git('rev-parse', '--abbrev-ref', 'HEAD', check=False).strip()
+        # also without a commit; HEAD: not on a branch
+        return self._git('symbolic-ref', '--quiet', '--short', 'HEAD', check=False).strip() or 'HEAD'
 
     def head(self):
-        out = self._git('rev-parse', 'HEAD', check=False).strip()
+        out = self._git('rev-parse', '--verify', '--quiet', 'HEAD', check=False).strip()
         return out or None
 
     def remote_name(self):
@@ -733,18 +734,95 @@ def repository_name(url: str) -> str:
     return re.sub(r'\.git$', '', name)
 
 
+def check_url(url: str) -> str:
+    """The address of a repository without spaces around, GitError if it cannot be one."""
+    url = url.strip()
+    if not url or url.startswith('-'):
+        raise GitError('the address of a repository is missing')
+    try:
+        password = urllib.parse.urlparse(url).password
+    except ValueError:
+        raise GitError('this is no address of a repository')
+    if password:
+        raise GitError('leave the password or token out of the address (it would be saved in readable form), '
+                       'it is asked for')
+    return url
+
+
+def init(path: str, url: str = '', message: str = 'start', prefer: typing.Optional[str] = None) -> GitBackend:
+    """
+    Makes an existing folder a repository with the branch main, url is its server for push and pull. What is in the
+    folder is committed, without a name for the commits (git config user.name) it stays uncommitted.
+    """
+    path = os.path.abspath(path)
+    url = check_url(url) if url.strip() else ''
+    if os.path.exists(os.path.join(path, '.git')):
+        raise GitError(f'{path} is a repository already')
+    choice = (prefer or os.environ.get('REDVYPR_GIT') or '').lower()
+    if choice != 'dulwich' and (choice == 'cli' or git_program_available()):
+        backend = CliBackend(path)
+        backend._git('init', '--quiet')
+        backend._git('symbolic-ref', 'HEAD', 'refs/heads/main')
+        if url:
+            backend._git('remote', 'add', 'origin', url)
+    else:
+        from dulwich import porcelain
+        repo = porcelain.init(path)
+        repo.refs.set_symbolic_ref(b'HEAD', b'refs/heads/main')
+        if url:
+            config = repo.get_config()
+            config.set((b'remote', b'origin'), b'url', url.encode())
+            config.set((b'remote', b'origin'), b'fetch', b'+refs/heads/*:refs/remotes/origin/*')
+            config.write_to_path()
+        repo.close()
+        backend = DulwichBackend(path)
+    try:
+        backend.commit([path], message)
+    except Exception as e:
+        logger.warning(f'{path}: the first commit was not made: {e}')
+    return backend
+
+
+def remove_tree(path: str):
+    """Deletes a folder, also with the read-only files of a repository in it."""
+    shutil.rmtree(path, onexc=_remove_readonly)
+
+
+def _with_branch(backend: GitBackend) -> GitBackend:
+    """
+    After a clone: a server whose default branch does not exist (an empty one made with master, where main was pushed
+    to) gives a repository without files. Takes main or the only branch then.
+    """
+    if backend.head():
+        return backend
+    prefix = 'refs/remotes/origin/'
+    if isinstance(backend, CliBackend):
+        refs = backend._git('for-each-ref', '--format=%(refname)', prefix, check=False).split()
+    else:
+        refs = [ref.decode() for ref in backend.repo.refs.allkeys()]
+    branches = [ref[len(prefix):] for ref in refs if ref.startswith(prefix) and not ref.endswith('/HEAD')]
+    branch = 'main' if 'main' in branches else branches[0] if len(branches) == 1 else None
+    if branch is None:
+        return backend
+    if isinstance(backend, CliBackend):
+        backend._git('checkout', '--quiet', branch)
+    else:
+        from dulwich import porcelain
+        commit = backend.repo.refs[(prefix + branch).encode()]
+        local = b'refs/heads/' + branch.encode()
+        backend.repo.refs[local] = commit
+        backend.repo.refs.set_symbolic_ref(b'HEAD', local)
+        porcelain.reset(backend.repo, 'hard', commit)
+    return backend
+
+
 def clone(url: str, target: str, ask_credentials=None, prefer: typing.Optional[str] = None,
           monitor: typing.Optional[Monitor] = None) -> GitBackend:
     """
     A new repository in target from a server (or the path of another repository). May run in
     another thread. If it fails target is as before. Returns the backend of the new repository.
     """
-    url, target = url.strip(), os.path.abspath(target)
-    if not url or url.startswith('-'):
-        raise GitError('the address of a repository is missing')
-    if urllib.parse.urlparse(url).password:
-        raise GitError('leave the password or token out of the address (it would be saved in readable form), '
-                       'it is asked for')
+    url, target = check_url(url), os.path.abspath(target)
     existed = os.path.exists(target)
     if existed and (not os.path.isdir(target) or os.listdir(target)):
         raise GitError(f'{target} exists and is not empty')
@@ -753,7 +831,7 @@ def clone(url: str, target: str, ask_credentials=None, prefer: typing.Optional[s
     try:
         if choice != 'dulwich' and (choice == 'cli' or git_program_available()):
             CliBackend._run_with_progress(['git', 'clone', '--progress', '--', url, target], monitor or Monitor())
-            return CliBackend(target)
+            return _with_branch(CliBackend(target))
         from dulwich import porcelain
 
         def run(**kw):
@@ -764,11 +842,11 @@ def clone(url: str, target: str, ask_credentials=None, prefer: typing.Optional[s
             raise
         except Exception as e:
             raise GitError(f'clone failed: {e or type(e).__name__}')
-        return DulwichBackend(target)
+        return _with_branch(DulwichBackend(target))
     except GitError:
         # only what the clone wrote: the folder was empty or not there
         if os.path.isdir(target):
-            shutil.rmtree(target, onexc=_remove_readonly)
+            remove_tree(target)
         if existed:
             os.makedirs(target, exist_ok=True)
         raise

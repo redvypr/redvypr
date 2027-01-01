@@ -33,6 +33,10 @@ Command line interface
    -l, --list_devices      list all known devices and exit
    -ng, --nogui            start without the graphical user interface
    -v, --verbose           more output
+   --new_project FOLDER    create a project and start with it, see :doc:`project`
+   --library KIND          library of the new project: file, folder, git or the address of a repository
+   --attachments KIND      attachments of its items: folder, library, git or the address of a repository
+   --data KINDS            devices recording its data: sqlite, netcdf, csv, xlsx, raw, timescaledb, none
 
 Options of a device follow its name, separated by commas: ``s`` starts it automatically, ``name:``
 sets the name, ``subscribe:`` subscribes an address (in quotes ``'...'`` if it has a comma), other names are

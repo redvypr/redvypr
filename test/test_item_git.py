@@ -325,3 +325,24 @@ def test_clone_which_fails_leaves_nothing(tmp_path, backend):
         with pytest.raises(ig.GitError) as e:
             ig.clone(url, str(tmp_path / 'new'), prefer=backend)
         assert 'secret' not in str(e.value)
+
+
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_init_and_push(tmp_path, backend, monkeypatch):
+    for who in ('AUTHOR', 'COMMITTER'):
+        monkeypatch.setenv(f'GIT_{who}_NAME', 'test')
+        monkeypatch.setenv(f'GIT_{who}_EMAIL', 'test@example.org')
+    server = tmp_path / 'server.git'
+    server.mkdir()
+    porcelain.init(str(server), bare=True)
+    library = tmp_path / 'library'
+    ms.create_metadata_library(str(library))
+    b = ig.init(str(library), str(server), 'first', prefer=backend)
+    assert b.branch() == 'main' and b.head() and b.status() == [] and b.remote_url() == str(server)
+    assert b.ahead_behind(fetch=False) == (1, 0) and b.push().action
+    other = ig.clone(str(server), str(tmp_path / 'other'), prefer=backend)
+    # also if the default branch of the server is another one (master), which does not exist
+    assert other.branch() == 'main' and other.head() == b.head() and other.status() == []
+    assert ms.libraries_in(other.root) == [other.root]
+    with pytest.raises(ig.GitError, match='already'):
+        ig.init(str(library), prefer=backend)

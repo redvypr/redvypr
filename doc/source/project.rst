@@ -15,9 +15,49 @@ configuration. Out of an open project this makes the one for the next cruise: wi
 new folder, and a new library for the events. redvypr closes and starts again with the project, unless nothing was
 loaded before.
 
+Library
+  Stations, events and other items.
+
+  - *One file*: ``libraries/cruise.yaml``, the simplest one.
+  - *A folder with a file for every item*: ``libraries/cruise``.
+  - *New git repository*: the same folder with its history. With the address of an empty repository of a server the
+    commits can be pushed there (*Files ...*, *Git ...*, *Push*), and other computers can clone it.
+  - *Git repository from a server*: it is cloned into ``libraries``. If it is not made for stations and events, e.g. one
+    with sensors, they get their own ``cruise.yaml`` beside it.
+
+Attachments
+  Photos and files of the items.
+
+  - *In the project, without git*: ``libraries/attachments``.
+  - *Together with the library*: in its folder or repository. Every photo stays in the history, so it grows.
+  - *New git repository of their own*: better with many photos.
+  - *Git repository from a server*: the one belonging to a library from a server.
+
+Record data as
+  Adds the devices that write them into ``data``, if there are none of this kind yet. They subscribe to all data, and
+  have to be started. The columns of *CSV* and the server of *TimescaleDB* have to be set in the device first. Data are
+  not put into git, the files are too large for that.
+
+Nothing is left of a project that could not be created, e.g. because a server was not reachable.
+
 *Project*, *Open ...* opens a project, *Save* saves its configuration. On the command line the folder is enough::
 
     redvypr -c 2027-02_Baltic
+
+New projects can be made there as well, redvypr starts with them afterwards::
+
+    redvypr --new_project 2027-02_Baltic
+    redvypr --new_project 2027-02_Baltic --library git --attachments git --data sqlite,netcdf
+    redvypr --new_project 2027-02_Baltic --library https://server/group/cruise.git --data none
+    redvypr --new_project 2027-08_Baltic -c 2027-02_Baltic
+
+- ``--library``: ``file`` (default), ``folder``, ``git`` or the address of a repository to clone.
+- ``--attachments``: ``folder`` (default), ``library``, ``git`` or the address of a repository to clone.
+- ``--library_remote`` and ``--attachments_remote``: the server a new repository is pushed to.
+- ``--data``: ``sqlite``, ``netcdf``, ``csv``, ``xlsx``, ``raw`` and ``timescaledb``, separated by commas, or ``none``.
+  The default is ``sqlite``, with ``-c`` or ``-a`` it is ``none``.
+- With ``-c`` and ``-a`` the project gets the devices and settings given there. Without ``-c`` a ``redvypr.yaml`` in the
+  present folder is not used.
 
 Paths
 -----

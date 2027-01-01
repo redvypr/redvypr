@@ -105,7 +105,8 @@ def test_libraries(r, outside):
     (outside / 'text.yaml').write_text('- 1\n- 2\n')
     with pytest.raises(Exception):
         project_files.add_library(r, str(outside / 'text.yaml'), copy=True)
-    assert sorted(os.listdir(os.path.join(r.project.folder, 'libraries'))) == ['cruise.yaml', 'sensors.yaml']
+    assert sorted(os.listdir(os.path.join(r.project.folder, 'libraries'))) == [
+        'attachments', 'cruise.yaml', 'sensors.yaml']
 
 
 @pytest.mark.parametrize('name', ['sensors.yaml', 'sensors'])
@@ -248,13 +249,13 @@ def test_window(r, outside, monkeypatch, app):
     monkeypatch.setattr(w, 'ask_copy', lambda paths, prefer_copy: answers.pop(0))
     monkeypatch.setattr(QtWidgets.QFileDialog, 'getOpenFileNames', lambda *a, **k: ([library], ''))
     w.add_library_file()                        # cancelled
-    assert len(rows()['Libraries']) == 1
+    assert len(rows()['Libraries']) == 2        # with the attachments
     w.add_library_file()
     assert rows()['Libraries'][1][2] == 'libraries/sensors.yaml' and 'loaded' in w.message.text()
     select('sensors.yaml')
     assert w.remove_button.isEnabled() and not w.locate_button.isEnabled()
     w.remove()
-    assert len(rows()['Libraries']) == 1
+    assert len(rows()['Libraries']) == 2
     monkeypatch.setattr(QtWidgets.QFileDialog, 'getOpenFileNames', lambda *a, **k: ([str(outside / 'missing.sqlite')], ''))
     w.add_database()                            # an error is shown
     assert w.message.styleSheet() and not r.datasources

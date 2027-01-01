@@ -6,6 +6,7 @@ import sys
 from PyQt6 import QtWidgets, QtCore, QtGui
 import multiprocessing
 import argparse
+import getpass
 import signal
 import socket
 import uuid
@@ -14,6 +15,7 @@ import redvypr
 from redvypr.gui_config import THEMES
 import redvypr.files as files
 from redvypr import merge_configuration
+from redvypr import item_git
 from redvypr import project
 from redvypr.redvypr import merge_metadata
 from redvypr.redvypr_main_widget import redvyprMainWidget
@@ -117,6 +119,59 @@ def split_quotedstring(qstr, separator=','):
 
     return ds
 
+def ask_credentials(host):
+    """User name and access token of a git server, asked on the console."""
+    if not sys.stdin or not sys.stdin.isatty():
+        return None
+    print(f'{host} needs a user name and a personal access token')
+    user = input('User name: ').strip()
+    token = getpass.getpass('Access token: ') if user else ''
+    return (user, token) if user and token else None
+
+
+def project_options(args):
+    """The options of a new project from the command line, ValueError if they do not fit."""
+    names = {'--library': args.library, '--library_remote': args.library_remote, '--attachments': args.attachments,
+             '--attachments_remote': args.attachments_remote, '--data': args.data}
+    if args.new_project is None:
+        given = [name for name, value in names.items() if value is not None]
+        if given:
+            raise ValueError(f'{", ".join(given)} only together with --new_project')
+        return None
+    library, library_url = project.option_of(args.library or 'file', ('file', 'folder', 'git'))
+    attachments, attachments_url = project.option_of(args.attachments or 'folder', ('folder', 'library', 'git'))
+    for what, choice, remote in (('library', library, args.library_remote),
+                                 ('attachments', attachments, args.attachments_remote)):
+        if remote and choice != 'git':
+            raise ValueError(f'--{what}_remote only together with --{what} git')
+    # with the devices of another configuration only what is asked for
+    data = args.data if args.data is not None else ('' if args.config or args.add_device else 'sqlite')
+    data = [d.strip() for d in data.split(',') if d.strip() and d.strip() != 'none']
+    unknown = [d for d in data if d not in project.WRITERS]
+    if unknown:
+        raise ValueError(f'--data: {", ".join(unknown)} is none of {", ".join(project.WRITERS)}, none')
+    options = project.ProjectOptions(library=library, library_url=library_url or args.library_remote or '',
+                                     attachments=attachments,
+                                     attachments_url=attachments_url or args.attachments_remote or '', data=data)
+    if options.problem():
+        raise ValueError(options.problem())
+    return options
+
+
+def new_project(folder, config, hostname, options):
+    """Creates a project with the devices and settings of config, returns its configuration file."""
+    creator = redvypr.Redvypr(config=config, hostname=hostname, nogui=True, autostart=False)
+    try:
+        missing = len(config.devices) - len(creator.devices)
+        if missing:
+            raise ValueError(f'{missing} devices of the configuration could not be loaded')
+        return creator.create_project(folder, options=options, clone=lambda url, target: item_git.clone(
+            url, target, ask_credentials=ask_credentials))
+    finally:
+        creator.statustimer.stop()
+        creator.devicethreadtimer.stop()
+
+
 #
 #
 # Main function called from os
@@ -150,8 +205,27 @@ def redvypr_main():
     parser.add_argument('--list_devices', '-l', help=config_help_list, action='store_true')
     parser.add_argument('--theme', choices=THEMES,
                         help='color theme of the gui for this start, instead of gui.theme of the configuration')
+    new = parser.add_argument_group('new project', 'creates a project and starts redvypr with it')
+    new.add_argument('--new_project', metavar='FOLDER', help='folder of the new project. With --config and --add_device '
+                     'it gets their devices and settings')
+    new.add_argument('--library', metavar='KIND', help='library for stations, events and other items: file (default), '
+                     'folder, git (a new repository) or the address of a repository to clone')
+    new.add_argument('--library_remote', metavar='ADDRESS', help='server a new repository is pushed to')
+    new.add_argument('--attachments', metavar='KIND', help='files of the items: folder (default), library (in its folder '
+                     'or repository), git (a new repository) or the address of a repository to clone')
+    new.add_argument('--attachments_remote', metavar='ADDRESS', help='server a new repository is pushed to')
+    new.add_argument('--data', metavar='KINDS', help='devices that record all data, separated by commas: '
+                     f'{", ".join(project.WRITERS)} or none (default: sqlite, with --config or --add_device none). '
+                     'The columns of csv and the server of timescaledb have to be set afterwards')
     parser.set_defaults(nogui=False)
     args = parser.parse_args()
+    try:
+        options_new_project = project_options(args)
+    except ValueError as e:
+        parser.error(str(e))
+    folder_new_project = os.path.abspath(args.new_project) if args.new_project else None
+    if folder_new_project and project.is_project(folder_new_project):
+        parser.error(f'{folder_new_project} is a project already, open it with -c')
 
     # Check if list devices only
     if (args.list_devices):
@@ -172,7 +246,7 @@ def redvypr_main():
     # Check if we have a redvypr.yaml, TODO, add also default path
     config_all = [] # Make a config all, the list can have several dictionaries that will be all processed by the redvypr initialization
     # not together with a project or with itself
-    if os.path.exists('redvypr.yaml') and not (args.config and (
+    if os.path.exists('redvypr.yaml') and not folder_new_project and not (args.config and (
             project.is_project(args.config) or project.config_file(args.config) == os.path.abspath('redvypr.yaml'))):
         config_all.append('redvypr.yaml')
 
@@ -316,6 +390,16 @@ def redvypr_main():
 
     logger.debug('Configuration:\n {:s}\n'.format(str(config_all)))
     QtCore.QLocale.setDefault(QtCore.QLocale(QtCore.QLocale.English, QtCore.QLocale.UnitedStates))
+    app = QtCore.QCoreApplication(sys.argv) if args.nogui else QtWidgets.QApplication(sys.argv)
+    if folder_new_project:
+        try:
+            config_file = new_project(folder_new_project, config, hostname, options_new_project)
+        except Exception as e:
+            logger.debug('The project was not created', exc_info=True)
+            sys.exit(f'The project was not created: {e}')
+        print(f'Created the project {folder_new_project}')
+        config = merge_configuration(config_file)
+
     # GUI oder command line?
     if (args.nogui):
         def handleIntSignal(signum, frame):
@@ -324,7 +408,6 @@ def redvypr_main():
             sys.exit()
 
         signal.signal(signal.SIGINT, handleIntSignal)
-        app = QtCore.QCoreApplication(sys.argv)
         redvypr_obj = redvypr.Redvypr(config=config, hostname=hostname, nogui=True, loglevel=loglevel_redvypr)
         # Check if the devices shall be listed only
         if (args.list_devices):
@@ -336,7 +419,6 @@ def redvypr_main():
             sys.exit()
         sys.exit(app.exec_())
     else:
-        app = QtWidgets.QApplication(sys.argv)
         app.setWindowIcon(QtGui.QIcon(_icon_file))
         screen = app.primaryScreen()
         # print('Screen: %s' % screen.name())
@@ -350,7 +432,7 @@ def redvypr_main():
             'Available screen size: {:d} x {:d} using {:d} x {:d}'.format(rect.width(), rect.height(), width, height))
         ex = redvyprMainWidget(width=width, height=height, config=config, hostname=hostname, loglevel=loglevel_redvypr,
                                theme=args.theme,
-                               config_folder=os.path.dirname(config_file) if args.config else None)
+                               config_folder=os.path.dirname(config_file) if config_file else None)
 
         sys.exit(app.exec_())
 

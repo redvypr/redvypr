@@ -19,6 +19,7 @@ import logging
 import os
 import sys
 import typing
+import uuid
 
 import pydantic
 import yaml
@@ -28,7 +29,9 @@ logger = logging.getLogger('redvypr.project')
 CONFIG = 'redvypr.yaml'
 LIBRARIES, DATA, MAPS = 'libraries', 'data', 'maps'
 FOLDERS = (LIBRARIES, DATA, MAPS)
-CRUISE = f'{LIBRARIES}/cruise.yaml'             # library of a new project
+CRUISE = f'{LIBRARIES}/cruise.yaml'             # library of a new project ...
+CRUISE_FOLDER = f'{LIBRARIES}/cruise'           # ... or this one, if it is a folder or a repository
+ATTACHMENTS = f'{LIBRARIES}/attachments'
 CRUISE_TYPES = ('station', 'event')
 PLACEHOLDER = '{project}'
 PROJECT_FOLDER = 'project_folder'
@@ -40,6 +43,53 @@ class ProjectConfig(pydantic.BaseModel):
     # where it was opened, not saved
     folder: str = pydantic.Field(default='', exclude=True)
     file: str = pydantic.Field(default='', exclude=True)
+
+
+# writers for a new project: module, and whether it has to subscribe to record all data
+WRITERS = {'sqlite': ('redvypr.devices.db.sqlite_writer', False),
+           'timescaledb': ('redvypr.devices.db.timescale_writer', False),
+           'netcdf': ('redvypr.devices.fileio.netcdf_writer.netcdf_writer', True),
+           'csv': ('redvypr.devices.fileio.csv_writer.csv_writer', False),       # its columns have to be chosen
+           'xlsx': ('redvypr.devices.fileio.xlsx_writer.xlsx_writer', True),
+           'raw': ('redvypr.devices.fileio.rawdata.rawdata_writer', True)}
+
+
+class ProjectOptions(pydantic.BaseModel):
+    """What a new project starts with. 'server': an existing repository is cloned, 'git': a new one is made."""
+    library: typing.Literal['file', 'folder', 'git', 'server'] = 'file'
+    library_url: str = pydantic.Field(default='', description='server: to clone from, git: to push to, can be empty')
+    attachments: typing.Literal['folder', 'library', 'git', 'server'] = pydantic.Field(
+        default='folder', description='folder: beside the library, library: in its folder or repository')
+    attachments_url: str = ''
+    data: typing.List[typing.Literal['sqlite', 'timescaledb', 'netcdf', 'csv', 'xlsx', 'raw']] = []
+
+    def problem(self) -> str:
+        """Why this is not possible, '' if it is."""
+        from redvypr import item_git
+        if self.attachments == 'library' and self.library not in ('folder', 'git'):
+            return 'Attachments within the library need a library that is a folder or a new git repository.'
+        if self.attachments == 'server' and self.library != 'server':
+            return 'Attachments from a server belong to a library from a server.'
+        for what, choice, url in (('library', self.library, self.library_url),
+                                  ('attachments', self.attachments, self.attachments_url)):
+            if choice == 'server' or (choice == 'git' and url.strip()):
+                try:
+                    item_git.check_url(url)
+                except item_git.GitError as e:
+                    return f'Repository of the {what}: {e}.'
+            elif url.strip():
+                return f'The address for the {what} is only used with a git repository.'
+        return ''
+
+
+def option_of(value: str, choices) -> typing.Tuple[str, str]:
+    """(choice, address) of a text of the command line: one of the choices or the address of a repository."""
+    value = value.strip()
+    if value in choices:
+        return value, ''
+    if any(c in value for c in '/\\:@'):
+        return 'server', value
+    raise ValueError(f'{value!r} is none of {", ".join(choices)} and no address of a repository')
 
 
 # --- paths ---
@@ -188,6 +238,79 @@ def create_folders(folder: str):
         raise FileExistsError(f'{folder} has a {CONFIG} already')
     for name in FOLDERS:
         os.makedirs(os.path.join(folder, name), exist_ok=True)
+
+
+def content_of(folder: str) -> set:
+    """What is in the folder and its library folder before a project is made there, for remove_new()."""
+    found = {folder} if os.path.isdir(folder) else set()
+    for f in (folder, os.path.join(folder, LIBRARIES)):
+        if os.path.isdir(f):
+            found |= {os.path.join(f, name) for name in os.listdir(f)}
+    return found
+
+
+def remove_new(folder: str, before: set):
+    """Deletes what was not there before (content_of()), after a project could not be made."""
+    from redvypr import item_git
+    for path in sorted(content_of(folder) - before):        # a folder comes before its content
+        if os.path.isdir(path):
+            item_git.remove_tree(path)
+        elif os.path.exists(path):
+            os.remove(path)
+
+
+def create_libraries(folder: str, name: str, options: ProjectOptions, clone) -> typing.List[str]:
+    """
+    The library for stations and events and the folder of the attachments of a new project, see ProjectOptions.
+    clone(url, target) makes a repository from a server. Returns the paths of the libraries.
+    """
+    from redvypr import item_git
+    from redvypr import metadata_sources as ms
+    libraries = []
+    if options.library == 'server':
+        target = os.path.join(folder, LIBRARIES, item_git.repository_name(options.library_url))
+        clone(options.library_url, target)
+        libraries = ms.libraries_in(target)
+        if not libraries:
+            raise ValueError(f'{options.library_url} has no library in its main folder. For an empty repository choose '
+                             'a new one with this address.')
+    # a repository with the library of the cruise is enough, one with e.g. sensors gets one for the events beside it
+    own = not any(set(CRUISE_TYPES) <= set(ms.library_itemtypes(p) or []) for p in libraries)
+    if own:
+        library = os.path.join(folder, *(CRUISE_FOLDER if options.library in ('folder', 'git') else CRUISE).split('/'))
+        if not os.path.exists(library):
+            ms.create_metadata_library(library, itemtypes=CRUISE_TYPES, name=name, inventory=str(uuid.uuid4()))
+        inventory = ms.inventory_id(library)
+        libraries.insert(0, library)
+    else:
+        inventory = next(filter(None, map(ms.inventory_id, libraries)), None)
+    attachments = os.path.join(folder, *ATTACHMENTS.split('/'))
+    if options.attachments == 'server':
+        clone(options.attachments_url, os.path.join(folder, LIBRARIES, item_git.repository_name(options.attachments_url)))
+        attachments = None
+    elif options.attachments == 'library':
+        attachments = os.path.join(libraries[0], ms.ATTACHMENTS_FOLDER)
+    elif inventory is None:
+        attachments = None          # without an id it is the folder beside the library
+        if options.attachments == 'git':
+            raise ValueError(f'{libraries[0]} has no inventory id, a repository for its attachments would not be found')
+    elif not own and (options.attachments == 'folder' or ms.find_attachments_folder(libraries[0], inventory)):
+        attachments = None          # in the cloned repository, or in another one which is not here (redvypr says so)
+    if attachments and not os.path.exists(os.path.join(attachments, ms.ATTACHMENTS_MARKER)):
+        ms.create_attachments_folder(attachments, inventory)
+    if options.library == 'git':
+        item_git.init(libraries[0], options.library_url, f'Library of {name}')
+    if options.attachments == 'git' and attachments:
+        item_git.init(attachments, options.attachments_url, f'Attachments of {name}')
+    return libraries
+
+
+def is_library_of(path: str, folder: typing.Optional[str]) -> bool:
+    """True for the library with the stations and events of the project in this folder."""
+    from redvypr import metadata_sources as ms
+    relative = inside(os.path.abspath(path), folder) if folder else None
+    return relative is not None and (relative in (CRUISE, CRUISE_FOLDER)
+                                     or set(ms.library_itemtypes(path) or []) == set(CRUISE_TYPES))
 
 
 def enter(project: ProjectConfig):

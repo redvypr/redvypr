@@ -549,16 +549,17 @@ def library_itemtypes(path) -> typing.Optional[typing.List[str]]:
     return [str(t) for t in types] if isinstance(types, (list, tuple)) and types else None
 
 
-def create_metadata_library(path: str, itemtypes=None, name=None, description=None):
+def create_metadata_library(path: str, itemtypes=None, name=None, description=None, inventory=None):
     """
     Writes an empty library: a YAML file, or a directory for a path without a suffix. itemtypes:
-    only new items of these types go into it. FileExistsError if there is something already.
+    only new items of these types go into it. inventory: id of the folder with its attachments, see
+    find_attachments_folder(). FileExistsError if there is something already.
     """
     path = str(path)
     if os.path.exists(path):
         raise FileExistsError(f'{path} exists already')
     properties = {k: v for k, v in (('name', name), ('description', description),
-                                    ('itemtypes', list(itemtypes or []))) if v}
+                                    ('itemtypes', list(itemtypes or [])), ('inventory', inventory)) if v}
     if is_sqlite_library(path):
         raise ValueError('a new library is a YAML file or a folder')
     if is_directory_library(path):
@@ -738,6 +739,12 @@ def find_libraries(folder) -> typing.List[str]:
     return out
 
 
+def libraries_in(folder) -> typing.List[str]:
+    """The folder itself if it is marked as a library, else find_libraries()."""
+    folder = os.path.abspath(str(folder))
+    return [folder] if os.path.exists(os.path.join(folder, LIBRARY_MARKER)) else find_libraries(folder)
+
+
 def _marker_data(marker: str) -> dict:
     """The contents of a marker file, {} without the file."""
     try:
@@ -755,8 +762,17 @@ def _inventory_of(marker: str) -> typing.Optional[str]:
 
 
 def inventory_id(library) -> typing.Optional[str]:
-    """Id of the inventory of a directory library (key 'inventory' of its marker), else None."""
-    return _inventory_of(os.path.join(str(library), LIBRARY_MARKER))
+    """Id of the inventory of a library (key 'inventory' of library_properties()), else None."""
+    value = library_properties(library).get('inventory')
+    return str(value) if value else None
+
+
+def create_attachments_folder(path: str, inventory: str):
+    """A folder for the attachments of the libraries with this inventory id."""
+    os.makedirs(path, exist_ok=True)
+    _write_text(os.path.join(path, ATTACHMENTS_MARKER),
+                '# files attached to the items of the libraries with this inventory\n'
+                + yaml.safe_dump({'inventory': inventory}))
 
 
 def _subfolders(folder: str) -> list:

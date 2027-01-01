@@ -490,7 +490,7 @@ class Redvypr(QtCore.QObject):
     datasources_changed_signal = QtCore.pyqtSignal()  # Signal notifying that a data source was added, changed or removed
 
     def __init__(self,config=None,hostname=None,nogui=False,loglevel=None,redvypr_device_scan=None,
-                 library_progress=None):
+                 library_progress=None, autostart=True):
         """
 
         Parameters
@@ -505,8 +505,11 @@ class Redvypr(QtCore.QObject):
             The loglevel
         redvypr_device_scan: RedvyprDeviceScan
             External RedvyprDeviceScan object to allow fine grained devices
+        autostart: bool
+            False: devices with autostart are not started, e.g. to work with a configuration only
         """
         super(Redvypr, self).__init__()
+        self.autostart = autostart
         if loglevel is not None:
             logger.setLevel(loglevel)
             logger.debug('Setting loglevel to global: "{}"'.format(loglevel))
@@ -683,18 +686,32 @@ class Redvypr(QtCore.QObject):
         return not (self.project or self.devices or self.metadata_libraries or self.datasources
                     or self.metadata_unsaved() or self.library_unsaved())
 
-    def create_project(self, folder: str, name: str | None = None, use_current: bool = True) -> str:
+    def create_project(self, folder: str, name: str | None = None, use_current: bool = True,
+                       options: redvypr_project.ProjectOptions | None = None, clone=None) -> str:
         """
         Creates a project: the folder with its configuration and a library for stations and events. use_current:
         with the devices, settings and metadata of this instance, whose own files stay where they are. The
-        project is not opened. Returns its configuration file. FileExistsError if the folder is a project already.
+        project is not opened. options: kind of the library, the attachments and the writers, clone(url, target) is
+        used for repositories from a server (default item_git.clone). Returns its configuration file. FileExistsError
+        if the folder is a project already. If something fails nothing of it is left.
         """
         folder = os.path.abspath(folder)
         name = name or os.path.basename(folder)
-        redvypr_project.create_folders(folder)
-        library = os.path.join(folder, *redvypr_project.CRUISE.split('/'))
-        if not os.path.exists(library):
-            redvypr_metadata_sources.create_metadata_library(library, itemtypes=redvypr_project.CRUISE_TYPES, name=name)
+        options = options or redvypr_project.ProjectOptions()
+        if options.problem():
+            raise ValueError(options.problem())
+        before = redvypr_project.content_of(folder)
+        try:
+            redvypr_project.create_folders(folder)
+            if clone is None:
+                from redvypr.item_git import clone
+            return self._create_project(folder, name, use_current, options, clone)
+        except BaseException:
+            redvypr_project.remove_new(folder, before)
+            raise
+
+    def _create_project(self, folder, name, use_current, options, clone) -> str:
+        own = redvypr_project.create_libraries(folder, name, options, clone)
         data, libraries = {}, []
         if use_current:
             config, old = self.get_config(), self.project.folder if self.project else None
@@ -705,14 +722,20 @@ class Redvypr(QtCore.QObject):
                         custom_config.model_dump())
             data = self._config_to_save(config)
             # the stations and events of another project stay there, its other libraries are used further on
-            own = os.path.join(old, *redvypr_project.CRUISE.split('/')) if old else None
-            libraries = [p for p in map(os.path.abspath, self.metadata_libraries + self.libraries_not_loaded) if p != own]
+            libraries = [p for p in map(os.path.abspath, self.metadata_libraries + self.libraries_not_loaded)
+                         if not redvypr_project.is_library_of(p, old)]
             data = redvypr_project.to_absolute(data, os.getcwd())
             self._metadata_in_config = self._metadata_fingerprints(data['metadata'])
         else:
             data = RedvyprConfig(hostname=self.hostinfo['host']).model_dump()
         project = redvypr_project.ProjectConfig(name=name, folder=folder)
-        data.update(project=project.model_dump(), metadata_libraries=[library] + libraries)
+        data.update(project=project.model_dump(), metadata_libraries=own + libraries)
+        present = {d['devicemodulename'] for d in data['devices']}
+        for choice in options.data:
+            module, subscribe = redvypr_project.WRITERS[choice]
+            if module not in present:
+                data['devices'].append(RedvyprDeviceConfig(devicemodulename=module,
+                                                           subscriptions=['@'] if subscribe else []).model_dump())
         file = os.path.join(folder, redvypr_project.CONFIG)
         with open(file, 'x') as f:
             yaml.dump(redvypr_project.to_save(data, project, file), f)
@@ -1321,7 +1344,7 @@ class Redvypr(QtCore.QObject):
                 datapacket = data_packets.commandpacket(command='device_status')
                 device.dataqueue.put(datapacket)
                 #print('Autostart autostart',autostart)
-                if (autostart):
+                if (autostart) and self.autostart:
                     logger.info(funcname + ': Starting device')
                     self.start_device_thread(device)
 
@@ -2175,10 +2198,23 @@ class Redvypr(QtCore.QObject):
         the folder of the inventory of its library (metadata_sources.find_attachments_folder()).
         Without item and library, or if that library names no inventory: the folder of the
         first library naming one, else the existing folder 'attachments' inside the first
-        library (a directory) or beside it, else beside it.
+        library (a directory) or beside it, else beside it. An item without files there, but with
+        files in the folder 'attachments' inside or beside its own library, has that one.
         """
         if self.item_attachments_path:
             return os.path.abspath(self.item_attachments_path)
+        folder = self._item_attachments_folder(item, library)
+        own = self.library_of(item.address) if item is not None and library is None else None
+        if own is None or redvypr_metadata_sources.inventory_id(own) is not None:
+            return folder
+        name = redvypr_metadata_sources.ATTACHMENTS_FOLDER
+        for other in (os.path.join(os.path.abspath(own), name), os.path.join(os.path.dirname(os.path.abspath(own)), name)):
+            if os.path.isdir(os.path.join(other, item.itemtype, item.id)) and \
+                    not os.path.isdir(os.path.join(folder, item.itemtype, item.id)):
+                return other
+        return folder
+
+    def _item_attachments_folder(self, item=None, library: str | None = None) -> str:
         library = self._attachments_library(item, library)
         found = self._inventory_attachments(library)[0]
         if found:
@@ -2482,11 +2518,9 @@ class Redvypr(QtCore.QObject):
         return self.load_libraries_of(backend.root, [p for p in libs if os.path.exists(p)], progress=progress)
 
     def load_libraries_of(self, folder: str, first=(), progress=None) -> list:
-        """Loads the libraries of a repository: the ones in first, the others directly in the folder, or the folder itself."""
+        """Loads the libraries of a repository: the ones in first and libraries_in() its folder."""
         libs = list(first)
-        itself = [os.path.abspath(folder)] if redvypr_metadata_sources.is_directory_library(folder) and os.path.exists(
-            os.path.join(folder, redvypr_metadata_sources.LIBRARY_MARKER)) else []
-        for p in itself or redvypr_metadata_sources.find_libraries(folder):
+        for p in redvypr_metadata_sources.libraries_in(folder):
             if os.path.normcase(p) not in [os.path.normcase(x) for x in libs]:
                 libs.append(p)
         for lib in libs:

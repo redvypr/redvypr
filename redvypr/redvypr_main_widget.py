@@ -599,7 +599,7 @@ class redvyprWidget(QtWidgets.QWidget):
     # --- project (redvypr.project) ---
     def new_project(self):
         """Creates a project, with or without the present devices, and opens it."""
-        from redvypr.widgets.redvypr_project_widget import NewProjectDialog
+        from redvypr.widgets.redvypr_project_widget import Cloner, NewProjectDialog
         current = self.redvypr.project
         dialog = NewProjectDialog(self, os.path.dirname(current.folder) if current else self.config_folder,
                                   has_content=not self.redvypr.is_empty())
@@ -607,7 +607,8 @@ class redvyprWidget(QtWidgets.QWidget):
             return
         try:
             file = self.redvypr.create_project(dialog.folder(), dialog.name.text().strip(),
-                                               use_current=dialog.use_current.isChecked())
+                                               use_current=dialog.use_current.isChecked(),
+                                               options=dialog.options(), clone=Cloner(self))
         except Exception as e:
             logger.warning('Could not create the project', exc_info=True)
             QtWidgets.QMessageBox.warning(self, 'New project', f'The project was not created: {e}')
