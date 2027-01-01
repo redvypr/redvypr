@@ -98,7 +98,15 @@ The device ``event`` (Measurement) has the same list and the same form. Above th
 datastreams chosen there: a position (*Position* offers the ones found in the data) and any others, e.g. a temperature
 (*Add datastream*). They stay subscribed and are saved in the configuration. A double click on a name changes it. *Event now* saves an event with the time, the
 position and all values of this moment, a comment can be added later. Values older than a minute are grey, their age is saved with the
-event. The form of a new event can follow datastreams until it is saved. New events go into the library chosen
+event. The form of a new event can follow datastreams until it is saved.
+
+**Measurements.** A measurement is a period with datastreams which belong together: an event of the type ``measurement``
+with a start, an end, datastreams and contacts. *Start measurement* in the device ``event`` starts one, *Stop* ends it. It takes the
+datastreams and contacts of the last measurement, the first one the live values shown. All of it can be changed in the
+form, also afterwards. The list shows for each event the measurements during which it started, according to the times.
+A measurement only marks the period: the data are recorded by a writer (e.g. ``sqlite_writer``) which has to run.
+
+New events go into the library chosen
 there or on the map, e.g. ``EMB300_events.yaml``. It has to be saved, like a library of stations. In the
 device only new events follow the live position and time, an existing one is changed only by hand or with *Auto update*.
 

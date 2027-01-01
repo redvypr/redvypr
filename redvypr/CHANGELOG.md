@@ -34,6 +34,8 @@ redvypr changelog
   can be for stations, events or both. The library for new events is the same for the maps and the device `event`.
 - event: live values of a position and other datastreams, *Event now* saves an event with them by one click
   (`redvypr.live_values`, field `values` of an event).
+- event: measurements, periods with datastreams and contacts: *Start measurement* and *Stop*. They are events of the type
+  `measurement`. The list shows the measurements during which an event started. The form has the contacts of all events.
 - Metadata libraries can be unloaded. A library can be made for certain item types: other items are not saved into it.
 - New device `test_position` (Test position): lat, lon, course and speed of a simulated ship.
 - Devices can have a readable name (`display_name`), which is shown in "Add Device".
@@ -51,6 +53,8 @@ redvypr changelog
   netcdfwriter -> netcdf_writer, rawdatawriter -> rawdata_writer, rawdatareplay -> rawdata_replay,
   fileread -> file_reader, nmeaparser -> nmea_parser. The writers moved accordingly, e.g.
   `redvypr.devices.fileio.rawdata.rawdata_writer`. Python code importing the old modules has to be adapted.
+### Removed
+- Device `measurement`: it could not save into the metadata any more. Measurements are in the device `event`.
 ### Deprecated
 - The old device names are still accepted in configurations (`redvypr/devices/renamed_devices.py`).
   This translation will be removed in a later release, save your configurations again.

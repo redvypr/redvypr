@@ -19,41 +19,6 @@ logger.setLevel(logging.INFO)
 redvypr_devicemodule = True
 
 
-class Person(pydantic.BaseModel):
-    first_name: str = pydantic.Field(default="")
-    last_name: str = pydantic.Field(default="")
-    email: typing.Optional[str] = None
-    phone: typing.Optional[str] = None
-    role: typing.Optional[str] = pydantic.Field(
-        default=None,
-        description="e.g., 'Lead Scientist', 'Field Technician'"
-    )
-
-    @property
-    def full_name(self) -> str:
-        """Returns the combined first and last name."""
-        return f"{self.first_name} {self.last_name}"
-
-class DatastreamBaseConfig(pydantic.BaseModel):
-    model_config = pydantic.ConfigDict(extra='allow')
-    version: str = 'v1.0'
-    name: str = ''
-    tstart: typing.Optional[datetime.datetime] = pydantic.Field(default=None)
-    tend: typing.Optional[datetime.datetime] = pydantic.Field(default=None)
-    location: typing.Optional[str] = pydantic.Field(default=None)
-    lon: typing.Optional[float] = pydantic.Field(default=None)
-    lat: typing.Optional[float] = pydantic.Field(default=None)
-    contacts: typing.List[Person] = pydantic.Field(default_factory=list)
-    description: str = 'A config for a specific datastream'
-
-    @field_validator('tstart', 'tend', )
-    @classmethod
-    def ensure_utc(cls, v):
-        if v and v.tzinfo is None:
-            # Wenn keine TZ vorhanden, gehe von UTC aus oder wirf einen Fehler
-            return v.replace(tzinfo=datetime.timezone.utc)
-        return v
-
 class EventBaseConfig(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(extra='allow')
     version: str = 'v1.0'
@@ -78,10 +43,9 @@ class EventBaseConfig(pydantic.BaseModel):
     location: typing.Optional[str] = pydantic.Field(default=None)
     lon: typing.Optional[float] = pydantic.Field(default=None)
     lat: typing.Optional[float] = pydantic.Field(default=None)
-    contacts: typing.List[Person] = pydantic.Field(default_factory=list)
+    contacts: typing.List[dict] = pydantic.Field(default_factory=list)
     description: typing.Optional[str] = pydantic.Field(default=None)
-    datastreams: typing.Dict[str, DatastreamBaseConfig] = pydantic.Field(
-        default_factory=dict)
+    datastreams: dict = pydantic.Field(default_factory=dict)
     attachments: typing.List[AttachmentMetadata] = pydantic.Field(default_factory=list,
                                                   description="Attachments of files like photos, reports etc.")
 

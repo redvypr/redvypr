@@ -10,6 +10,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from redvypr import events, geodesy
 from redvypr.live_values import POSITION, find_positions, format_value
 from redvypr.redvypr_address import RedvyprAddress
+from redvypr.widgets.redvypr_events_widget import MeasurementButtons
 
 
 def format_age(seconds) -> str:
@@ -34,7 +35,7 @@ class LiveValuesPanel(QtWidgets.QWidget):
         self.now_button.clicked.connect(lambda: self.create.emit())
         self.type_box = QtWidgets.QComboBox(editable=True)
         known = {e.eventtype for e in events.of_redvypr(self.redvypr)}
-        self.type_box.addItems(sorted({t for t in known if t} | set(events.EVENT_TYPES)))
+        self.type_box.addItems(sorted(({t for t in known if t} | set(events.EVENT_TYPES)) - {events.MEASUREMENT}))
         self.type_box.setCurrentText(device.custom_config.now_type)
         self.type_box.currentTextChanged.connect(self._type_changed)
         self.message = QtWidgets.QLabel(wordWrap=True)
@@ -42,7 +43,9 @@ class LiveValuesPanel(QtWidgets.QWidget):
         row.addWidget(self.now_button)
         row.addWidget(QtWidgets.QLabel('Type'))
         row.addWidget(self.type_box)
-        row.addWidget(self.message, 1)
+        self.measurement = MeasurementButtons()
+        row.addWidget(self.measurement)
+        row.addStretch(1)
 
         self.table = QtWidgets.QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(['Name', 'Value', 'Age', 'Datastream'])
@@ -65,7 +68,7 @@ class LiveValuesPanel(QtWidgets.QWidget):
         buttons = QtWidgets.QHBoxLayout()
         for button in (self.position_button, self.add_button, self.remove_button):
             buttons.addWidget(button)
-        buttons.addStretch(1)
+        buttons.addWidget(self.message, 1)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(row)

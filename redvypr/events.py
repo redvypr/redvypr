@@ -14,6 +14,7 @@ from redvypr import live_values, metadata_sources, stations
 
 NEAR = 2000.0           # a station is offered for an event up to this distance [m]
 OLD = 60.0              # older values and positions are marked [s]
+MEASUREMENT = 'measurement'     # type of an event which is a period with datastreams
 EVENT_TYPES = ('measurement', 'station', 'generic', 'mooring', 'calibration')
 
 
@@ -42,8 +43,8 @@ class Event(redvypr_items.Item):
     station_lon: typing.Optional[float] = pydantic.Field(default=None, description='Longitude of the station at that time')
     tcreated: typing.Optional[datetime.datetime] = pydantic.Field(default=None)
     tmodified: typing.Optional[datetime.datetime] = pydantic.Field(default=None)
-    contacts: typing.Optional[list] = pydantic.Field(default=None, description='Persons')
-    datastreams: typing.Optional[dict] = pydantic.Field(default=None, description='Datastreams of the event')
+    contacts: typing.Optional[list] = pydantic.Field(default=None, description='Persons [{name, role, email, phone}]')
+    datastreams: typing.Optional[dict] = pydantic.Field(default=None, description='Datastreams of a measurement {name: address}')
     values: typing.Optional[dict] = pydantic.Field(
         default=None, description='Values of datastreams when the event was created (LiveValues.snapshot())')
 
@@ -221,14 +222,95 @@ def values_text(event) -> str:
     return ', '.join(out)
 
 
+# --- measurements: periods with datastreams which belong together ------------------------
+
+def contact_name(contact) -> str:
+    if not isinstance(contact, dict):       # only a name
+        return str(contact)
+    return contact.get('name') or ' '.join(filter(None, (contact.get('first_name'), contact.get('last_name'))))
+
+
+def last_measurement(found: typing.Iterable[Event]) -> typing.Optional[Event]:
+    """The latest measurement with datastreams."""
+    found = [e for e in found if e.eventtype == MEASUREMENT and e.datastreams]
+    return max(found, key=lambda e: (e.tstart or e.tcreated).timestamp() if e.tstart or e.tcreated else 0, default=None)
+
+
+def measurement_defaults(found, datastreams=None) -> tuple:
+    """(datastreams, contacts, name of the last one) for a new measurement: of the last one, else these datastreams."""
+    last = last_measurement(found)
+    if last is None:
+        return dict(datastreams or {}), None, None
+    return dict(last.datastreams), last.contacts, last.name or str(last.num)
+
+
+def start_measurement(redvypr, live=None, datastreams=None, library=None, **fields) -> tuple:
+    """
+    Writes a measurement which starts now, with the datastreams and contacts of the last one. live: LiveValues, for
+    the position and values now. datastreams: for the first one, default: the ones of live. Returns (event, name of
+    the measurement the datastreams are of or None).
+    """
+    now = datetime.datetime.now(datetime.timezone.utc)
+    found = of_redvypr(redvypr)
+    if datastreams is None and live is not None:
+        datastreams = live.config.named()
+    datastreams, contacts, source = measurement_defaults(found, datastreams)
+    if live is not None:
+        fields = {**_now_fields(live, now), **fields}
+    number = next_number(found)
+    event = new_event(**{'num': number, 'name': f'Measurement {number}', 'eventtype': MEASUREMENT, 'tcreated': now, 'tstart': now,
+                         'datastreams': datastreams or None, 'contacts': contacts, **fields})
+    return add(redvypr, event, library=library), source
+
+
+def running_measurements(found: typing.Iterable[Event]) -> typing.List[Event]:
+    return [e for e in found if e.eventtype == MEASUREMENT and e.running]
+
+
+def during(found: typing.Iterable[Event], measurement: Event) -> typing.List[Event]:
+    """The events which started during a measurement, without other measurements."""
+    if measurement.tstart is None:
+        return []
+    return [e for e in found if e.eventtype != MEASUREMENT and e.tstart is not None and e.tstart >= measurement.tstart
+            and (measurement.tend is None or e.tstart <= measurement.tend)]
+
+
+def measurements_by_event(found: typing.Iterable[Event]) -> dict:
+    """{id of an event: names of the measurements during which it started}."""
+    found, out = list(found), {}
+    for measurement in found:
+        if measurement.eventtype == MEASUREMENT:
+            for event in during(found, measurement):
+                out.setdefault(event.id, []).append(measurement.name or str(measurement.num))
+    return out
+
+
+def live_devices(redvypr) -> list:
+    """The devices 'event', they have the chosen datastreams with their latest values."""
+    return [entry['device'] for entry in redvypr.devices if hasattr(entry['device'], 'live_values')]
+
+
+def position_now(redvypr, event: Event, more=()) -> typing.Optional[tuple]:
+    """
+    The position for the end of an event: of the datastreams it was created with, if it is up to date.
+    more: entries like the ones of a snapshot, e.g. of the tracks of a map.
+    """
+    used = ((event.values or {}).get(live_values.POSITION) or {}).get('address')
+    entries = list(more) + [d.live_values.snapshot().get(live_values.POSITION) for d in live_devices(redvypr)]
+    return next((tuple(e['value']) for e in entries if e and used and e['address'] == used and e['age'] <= OLD), None)
+
+
+def _now_fields(live, now) -> dict:
+    lat, lon = live.position()[0] or (None, None)
+    return {'lat': lat, 'lon': lon, 'values': live.snapshot(now.timestamp()) or None}
+
+
 def create_now(redvypr, live: 'live_values.LiveValues', eventtype='generic', library=None) -> Event:
     """Writes an event of this moment, with the latest position and values."""
     now = datetime.datetime.now(datetime.timezone.utc)
-    values = live.snapshot(now.timestamp())
-    lat, lon = live.position()[0] or (None, None)
     number = next_number(of_redvypr(redvypr))
     event = new_event(num=number, name=f'Event {number}', eventtype=eventtype or 'generic', tcreated=now, tstart=now, tend=now,
-                      lat=lat, lon=lon, values=values or None)
+                      **_now_fields(live, now))
     return add(redvypr, event, library=library)
 
 

@@ -32,6 +32,62 @@ def _now():
     return datetime.datetime.now(UTC)
 
 
+def started_text(event, source) -> tuple:
+    """(message, is it a warning) after the start of a measurement, see events.start_measurement()."""
+    if not event.datastreams:
+        return f'{event.name} started without datastreams, choose them with Edit ...', True
+    names = ', '.join(event.datastreams)
+    return f'{event.name} started: {names}' + (f' (as {source})' if source else ''), False
+
+
+class MeasurementButtons(QtWidgets.QWidget):
+    """Starts a measurement and stops the running one. Of several ones a menu asks which."""
+    started = QtCore.pyqtSignal()
+    stopped = QtCore.pyqtSignal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.running = []
+        self.start = QtWidgets.QPushButton(qtawesome.icon('fa5s.play'), 'Start measurement')
+        self.start.setToolTip('Starts a measurement with the datastreams and contacts of the last one. The data are not '
+                              'recorded by this, a writer has to run.')
+        self.stop = QtWidgets.QPushButton(qtawesome.icon('fa5s.stop', color='#ff8c00'), '')
+        self.stop_menu = QtWidgets.QMenu(self)
+        self.start.clicked.connect(lambda: self.started.emit())
+        self.stop.clicked.connect(self._stop)
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.start)
+        layout.addWidget(self.stop)
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self._update)
+        self.timer.start(1000)
+        self._update()
+
+    def set_events(self, found):
+        self.running = events.running_measurements(found)
+        self._update()
+
+    def _update(self):
+        self.stop.setVisible(bool(self.running))
+        if len(self.running) == 1:
+            event, = self.running
+            seconds = max(int((_now() - event.tstart).total_seconds()), 0)
+            self.stop.setText(f'Stop {event.name or event.num} ({seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d})')
+        else:
+            self.stop.setText(f'Stop ({len(self.running)}) ...')
+
+    def _stop(self):
+        if len(self.running) == 1:
+            self.stopped.emit(self.running[0])
+            return
+        self.stop_menu.clear()
+        for event in self.running:
+            self.stop_menu.addAction(event.name or str(event.num)).triggered.connect(
+                lambda _c=False, e=event: self.stopped.emit(e))
+        self.stop_menu.popup(self.stop.mapToGlobal(QtCore.QPoint(0, self.stop.height())))
+
+
 class TimeControl(QtWidgets.QWidget):
     """
     A time (UTC), set by hand or by a datastream, or none. choices: {mode: text}, the mode 'at' has a time. The
@@ -161,6 +217,50 @@ class Section(QtWidgets.QWidget):
         self.content.setVisible(on)
 
 
+class RowTable(QtWidgets.QWidget):
+    """A small table of texts, edited in the cells. add: widget in front of 'Remove'."""
+
+    def __init__(self, titles, *buttons):
+        super().__init__()
+        self.table = QtWidgets.QTableWidget(0, len(titles))
+        self.table.setHorizontalHeaderLabels(titles)
+        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().hide()
+        self.table.setFixedHeight(self.fontMetrics().height() * 9)
+        self.remove = QtWidgets.QPushButton('Remove')
+        self.remove.clicked.connect(self.remove_selected)
+        row = QtWidgets.QHBoxLayout()
+        for button in (*buttons, self.remove):
+            row.addWidget(button)
+        row.addStretch(1)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.table)
+        layout.addLayout(row)
+
+    def rows(self) -> list:
+        """Tuples of the texts, without empty rows."""
+        found = [tuple(self.table.item(i, j).text().strip() if self.table.item(i, j) else '' for j in range(self.table.columnCount()))
+                 for i in range(self.table.rowCount())]
+        return [row for row in found if any(row)]
+
+    def set_rows(self, rows):
+        self.table.setRowCount(0)
+        for row in rows:
+            self.add_row(*row)
+
+    def add_row(self, *texts):
+        i = self.table.rowCount()
+        self.table.insertRow(i)
+        for j in range(self.table.columnCount()):
+            self.table.setItem(i, j, QtWidgets.QTableWidgetItem(texts[j] if j < len(texts) else ''))
+        self.table.scrollToBottom()
+
+    def remove_selected(self):
+        for i in sorted({index.row() for index in self.table.selectedIndexes()}, reverse=True):
+            self.table.removeRow(i)
+
+
 class EventEditor(QtWidgets.QWidget):
     """
     The fields of an event, saved() has the changed event and its library. With a device 'event' position and times can
@@ -185,6 +285,8 @@ class EventEditor(QtWidgets.QWidget):
         self.config = event.model_copy()        # changes can be discarded
         self._given = {}                        # position edit -> (text, value): not rounded if not edited
         self.stations = stations.of_redvypr(redvypr) if redvypr is not None else []
+        self.events = events.of_redvypr(redvypr) if redvypr is not None else []
+        self._loaded = [], []                   # rows of the datastreams and contacts
         self._setup(library)
         self.message.setText(note)
         self.load()
@@ -210,7 +312,7 @@ class EventEditor(QtWidgets.QWidget):
         layout.addLayout(form)
         self.edit_name = QtWidgets.QLineEdit()
         self.combo_type = QtWidgets.QComboBox(editable=True)
-        known = {e.eventtype for e in events.of_redvypr(self.redvypr)} if self.redvypr is not None else set()
+        known = {e.eventtype for e in self.events}
         self.combo_type.addItems(sorted({t for t in known if t} | set(events.EVENT_TYPES)))
         self.edit_num = QtWidgets.QSpinBox(minimum=0, maximum=99999, prefix='No. ')
         row = QtWidgets.QHBoxLayout()
@@ -252,6 +354,9 @@ class EventEditor(QtWidgets.QWidget):
             self._fill_libraries(library)
             form.addRow('Library', self.library_box)
 
+        self._setup_measurement()
+        layout.addWidget(self.streams_section)
+        layout.addWidget(self.contacts_section)
         self.more = Section('More')
         self.edit_platform = QtWidgets.QLineEdit()
         self.edit_platform.setToolTip('e.g. the ship whose position it is')
@@ -312,6 +417,89 @@ class EventEditor(QtWidgets.QWidget):
         for button in self.findChildren(QtWidgets.QPushButton):      # Return in a window saves
             button.setAutoDefault(button is self.save_btn)
 
+    def _setup_measurement(self):
+        """The datastreams of a measurement, the events during it and the contacts."""
+        self.events_text = QtWidgets.QLabel(wordWrap=True)
+        self.form.addRow('Events', self.events_text)
+        self.streams_section = Section('Datastreams of the measurement')
+        add = QtWidgets.QPushButton('Add ...')
+        add.setEnabled(self.redvypr is not None)
+        add.clicked.connect(lambda: self._choose(self.add_stream))
+        live = QtWidgets.QPushButton('Live values')
+        live.setToolTip('Replaces them by the datastreams shown in the device event')
+        self.live_streams = {}
+        for device in events.live_devices(self.redvypr) if self.redvypr is not None else []:
+            self.live_streams = self.live_streams or device.live_values.config.named()
+        live.setEnabled(bool(self.live_streams))
+        live.clicked.connect(lambda: self.streams.set_rows(self.live_streams.items()))
+        self.streams = RowTable(['Name', 'Datastream'], add, live)
+        self.streams_section.form.addRow(self.streams)
+        self.contacts_section = Section('Contacts')
+        new = QtWidgets.QPushButton('New')
+        new.clicked.connect(lambda: self.contacts.add_row())
+        known = QtWidgets.QPushButton('Known')
+        known.setToolTip('The contacts of the other events')
+        self.known_menu = QtWidgets.QMenu(self)
+        known.setMenu(self.known_menu)
+        for contact in sorted({self._contact_row(c) for e in self.events for c in e.contacts or []}):
+            self.known_menu.addAction(', '.join(filter(None, contact[:2]))).triggered.connect(
+                lambda _c=False, c=contact: self.contacts.add_row(*c))
+        known.setEnabled(not self.known_menu.isEmpty())
+        self.contacts = RowTable(['Name', 'Role', 'E-mail', 'Phone'], new, known)
+        self.contacts_section.form.addRow(self.contacts)
+        self.combo_type.currentTextChanged.connect(self._type_changed)
+
+    CONTACT = ('name', 'role', 'email', 'phone')
+
+    @classmethod
+    def _contact_row(cls, contact) -> tuple:
+        name = events.contact_name(contact)
+        contact = contact if isinstance(contact, dict) else {}
+        return (name, *(str(contact.get(key) or '') for key in cls.CONTACT[1:]))
+
+    def _type_changed(self, text):
+        is_measurement = text.strip() == events.MEASUREMENT
+        if is_measurement and self.new and not self.streams.rows():
+            datastreams, contacts, _source = events.measurement_defaults(self.events, self.live_streams)
+            self.streams.set_rows(datastreams.items())
+            if not self.contacts.rows():
+                self.contacts.set_rows([self._contact_row(c) for c in contacts or []])
+        if is_measurement:
+            self.streams_section.open()
+        self.streams_section.setVisible(is_measurement or bool(self.streams.rows()))
+        found = events.during(self.events, self.config) if is_measurement and not self.new else []
+        names = [e.name or str(e.num) for e in found]
+        self.events_text.setText(', '.join(names[:10]) + (f' and {len(names) - 10} more' if len(names) > 10 else ''))
+        self.form.setRowVisible(self.events_text, bool(names))
+
+    def add_stream(self, address):
+        name, used = str(RedvyprAddress(address).datakey or ''), {row[0] for row in self.streams.rows()}
+        number, free = 2, name
+        while free in used:
+            free, number = f'{name} {number}', number + 1
+        self.streams.add_row(free, str(address))
+
+    def _measurement_fields(self) -> dict:
+        """Datastreams and contacts, ValueError. What was not edited stays as it is."""
+        fields = {}
+        if self.streams.rows() != self._loaded[0]:
+            datastreams = {}
+            for name, text in self.streams.rows():
+                try:
+                    datakey = RedvyprAddress(text).datakey
+                except Exception as e:
+                    raise ValueError(f'{text} is not an address: {e}') from None
+                if not datakey:
+                    raise ValueError(f'The datastream {name or text} needs an address with a datakey')
+                name = name or str(datakey)
+                if name in datastreams:
+                    raise ValueError(f'There are two datastreams with the name {name}')
+                datastreams[name] = text
+            fields['datastreams'] = datastreams or None
+        if self.contacts.rows() != self._loaded[1]:
+            fields['contacts'] = [{k: v for k, v in zip(self.CONTACT, row) if v} for row in self.contacts.rows()] or None
+        return fields
+
     def _fill_libraries(self, suggested):
         current = None if self.new else self.redvypr.library_of(self.config.address)
         current = current or suggested or events.active_library(self.redvypr)
@@ -335,6 +523,11 @@ class EventEditor(QtWidgets.QWidget):
         self.edit_comment.setPlainText(event.comment or '')
         self.values_text.setText(events.values_text(event))
         self.form.setRowVisible(self.values_text, bool(self.values_text.text()))
+        self.streams.set_rows([(name, a if isinstance(a, str) else name) for name, a in (event.datastreams or {}).items()])
+        self.contacts.set_rows([self._contact_row(c) for c in event.contacts or []])
+        self._loaded = self.streams.rows(), self.contacts.rows()
+        self.contacts_section.open(bool(event.contacts))
+        self._type_changed(event.eventtype)
         self.edit_platform.setText(event.platform or '')
         self.edit_loc.setText(event.location or '')
         self.edit_description.setText(event.description or '')
@@ -416,6 +609,7 @@ class EventEditor(QtWidgets.QWidget):
                            ('platform', self.edit_platform.text()), ('location', self.edit_loc.text()),
                            ('description', self.edit_description.text())):
             fields[name] = text.strip() or None
+        fields.update(self._measurement_fields())
         if self.new and self.start.live and self.live_values is not None:       # an event of this moment
             fields['values'] = self.live_values.snapshot() or None
         return fields
@@ -492,13 +686,17 @@ class EventEditor(QtWidgets.QWidget):
 
     def choose_address(self, edit):
         """Fills an address edit with a datastream."""
+        def chosen(address):
+            edit.setText(address.to_address_string())
+            self.update_live()
+        self._choose(chosen)
+
+    def _choose(self, function):
+        """Opens the choice of a datastream, calls function(address)."""
         from redvypr.widgets.redvypr_address_widget import RedvyprAddressWidget
         chooser = self._chooser = RedvyprAddressWidget(device=self.device, redvypr=self.redvypr)
-
-        def chosen(address_dict):
-            edit.setText(address_dict['datastream_address'].to_address_string())
-            self.update_live()
-        chooser.apply.connect(chosen)
+        chooser.setWindowModality(QtCore.Qt.WindowModality.ApplicationModal)        # also above the form in a dialog
+        chooser.apply.connect(lambda chosen: function(chosen['datastream_address']))
         chooser.show()
 
     def new_data(self, data_list):
@@ -560,7 +758,7 @@ class EventDialog(QtWidgets.QDialog):
 
 class EventTableModel(QtCore.QAbstractTableModel):
     COLUMN_MAP = {'num': 'No.', 'name': 'Name', 'eventtype': 'Type', 'station': 'Station', 'tstart': 'Start [UTC]',
-                  'tend': 'End [UTC]', 'state': 'State', 'comment': 'Comment', 'values': 'Values', 'library': 'Library', 'platform': 'Platform',
+                  'tend': 'End [UTC]', 'state': 'State', 'comment': 'Comment', 'values': 'Values', 'measurement': 'Measurement', 'library': 'Library', 'platform': 'Platform',
                   'location': 'Location', 'lat': 'Latitude', 'lon': 'Longitude', 'uuid': 'UUID'}
     HIDDEN = ('platform', 'location', 'lat', 'lon', 'uuid')
     SORT = QtCore.Qt.ItemDataRole.UserRole
@@ -569,6 +767,7 @@ class EventTableModel(QtCore.QAbstractTableModel):
         super().__init__(parent)
         self.event_list = []
         self.libraries = {}             # address -> name of the library
+        self.measurements = {}          # id -> names of the measurements during the event
         self.columns = list(self.COLUMN_MAP)
 
     def rowCount(self, parent=QtCore.QModelIndex()):
@@ -582,6 +781,8 @@ class EventTableModel(QtCore.QAbstractTableModel):
             return events.event_state(event)
         if column == 'library':
             return self.libraries.get(event.address)
+        if column == 'measurement':
+            return ', '.join(self.measurements.get(event.id, [])) or None
         if column == 'values':
             return events.values_text(event) or None
         return getattr(event, column, None)
@@ -610,6 +811,7 @@ class EventTableModel(QtCore.QAbstractTableModel):
     def set_events(self, event_list, libraries=None):
         self.beginResetModel()
         self.event_list, self.libraries = list(event_list), dict(libraries or {})
+        self.measurements = events.measurements_by_event(self.event_list)
         self.endResetModel()
 
 
@@ -643,6 +845,8 @@ class EventList(QtWidgets.QWidget):
     new(), edit(event), finish(event), show(events) (optional, a button 'Show on the map'), and
     for the libraries read() -> events, active_library() and set_library(path).
     """
+
+    refreshed = QtCore.pyqtSignal(list)     # the events have changed
 
     def __init__(self, redvypr, new, edit, finish=None, show=None, read=None, active_library=None, set_library=None,
                  parent=None):
@@ -796,6 +1000,7 @@ class EventList(QtWidgets.QWidget):
             selected = {e.id for e in self.selected()}
             self.model.set_events(found, libraries)
             self.select(selected)
+            self.refreshed.emit(found)
         self.update_libraries()
 
     # --- libraries ---

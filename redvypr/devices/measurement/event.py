@@ -6,7 +6,7 @@ import sys
 
 from redvypr.device import RedvyprDeviceCustomConfig, RedvyprDevice
 from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetStartonly
-from redvypr.widgets.redvypr_events_widget import EventEditor, EventList
+from redvypr.widgets.redvypr_events_widget import EventEditor, EventList, started_text
 from redvypr.widgets.redvypr_live_values_widget import LiveValuesPanel
 from redvypr.redvypr_datadict import check_for_command
 from .event_definitions import EventBaseConfig
@@ -25,7 +25,7 @@ redvypr_devicemodule = True
 class DeviceBaseConfig(pydantic.BaseModel):
     publishes: bool = False
     subscribes: bool = True
-    description: str = 'A device to create/edit/delete events like measurements, stations or notes, which are saved as metadata objects'
+    description: str = 'Events (things which happen at a time) and measurements (periods with datastreams), with live values, saved in the metadata'
 
 
 class DeviceCustomConfig(RedvyprDeviceCustomConfig):
@@ -83,10 +83,11 @@ class Device(RedvyprDevice):
 
     def finish_event(self, event):
         """Ends an event. It gets the position, if it was created with the same datastreams and the position is up to date."""
-        used = ((event.values or {}).get(POSITION) or {}).get('address')
-        now = self.live_values.snapshot().get(POSITION)
-        same = now is not None and now['address'] == used and now['age'] <= events.OLD
-        return events.finish(self.redvypr, event, now['value'] if same else None)
+        return events.finish(self.redvypr, event, events.position_now(self.redvypr, event))
+
+    def start_measurement(self):
+        """Writes a measurement which starts now. Returns it and the name of the one its datastreams are of."""
+        return events.start_measurement(self.redvypr, self.live_values)
 
     def set_live_addresses(self, owner, addresses):
         """Subscribes to the addresses all open editors need, the thread runs only as long as there are some."""
@@ -163,6 +164,10 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
                               finish=self.device.finish_event, read=self.device.list_events, set_library=self.set_library)
         self.live = LiveValuesPanel(self.device)
         self.live.create.connect(self.event_now)
+        self.live.measurement.started.connect(self.start_measurement)
+        self.live.measurement.stopped.connect(self.stop_measurement)
+        self.list.refreshed.connect(self.live.measurement.set_events)
+        self.live.measurement.set_events(self.list.model.event_list)
         page = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         page.addWidget(self.live)
         page.addWidget(self.list)
@@ -183,6 +188,17 @@ class RedvyprDeviceWidget(RedvyprdevicewidgetStartonly):
             self.live.show_message(f'{text}, {events.values_text(event)}', warning=True)
         else:
             self.live.show_message(text)
+
+    def start_measurement(self):
+        event, source = self.device.start_measurement()
+        self.list.refresh()
+        self.list.show_event(event)
+        self.live.show_message(*started_text(event, source))
+
+    def stop_measurement(self, event):
+        event = self.device.finish_event(event)
+        self.list.refresh()
+        self.live.show_message(f'{event.name or event.num} stopped')
 
     def set_library(self, path):
         self.custom_config.event_library = path

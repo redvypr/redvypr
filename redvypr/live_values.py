@@ -64,6 +64,11 @@ class LiveConfig(pydantic.BaseModel):
         position = [self.lat_addr, self.lon_addr] if self.has_position else []
         return position + [s.address for s in self.streams]
 
+    def named(self) -> dict:
+        """{name: address} of all datastreams."""
+        position = {'Latitude': str(self.lat_addr), 'Longitude': str(self.lon_addr)} if self.has_position else {}
+        return {**position, **{s.name: str(s.address) for s in self.streams}}
+
     def add(self, address, name=None) -> typing.Optional[LiveStream]:
         """Adds a datastream with a name of its own. None if it has no datakey or is there already."""
         address = RedvyprAddress(address)
@@ -75,7 +80,7 @@ class LiveConfig(pydantic.BaseModel):
 
     def free_name(self, name, but=None) -> str:
         """The name, with a number if another stream has it."""
-        used = {POSITION.lower()} | {s.name.lower() for s in self.streams if s is not but}
+        used = {POSITION.lower(), 'latitude', 'longitude'} | {s.name.lower() for s in self.streams if s is not but}
         number, free = 2, name
         while free.lower() in used:
             free, number = f'{name} {number}', number + 1

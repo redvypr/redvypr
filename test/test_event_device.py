@@ -363,3 +363,95 @@ def test_live_values_after_loading_a_configuration(app, main, tmp_path):
     finally:
         ship2.thread_stop()
         device.thread_stop()
+
+
+def test_measurement(app, main):
+    """Start and stop: a period with datastreams and contacts, the next one takes them over."""
+    device, widget = main.device, main.widget
+    panel, buttons = widget.live, widget.live.measurement
+    buttons.start.click()
+    first, = events.of_redvypr(main.r)
+    assert first.datastreams is None and 'without datastreams' in panel.message.text()
+    assert not buttons.stop.isHidden() and buttons.stop.text().startswith('Stop Measurement 1 (0:00:0')
+    buttons.stop.click()
+    assert buttons.stop.isHidden() and not events.of_redvypr(main.r)[0].running
+    panel.set_position("lat @ d:'ctd'", "lon @ d:'ctd'")
+    panel.add_stream("temp @ d:'ctd'")
+    device._new_data([live_packet(time.time(), lat=54.5, lon=12.0, temp=8.0)])
+    buttons.start.click()
+    second = events.of_redvypr(main.r)[-1]
+    assert second.datastreams == {'Latitude': "lat @ d:'ctd'", 'Longitude': "lon @ d:'ctd'", 'temp': "temp @ d:'ctd'"}
+    assert (second.name, second.eventtype, second.position, second.tend) == ('Measurement 2', 'measurement', (54.5, 12.0), None)
+    panel.now_button.click()                        # an event during it
+    columns = widget.list.model.columns
+    assert table(main, columns.index('measurement')) == ['', '', 'Measurement 2']
+    # the form: datastreams and contacts
+    widget.edit_event(second)
+    editor = widget.tabs.widget(1)
+    assert not editor.streams_section.isHidden() and editor.events_text.text() == 'Event 3'
+    editor.add_stream("temp @ d:'other'")
+    assert editor.streams.rows()[-1] == ('temp 2', "temp @ d:'other'")
+    editor.streams.add_row('temp', 'x@')
+    editor.save()
+    assert 'two datastreams with the name temp' in editor.message.text()
+    editor.streams.table.selectRow(editor.streams.table.rowCount() - 1)
+    editor.streams.remove_selected()
+    editor.streams.add_row('bad', "@d:'x'")
+    editor.save()
+    assert 'datakey' in editor.message.text()
+    editor.streams.table.selectRow(editor.streams.table.rowCount() - 1)
+    editor.streams.remove_selected()
+    editor.contacts.add_row('A. Person', 'Chief', 'a@example.org')
+    editor.contacts.add_row()
+    editor.save()
+    changed = next(e for e in events.of_redvypr(main.r) if e.id == second.id)
+    assert list(changed.datastreams) == ['Latitude', 'Longitude', 'temp', 'temp 2']
+    assert changed.contacts == [{'name': 'A. Person', 'role': 'Chief', 'email': 'a@example.org'}]
+    # stop: position of the same datastreams
+    device._new_data([live_packet(time.time(), lat=54.6, lon=12.1)])
+    buttons.stop.click()
+    changed = next(e for e in events.of_redvypr(main.r) if e.id == second.id)
+    assert (changed.lat_end, changed.lon_end) == (54.6, 12.1) and changed.tend > changed.tstart
+    # the next one is the same
+    buttons.start.click()
+    third = events.of_redvypr(main.r)[-1]
+    assert (third.datastreams, third.contacts) == (changed.datastreams, changed.contacts) and third.id != second.id
+    assert '(as Measurement 2)' in panel.message.text()
+    # several at the same time: a menu
+    buttons.start.click()
+    assert buttons.stop.text() == 'Stop (2) ...'
+    buttons.stop.click()
+    assert len(buttons.stop_menu.actions()) == 2
+    buttons.stop_menu.actions()[0].trigger()
+    buttons.stop_menu.hide()
+    assert [e.id for e in buttons.running] != [] and len(buttons.running) == 1
+
+
+def test_measurement_in_the_form_of_a_new_event(app, main):
+    main.widget.live.add_stream("temp @ d:'ctd'")
+    events.add(main.r, events.new_event(name='x', contacts=[{'first_name': 'Ada', 'last_name': 'L'}]))
+    main.widget.open_event_widget(new=True)
+    editor = main.widget.tabs.widget(1)
+    assert editor.streams_section.isHidden()
+    editor.combo_type.setCurrentText('measurement')
+    assert not editor.streams_section.isHidden() and editor.streams.rows() == [('temp', "temp @ d:'ctd'")]
+    editor.known_menu.actions()[0].trigger()
+    editor.save()
+    event = next(e for e in events.of_redvypr(main.r) if e.eventtype == 'measurement')
+    assert event.datastreams == {'temp': "temp @ d:'ctd'"} and event.contacts == [{'name': 'Ada L'}]
+    # contacts which are not edited stay as they are
+    other = next(e for e in events.of_redvypr(main.r) if e.name == 'x')
+    main.widget.edit_event(other)
+    main.widget.tabs.widget(1).save()
+    assert next(e for e in events.of_redvypr(main.r) if e.name == 'x').contacts == other.contacts
+    assert not main.device.custom_config.events == [] and main.device.list_events()     # both fit in the configuration
+
+
+def test_events_during_a_measurement():
+    def event(hours, **fields):
+        return events.new_event(tstart=T0 + datetime.timedelta(hours=hours), **fields)
+    first = event(0, name='M1', eventtype='measurement', tend=T0 + datetime.timedelta(hours=2))
+    second = event(1, name='M2', eventtype='measurement')
+    found = [first, second, event(-1), event(1.5), event(3), events.new_event()]
+    names = events.measurements_by_event(found)
+    assert [names.get(e.id) for e in found] == [None, None, None, ['M1', 'M2'], ['M2'], None]
