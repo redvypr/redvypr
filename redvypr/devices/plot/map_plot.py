@@ -1488,7 +1488,7 @@ class MapPlotWidget(QtWidgets.QWidget):
             return
         if not self.measure.active:
             point = self.viewbox.mapSceneToView(event.scenePos())
-            if self.events.clicked(point.x(), point.y()):
+            if (self.events.double_clicked if event.double() else self.events.clicked)(point.x(), point.y()):
                 event.accept()
             return
         event.accept()
@@ -1551,6 +1551,23 @@ class MapPlotWidget(QtWidgets.QWidget):
         self._bounds = (x0, x1, y0, y1, padding)
         self.plotwidget.setRange(xRange=(x0, x1), yRange=(y0, y1), padding=padding)
         self.view_timer.start()
+
+    def show_positions(self, positions, what='The positions are'):
+        """Moves the view to these positions [(lat, lon)], the zoom stays for a single place."""
+        x, y = self.projection.forward([p[1] for p in positions], [p[0] for p in positions]) if positions \
+            else (np.empty(0), np.empty(0))
+        inside = np.isfinite(x) & np.isfinite(y)
+        if not inside.any():
+            self.show_message(f'{what} outside of the map, choose another projection or region')
+            return
+        x, y = x[inside], y[inside]
+        (x0, x1), (y0, y1) = self.plotwidget.viewRange()
+        single = np.ptp(x) == 0 == np.ptp(y)
+        if single:
+            dx, dy = (x1 - x0) / 2, (y1 - y0) / 2
+        else:
+            dx = dy = 1000 / self.projection.unit
+        self.show_bounds(x.min() - dx, x.max() + dx, y.min() - dy, y.max() + dy, padding=0 if single else 0.1)
 
     def _resized(self, *_args):
         if self._bounds is not None:

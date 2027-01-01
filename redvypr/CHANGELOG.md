@@ -27,6 +27,9 @@ redvypr changelog
   and *Delete entries ...* in the tab *Datastreams* of the Metadata window.
 - Map: events can be created anywhere (*Events*, *New event here*, *New event at <ship>*), not only at stations. They
   are shown on the map and can be ended, edited and removed there.
+- The map and the device `event` have the same form and the same list of events (`redvypr.widgets.redvypr_events_widget`),
+  with filter, sorting, state, comment and library. On the map: *Events*, *List ...*, double click on an event, and
+  *Events* in the menu of a station, whose events could not be edited there.
 - Map: menu *Libraries* with all loaded libraries, for stations and events (before in the menu *Stations*). A new library
   can be for stations, events or both. The library for new events is the same for the maps and the device `event`.
 - Metadata libraries can be unloaded. A library can be made for certain item types: other items are not saved into it.

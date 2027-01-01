@@ -807,17 +807,7 @@ class StationTool(QtCore.QObject):
 
     def show_stations(self, names):
         """Moves the view to these stations."""
-        found = [i for i, s in enumerate(self.stations) if s.id in names and np.isfinite(self._x[i])]
-        if not found:
-            self.map.show_message('The stations are outside of the map, choose another projection or region')
-            return
-        x, y = self._x[found], self._y[found]
-        (x0, x1), (y0, y1) = self.map.plotwidget.viewRange()
-        if len(found) == 1:         # the zoom stays
-            dx, dy = (x1 - x0) / 2, (y1 - y0) / 2
-        else:
-            dx = dy = 1000 / self.map.projection.unit
-        self.map.show_bounds(x.min() - dx, x.max() + dx, y.min() - dy, y.max() + dy, padding=0 if len(found) == 1 else 0.1)
+        self.map.show_positions([s.position for s in self.stations if s.id in names], 'The stations are')
 
     # --- moving ---
     def begin_move(self, name):
@@ -966,6 +956,7 @@ class StationTool(QtCore.QObject):
                 action(sub, 'Start event here' + (f' ({ship[0]})' if len(ships) > 1 else ''), lambda s=ship: self.start_event(name, s))
             if not ships:
                 action(sub, 'Start event here (without a position)', lambda: self.start_event(name))
+            mapplot.events.fill_station_menu(sub, name)
             sub.addSeparator()
             action(sub, 'Edit ...', lambda: self.edit_dialog(name))
             action(sub, 'Move', lambda: self.begin_move(name))

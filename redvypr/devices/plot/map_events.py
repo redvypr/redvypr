@@ -13,7 +13,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from redvypr import events, geodesy
 from redvypr.devices.plot import map_tools as tools
 from redvypr.devices.plot.map_stations import OLD, Z_STATIONS, draw_labels
-from redvypr.widgets.redvypr_events_widget import EventDialog
+from redvypr.widgets.redvypr_events_widget import EventDialog, EventList, remove_with_question
 
 logger = logging.getLogger('redvypr.device.map_events')
 logger.setLevel(logging.INFO)
@@ -34,6 +34,7 @@ class EventTool(QtCore.QObject):
         self._x = self._y = np.empty(0)
         self._dirty = True
         self.names = []                 # TextItem
+        self.list_window = None
         self.lines = pyqtgraph.PlotCurveItem(pen=pyqtgraph.mkPen(DONE, width=1.5))
         self.points = pyqtgraph.ScatterPlotItem(pxMode=True)
         for item in (self.lines, self.points):
@@ -48,6 +49,9 @@ class EventTool(QtCore.QObject):
                 self.redvypr.metadata_changed_signal.disconnect(self._metadata_changed)
             except (TypeError, RuntimeError):       # not connected any more
                 pass
+        if self.list_window is not None:
+            self.list_window.stop()
+            self.list_window.close()
 
     def _metadata_changed(self):
         self._dirty = True
@@ -86,6 +90,8 @@ class EventTool(QtCore.QObject):
     def _changed(self):
         self.map.stations.refresh()
         self.refresh()
+        if self.list_window is not None:
+            self.list_window.refresh()
 
     def add(self, event, library=None):
         """Writes a new or changed event."""
@@ -95,10 +101,6 @@ class EventTool(QtCore.QObject):
 
     def finish(self, event):
         self.map.stations.finish_event(event)
-        self.refresh()
-
-    def remove(self, event):
-        self.redvypr.remove_item(event.ref)
         self._changed()
 
     def new_dialog(self, position=None, ship=None):
@@ -128,9 +130,28 @@ class EventTool(QtCore.QObject):
             self.add(dialog.event, dialog.library)
 
     def remove_dialog(self, event):
-        if QtWidgets.QMessageBox.question(self.map, 'Remove event', f'Remove the event {event.name or event.num} with '
-                                          'its history?') == QtWidgets.QMessageBox.StandardButton.Yes:
-            self.remove(event)
+        if remove_with_question(self.map, self.redvypr, [event]):
+            self._changed()
+
+    def show_list(self, text=None):
+        """The list of all events. text: for its filter."""
+        if self.list_window is None:
+            self.list_window = EventList(self.redvypr, new=self.new_dialog, edit=self.edit_dialog, finish=self.finish,
+                                         show=self.show_events, active_library=self.active_library,
+                                         set_library=self.set_active)
+            self.list_window.setWindowTitle('Events')
+            self.list_window.resize(1000, 500)
+        if text is not None:
+            self.list_window.filter.setText(text)
+        self.list_window.refresh()
+        self.list_window.show()
+        self.list_window.raise_()
+
+    def show_events(self, found):
+        """Moves the view to these events."""
+        positions = [e.position for e in found if e.position is not None]
+        if positions:
+            self.map.show_positions(positions, 'The events are')
 
     # --- drawing ---
     def redraw(self):
@@ -214,6 +235,15 @@ class EventTool(QtCore.QObject):
         QtWidgets.QToolTip.showText(QtGui.QCursor.pos(), self.details(event), self.map, QtCore.QRect(), 20000)
         return True
 
+    def double_clicked(self, x, y) -> bool:
+        """Opens the form of the event here. False without one."""
+        event = self.nearest(x, y)
+        if event is None:
+            return False
+        QtWidgets.QToolTip.hideText()
+        QtCore.QTimer.singleShot(0, lambda: self.edit_dialog(event))      # after the click is handled
+        return True
+
     # --- menu ---
     def fill_menu(self, menu):
         """The event where the menu was opened, and the menu 'Events'."""
@@ -240,6 +270,7 @@ class EventTool(QtCore.QObject):
         action(sub, 'New event here ...', lambda: self.new_dialog(here), here is not None)
         for ship in mapplot.ships():
             action(sub, f'New event at {ship[0]} ...', lambda s=ship: self.new_dialog(ship=s))
+        action(sub, 'List ...', self.show_list)
         running = [e for e in self.events if e.running]
         if running:
             ends = sub.addMenu('End event')
@@ -250,6 +281,26 @@ class EventTool(QtCore.QObject):
             a.setCheckable(True)
             a.setChecked(getattr(mapplot.config, name))
             a.triggered.connect(lambda on, n=name: self._set(n, on))
+
+    MOST_IN_MENU = 15
+
+    def fill_station_menu(self, menu, station):
+        """The events of a station, the last one first."""
+        found = self.map.stations.events_of(station)
+        self.station_menu = None
+        if not found:
+            return
+        sub = self.station_menu = menu.addMenu(f'Events ({len(found)})')
+        found = sorted(found, key=lambda e: (e.tstart.timestamp() if e.tstart else float('inf'), e.num), reverse=True)
+        for event in found[:self.MOST_IN_MENU]:
+            own = sub.addMenu(f'{event.name or event.num}, {self.times(event)}'.replace('&', '&&'))
+            functions = [('Edit ...', self.edit_dialog), ('Remove ...', self.remove_dialog)]
+            if event.running:
+                functions.insert(0, ('End event', self.finish))
+            for text, function in functions:
+                own.addAction(text).triggered.connect(lambda _c=False, f=function, e=event: f(e))
+        sub.addSeparator()
+        sub.addAction('Show in the list ...').triggered.connect(lambda _c=False: self.show_list(station))
 
     def _set(self, name, value):
         setattr(self.map.config, name, bool(value))

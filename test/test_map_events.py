@@ -199,3 +199,78 @@ def test_other_changes_are_shown(r, plot):
         QtWidgets.QApplication.processEvents()
         time.sleep(0.02)
     assert [e.name for e in plot.events.shown] == ['From the device']
+
+
+def test_events_in_the_menu_of_a_station(r, plot, monkeypatch):
+    r.add_items([stations.new_station('TF1', 55, 10), stations.new_station('TF2', 56, 12)])
+    plot.stations.refresh()
+    menu(plot, 56, 12)
+    assert plot.events.station_menu is None and plot.stations.station_menu is not None
+    old = events.link_station(events.new_event(num=1, name='A & B', tstart=T0, tend=T0), plot.stations.get('TF1'))
+    plot.events.add(old)
+    plot.stations.start_event('TF1')
+    menu(plot, 55, 10)
+    sub = plot.events.station_menu
+    titles = [a.text() for a in sub.actions() if a.menu()]
+    assert sub.title() == 'Events (2)' and titles[0].startswith('TF1 2, running') and titles[1].startswith('A && B, 2026')
+    running, done = [{b.text(): b for b in a.menu().actions()} for a in sub.actions() if a.menu()]
+    assert list(running) == ['End event', 'Edit ...', 'Remove ...'] and list(done) == ['Edit ...', 'Remove ...']
+    running['End event'].trigger()
+    assert plot.stations.state('TF1') == 'done'
+    answer(monkeypatch, lambda editor: editor.edit_comment.setPlainText('late'))
+    done['Edit ...'].trigger()
+    assert {e.name: e.comment for e in events.of_redvypr(r)} == {'A & B': 'late', 'TF1 2': None}
+    monkeypatch.setattr(QtWidgets.QMessageBox, 'question', lambda *a: QtWidgets.QMessageBox.StandardButton.Yes)
+    done['Remove ...'].trigger()
+    assert [e.name for e in plot.stations.events_of('TF1')] == ['TF1 2']
+    menu(plot, 55, 10)
+    plot.events.station_menu.actions()[-1].trigger()
+    assert plot.events.list_window.filter.text() == 'TF1' and plot.events.list_window.proxy.rowCount() == 1
+
+
+def test_list_on_the_map(r, plot, monkeypatch):
+    plot.events.add(events.new_event(num=1, name='A', tstart=T0, lat=55, lon=10, platform='Ship'))
+    plot.events.add(events.new_event(num=2, name='No place'))
+    monkeypatch.setattr(plot, 'ships', lambda: [('Ship', (54.5, 12.0), 1.0)])
+    menu(plot, 57, 20)['List ...'].trigger()
+    window = plot.events.list_window
+    assert window.isVisible() and window.proxy.rowCount() == 2
+    window.table.selectRow(0)
+    window.buttons['Show on the map'].click()
+    (x0, x1), _y = plot.plotwidget.viewRange()
+    assert (x0 + x1) / 2 == pytest.approx(at(plot, 55, 10)[0], abs=(x1 - x0) / 20)
+    window.buttons['End event'].click()         # with the position of the ship
+    event = events.of_redvypr(r)[0]
+    assert (event.lat_end, event.lon_end) == (54.5, 12) and plot.events.shown == [event]
+    window.table.selectRow(1)                   # an event without a position can be edited
+    assert not window.buttons['Show on the map'].isEnabled()
+
+    def fill(editor):
+        editor.edit_lat.setText('56')
+        editor.edit_lon.setText('12')
+    answer(monkeypatch, fill)
+    window.buttons['Edit ...'].click()
+    assert [e.name for e in plot.events.shown] == ['A', 'No place'] and window.selected()[0].position == (56, 12)
+    answer(monkeypatch, lambda editor: None)
+    window.buttons['New ...'].click()
+    assert window.proxy.rowCount() == 3
+
+
+def test_double_click(r, plot, monkeypatch):
+    plot.events.add(events.new_event(num=1, name='A', tstart=T0, lat=55, lon=10))
+    edited = []
+    monkeypatch.setattr(plot.events, 'edit_dialog', lambda event: edited.append(event.name))
+
+    def click(lat, lon, double):
+        x, y = at(plot, lat, lon)
+        accepted = []
+        plot.mouse_clicked(types.SimpleNamespace(
+            button=lambda: QtCore.Qt.MouseButton.LeftButton, double=lambda: double, accept=lambda: accepted.append(1),
+            scenePos=lambda: plot.viewbox.mapViewToScene(QtCore.QPointF(x, y))))
+        QtWidgets.QApplication.processEvents()
+        return bool(accepted)
+    assert click(55, 10, False) and not edited
+    assert not click(57, 15, True) and not edited
+    assert click(55, 10, True)
+    QtWidgets.QApplication.processEvents()
+    assert edited == ['A']
