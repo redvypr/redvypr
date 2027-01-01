@@ -13,7 +13,7 @@ from PyQt6 import QtWidgets
 
 import redvypr
 from redvypr import item_git as ig
-from redvypr import items
+from redvypr import items, project
 from redvypr.widgets import redvypr_item_git_widget as gw
 from redvypr.widgets import redvypr_items_widget as iw
 
@@ -186,3 +186,23 @@ def test_push_progress_and_cancel(app, tmp_path):
     assert time.monotonic() - t0 < 20 and seen == [False]
     assert 'cancelled' in w.status.text() and w.btn_push.isEnabled()
 
+
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_repository_from_a_server(app, tmp_path, backend, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    home, _field = two_computers(tmp_path)
+    r = redvypr.Redvypr(hostname='gitwin_clone', nogui=True)
+    r.project = project.ProjectConfig(name='cruise', folder=str(tmp_path / 'cruise'))
+    dialog = gw.CloneDialog(r)
+    assert not dialog.ok.isEnabled()
+    dialog.url.setText('https://server/group/sensors.git')
+    assert dialog.ok.isEnabled() and dialog.values()[1] == str(tmp_path / 'cruise' / 'libraries' / 'sensors')
+    dialog.folder.setText('own')
+    dialog.url.setText('https://server/group/other.git')
+    assert dialog.folder.text() == 'own'
+    w = gw.RedvyprItemGitWidget(r, prefer=backend)
+    target = tmp_path / 'cruise' / 'libraries' / 'home'
+    libs = w.clone_url(str(home), str(target))
+    assert str(target / 'lib') in libs and libs == r.metadata_libraries and w.repos.rowCount() == 1
+    assert w.clone_url(str(home), str(target)) is None and 'not empty' in w.status.text()
+    w.close()

@@ -12,6 +12,7 @@ import typing
 import copy
 import os
 from redvypr.device import RedvyprDevice
+from redvypr.project import PROJECT_FILE
 from redvypr.redvypr_datadict import check_for_command
 from redvypr.packet_statistic import do_data_statistics, create_data_statistic_dict
 from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetSimple
@@ -29,7 +30,7 @@ class DeviceBaseConfig(pydantic.BaseModel):
     gui_icon: str = 'mdi.code-json'
 
 class DeviceCustomConfig(pydantic.BaseModel):
-    files: list = pydantic.Field(default=[], description='List of files to replay')
+    files: list = pydantic.Field(default=[], json_schema_extra={PROJECT_FILE: 'data'}, description='List of files to replay')
     packets_per_second: float = pydantic.Field(default=2.0, description='Number of packets per second')
     loop: bool = pydantic.Field(default=False, description='Loop over all files if set')
     chunksize: int = pydantic.Field(default=2560, description='The chunksize to be read from the file and used as a package')

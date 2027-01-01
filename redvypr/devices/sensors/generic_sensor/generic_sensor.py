@@ -26,6 +26,7 @@ from  redvypr.redvypr_datadict import create_redvypr_dict as redvypr_create_data
 #import redvypr.config as redvypr_config
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.device import RedvyprDevice
+from redvypr.project import PROJECT_FILE
 import redvypr.files as redvypr_files
 import redvypr.widgets.standard_device_widgets
 from redvypr.devices.plot.XYPlotWidget import XYPlotWidget, ConfigXYplot
@@ -63,7 +64,7 @@ class DeviceCustomConfig(pydantic.BaseModel):
     sensors: typing.List[Sensor] = pydantic.Field(default=[], description='List of sensors')
     #calibrations: list = pydantic.Field(default=[])
     calibrations: typing.List[typing.Annotated[typing.Union[*calibration_models], pydantic.Field(discriminator='calibration_type')]] = pydantic.Field(default=[])
-    calibration_files: list = pydantic.Field(default=[])
+    calibration_files: list = pydantic.Field(default=[], json_schema_extra={PROJECT_FILE: 'calibrations'})
     calibration_assignments: typing.List[cass.CalibrationAssignment] = pydantic.Field(
         default=[], description='Which data a calibration converts (filter = redvypr address of the raw data, '
                                 'calibration by sn or uuid), see calibration_assignments.py. The calibrations '

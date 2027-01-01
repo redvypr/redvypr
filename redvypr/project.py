@@ -12,7 +12,8 @@ be moved or copied. While a project is open its folder is the working directory 
 there, also in devices which know nothing about projects.
 
 A field of a device with json_schema_extra={PROJECT_FOLDER: 'data'} is a path (folder or file) that lies in this
-folder of a project, as long as the user does not choose another one.
+folder of a project, as long as the user does not choose another one. {PROJECT_FILE: 'maps'} is for files the device
+reads (a path or a list of paths): they are shown in the window "Files", see redvypr.project_files.
 """
 import logging
 import os
@@ -31,6 +32,7 @@ CRUISE = f'{LIBRARIES}/cruise.yaml'             # library of a new project
 CRUISE_TYPES = ('station', 'event')
 PLACEHOLDER = '{project}'
 PROJECT_FOLDER = 'project_folder'
+PROJECT_FILE = 'project_file'
 
 
 class ProjectConfig(pydantic.BaseModel):
@@ -97,26 +99,26 @@ def to_absolute(config: dict, folder: str) -> dict:
     return _without_metadata(config, convert)
 
 
-def _marked(model):
+def marked_fields(model, mark):
     """(model, name of the field, its folder in a project, default) of the marked fields, also of inner models."""
     if isinstance(model, pydantic.BaseModel):
         for name, field in type(model).model_fields.items():
             extra = field.json_schema_extra if isinstance(field.json_schema_extra, dict) else {}
-            if extra.get(PROJECT_FOLDER):
-                yield model, name, extra[PROJECT_FOLDER], field.default
+            if extra.get(mark):
+                yield model, name, extra[mark], field.default
             else:
-                yield from _marked(getattr(model, name, None))
+                yield from marked_fields(getattr(model, name, None), mark)
     elif isinstance(model, (list, tuple)):
         for entry in model:
-            yield from _marked(entry)
+            yield from marked_fields(entry, mark)
     elif isinstance(model, dict):
         for entry in model.values():
-            yield from _marked(entry)
+            yield from marked_fields(entry, mark)
 
 
 def use_project_folders(custom_config, folder: str):
     """Where the user chose no other folder the marked paths of a device go into the folders of the project."""
-    for model, name, subfolder, default in _marked(custom_config):
+    for model, name, subfolder, default in marked_fields(custom_config, PROJECT_FOLDER):
         value = getattr(model, name)
         if value == default and isinstance(value, str) and not os.path.isabs(value):
             setattr(model, name, os.path.normpath(os.path.join(folder, subfolder, value)))
@@ -128,7 +130,7 @@ def for_new_project(custom_config, old_folder: typing.Optional[str], new_folder:
         return custom_config
     custom_config = custom_config.model_copy(deep=True)
     use_project_folders(custom_config, new_folder)
-    for model, name, _subfolder, _default in _marked(custom_config):
+    for model, name, _subfolder, _default in marked_fields(custom_config, PROJECT_FOLDER):
         value = getattr(model, name)
         relative = inside(value, old_folder) if old_folder and isinstance(value, str) else None
         if relative is not None:

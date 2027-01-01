@@ -30,6 +30,7 @@ import numpy as np
 import pydantic
 
 import redvypr.metadata
+from redvypr.project import PROJECT_FILE
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.serialize import deserialize_json
 
@@ -43,7 +44,8 @@ class DataSourceConfig(pydantic.BaseModel):
     """A database to read from, used by its name."""
     name: str = pydantic.Field(default='database', description='Name of the data source')
     dbtype: typing.Literal['sqlite', 'timescaledb'] = pydantic.Field(default='sqlite')
-    filepath: str = pydantic.Field(default='', description='sqlite: the database file')
+    filepath: str = pydantic.Field(default='', json_schema_extra={PROJECT_FILE: 'data'},
+                                   description='sqlite: the database file')
     host: str = pydantic.Field(default='localhost', description='timescaledb: host')
     port: int = pydantic.Field(default=5432, description='timescaledb: port')
     dbname: str = pydantic.Field(default='postgres', description='timescaledb: database')

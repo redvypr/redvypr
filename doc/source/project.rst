@@ -31,6 +31,39 @@ Paths
 Configurations without a project work as before. To make a project of one, load it and use *Project*, *New ...*. The
 existing data and libraries stay where they are.
 
+Files
+-----
+
+*Project*, *Files ...* shows everything redvypr uses: the configuration, libraries, databases, maps and the files of the
+devices, who uses them, where they are and whether something is missing. It works without a project as well.
+
+*Locate ...* sets another path for a file, e.g. one that was moved. *Remove* takes it out of redvypr, the file stays.
+A library that could not be loaded stays in the configuration until it is removed here.
+
+Files outside of the project can be added in two ways:
+
+- **Copy into the project**: it belongs to the project. Later changes of the original do not arrive here.
+- **Link**: the file is used where it is, e.g. a library on a network drive or a large map.
+
+*Add library*
+  - *File ...* and *Folder ...*: an existing library. A copy takes the attachments of the items along, not the history
+    of a git repository.
+  - *From a git server ...*: the address of a repository, e.g. ``https://server/group/sensors.git``. It is cloned into
+    ``libraries`` and its libraries are loaded. *Git ...* has commit, pull and push. For a
+    private repository the login saved by git is used; without the git program redvypr asks for a user name and an access
+    token. Do not write them into the address.
+  - *From a git bundle ...*: the same from a file, for a computer without network.
+  - *New library ...*: an empty one.
+
+*Add data*
+  A SQLite database of redvypr or a database server. It can be plotted then (*Data sources* of the XY plot). A
+  database that is being written can be copied as well.
+
+*Add map ...*
+  A raster file (GeoTIFF, netCDF grid) as a layer of a map, which needs a device *Map* or a map in a dashboard.
+
+Save the project afterwards.
+
 In your own device
 ------------------
 
@@ -42,3 +75,9 @@ The default of a path in the configuration of a device goes into a folder of the
 
     class DeviceCustomConfig(pydantic.BaseModel):
         datafolder: str = pydantic.Field(default='./', json_schema_extra={PROJECT_FOLDER: 'data'})
+
+``PROJECT_FILE`` marks files the device reads, a path or a list of paths. They are listed in the window *Files*:
+
+.. code-block:: python
+
+    files: list = pydantic.Field(default=[], json_schema_extra={PROJECT_FILE: 'data'})

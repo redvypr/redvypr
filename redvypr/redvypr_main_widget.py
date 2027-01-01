@@ -341,6 +341,7 @@ class redvyprWidget(QtWidgets.QWidget):
         # folder of the configuration (main window), else the one redvypr was started in
         self.config_folder = os.getcwd()
         self.start_after_close = None       # configuration redvypr starts with after it was closed
+        self.files_widget = None
 
         self.__init_params__ = {
             'width': width, 'height': height,
@@ -640,6 +641,18 @@ class redvyprWidget(QtWidgets.QWidget):
             self.start_after_close = project.config_file(file)
             self.window().close()
             self.start_after_close = None       # still here: closing was cancelled
+
+    def open_files(self):
+        """The window with all files redvypr uses."""
+        from redvypr.widgets.redvypr_files_widget import FilesWidget
+        if self.files_widget is None:
+            self.files_widget = FilesWidget(self.redvypr)
+            self.files_widget.resize(1000, 560)
+        else:
+            self.files_widget.refresh()
+        self.files_widget.show()
+        self.files_widget.raise_()
+        return self.files_widget
 
     def project_opened(self):
         current = self.redvypr.project
@@ -1452,8 +1465,9 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
         for text, tip, function in (
                 ('&New ...', 'A folder with the configuration, libraries and data of e.g. a cruise', self.redvypr_widget.new_project),
                 ('&Open ...', 'Open another project', self.redvypr_widget.open_project_dialog),
+                ('&Files ...', 'All files redvypr uses, add libraries, data and maps', self.redvypr_widget.open_files),
                 ('&Save', 'Save the configuration of the project', self.redvypr_widget.save_project),
-                ('Open &folder', 'Show the folder of the project', self.open_project_folder)):
+                ('Open f&older', 'Show the folder of the project', self.open_project_folder)):
             action = projectMenu.addAction(text)
             action.setStatusTip(tip)
             action.triggered.connect(lambda _checked=False, f=function: f())
@@ -1600,7 +1614,7 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
         self.redvypr_widget.open_add_device_widget()
 
     def update_project_actions(self):
-        for action in self.project_menu.actions()[2:]:
+        for action in self.project_menu.actions()[3:]:
             action.setEnabled(self.redvypr_widget.redvypr.project is not None)
 
     def open_project_folder(self):

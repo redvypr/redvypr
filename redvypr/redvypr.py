@@ -552,6 +552,7 @@ class Redvypr(QtCore.QObject):
                                                       on_change=self.datasources_changed_signal.emit,
                                                       metadata_sources=self._reader_metadata_sources)
         self.metadata_libraries = []        # item library files (redvypr.metadata_sources)
+        self.libraries_not_loaded = []      # of the configuration, e.g. a drive is missing: they stay in it
         self._library_targets = {}          # {address: library} chosen for new entries
         # unsaved changes of the libraries, see library_unsaved()
         self._library_saved = {}            # address -> (library, fingerprint) as in the files
@@ -659,7 +660,7 @@ class Redvypr(QtCore.QObject):
             try:
                 self.load_metadata_library(path)
             except Exception:
-                logger.warning(f'could not load the item library {path}', exc_info=True)
+                self._library_failed(path)
         if use_metadata:
             for addr, fingerprint in self._metadata_fingerprints(self._config_metadata()).items():
                 if addr not in changed_before:
@@ -705,7 +706,7 @@ class Redvypr(QtCore.QObject):
             data = self._config_to_save(config)
             # the stations and events of another project stay there, its other libraries are used further on
             own = os.path.join(old, *redvypr_project.CRUISE.split('/')) if old else None
-            libraries = [p for p in map(os.path.abspath, self.metadata_libraries) if p != own]
+            libraries = [p for p in map(os.path.abspath, self.metadata_libraries + self.libraries_not_loaded) if p != own]
             data = redvypr_project.to_absolute(data, os.getcwd())
             self._metadata_in_config = self._metadata_fingerprints(data['metadata'])
         else:
@@ -786,7 +787,7 @@ class Redvypr(QtCore.QObject):
                                devicepaths=self.device_paths, loglevel=loglevel_tmp,
                                redvyp_version=version, date_created=str(datetime.datetime.utcnow()),
                                devices=devices, datasources=[d.model_copy() for d in self.datasources],
-                               metadata_libraries=list(self.metadata_libraries),
+                               metadata_libraries=self.metadata_libraries + self.libraries_not_loaded,
                                item_type_paths=list(self.item_type_paths),
                                item_attachments_path=self.item_attachments_path)
 
@@ -1819,7 +1820,12 @@ class Redvypr(QtCore.QObject):
                 if self.library_duplicates_text():
                     logger.warning(self.library_duplicates_text())
             except Exception:
-                logger.warning(f'could not load the item library {path}', exc_info=True)
+                self._library_failed(path)
+
+    def _library_failed(self, path: str):
+        logger.warning(f'could not load the item library {path}', exc_info=True)
+        if path not in self.libraries_not_loaded and path not in self.metadata_libraries:
+            self.libraries_not_loaded.append(path)
 
     # --- which library an entry belongs to ---
     def library_names(self, extra: str | None = None) -> dict:
@@ -2073,6 +2079,8 @@ class Redvypr(QtCore.QObject):
         self.redvyprreplyqueue.get()
         if path not in self.metadata_libraries:
             self.metadata_libraries.append(path)
+        if path in self.libraries_not_loaded:
+            self.libraries_not_loaded.remove(path)
         if self.library_duplicates_text():
             logger.warning(self.library_duplicates_text())
         return len(storage)
@@ -2471,8 +2479,14 @@ class Redvypr(QtCore.QObject):
         # first library of their kind), then the others found in the repository
         named = ritem_git.read_bundle_info(path).get('libraries', '')
         libs = [os.path.join(backend.root, *p.strip().split('/')) for p in named.split(',') if p.strip()]
-        libs = [p for p in libs if os.path.exists(p)]
-        for p in redvypr_metadata_sources.find_libraries(backend.root):
+        return self.load_libraries_of(backend.root, [p for p in libs if os.path.exists(p)], progress=progress)
+
+    def load_libraries_of(self, folder: str, first=(), progress=None) -> list:
+        """Loads the libraries of a repository: the ones in first, the others directly in the folder, or the folder itself."""
+        libs = list(first)
+        itself = [os.path.abspath(folder)] if redvypr_metadata_sources.is_directory_library(folder) and os.path.exists(
+            os.path.join(folder, redvypr_metadata_sources.LIBRARY_MARKER)) else []
+        for p in itself or redvypr_metadata_sources.find_libraries(folder):
             if os.path.normcase(p) not in [os.path.normcase(x) for x in libs]:
                 libs.append(p)
         for lib in libs:

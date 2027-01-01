@@ -287,3 +287,41 @@ def test_push_into_an_empty_repository(tmp_path, backend):
     assert b.ahead_behind() == (0, 0)
     assert b.push().action == 'nothing to push'
 
+
+def test_repository_name():
+    for url in ('https://server/group/sensors.git', 'git@server:group/sensors.git', 'https://server/sensors/', 'C:\\x\\sensors'):
+        assert ig.repository_name(url) == 'sensors'
+    assert ig.repository_name('') == ''
+
+
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_clone(tmp_path, backend):
+    root = make_repo(tmp_path)
+    reports = []
+    target = tmp_path / 'project' / 'libraries' / 'inventory'
+    b = ig.clone(str(root), str(target), prefer=backend, monitor=ig.Monitor(lambda *a: reports.append(a)))
+    assert b.name == ('git' if backend == 'cli' else 'dulwich') and b.root == str(target)
+    assert b.head() == ig.backend_for(root).head() and b.status() == [] and b.remote_url()
+    assert [os.path.basename(p) for p in ms.find_libraries(target)] == ['inventory.yaml', 'lib']
+    # a later pull works
+    (root / 'README.md').write_text('new\n')
+    porcelain.add(str(root), paths=[str(root / 'README.md')])
+    porcelain.commit(str(root), message=b'second')
+    assert b.pull().action == 'fast-forward' and (target / 'README.md').read_text() == 'new\n'
+    with pytest.raises(ig.GitError, match='not empty'):
+        ig.clone(str(root), str(target), prefer=backend)
+    assert (target / 'README.md').exists()
+
+
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_clone_which_fails_leaves_nothing(tmp_path, backend):
+    empty = tmp_path / 'empty'
+    empty.mkdir()
+    for target in (tmp_path / 'new', empty):
+        with pytest.raises(ig.GitError):
+            ig.clone(str(tmp_path / 'missing'), str(target), prefer=backend)
+    assert os.listdir(tmp_path) == ['empty'] and os.listdir(empty) == []
+    for url in ('', '--upload-pack=x', 'https://me:secret@server/x.git'):
+        with pytest.raises(ig.GitError) as e:
+            ig.clone(url, str(tmp_path / 'new'), prefer=backend)
+        assert 'secret' not in str(e.value)

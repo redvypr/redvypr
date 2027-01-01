@@ -15,6 +15,7 @@ import re
 import pydantic
 import typing
 from redvypr.device import RedvyprDevice
+from redvypr.project import PROJECT_FILE
 from redvypr.redvypr_datadict import check_for_command
 
 # from redvypr.redvypr_packet_statistic import do_data_statistics, create_data_statistic_dict
@@ -33,7 +34,7 @@ class DeviceBaseConfig(pydantic.BaseModel):
 
 
 class DeviceCustomConfig(pydantic.BaseModel):
-    files: list = pydantic.Field(default=[], description='List of files to replay')
+    files: list = pydantic.Field(default=[], json_schema_extra={PROJECT_FILE: 'data'}, description='List of files to replay')
     replay_index: list = pydantic.Field(default=['0,-1,1'],
                                         description='The index of the packets to be replayed [start, end, nth]')
     loop: bool = pydantic.Field(default=False, description='Loop over all files if set')

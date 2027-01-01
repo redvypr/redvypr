@@ -19,6 +19,7 @@ from PyQt6 import QtWidgets, QtCore, QtGui
 
 import redvypr.metadata
 from redvypr.device import RedvyprDevice
+from redvypr.project import PROJECT_FILE
 from redvypr.redvypr_datadict import check_for_command
 #from redvypr.packet_statistics import get_keys_from_data
 #import redvypr.packet_statistic as redvypr_packet_statistic
@@ -53,7 +54,7 @@ class DeviceBaseConfig(pydantic.BaseModel):
 class DeviceCustomConfig(pydantic.BaseModel):
     sensorconfigurations: typing.Dict[str,typing.Annotated[typing.Union[sensor_DHFS50,logger_HFV4CH, sensor_TAR], pydantic.Field(discriminator='sensor_type')]] = pydantic.Field(default={},description='Configuration of sensors, keys are their serial numbers')
     calibrations: typing.List[typing.Annotated[typing.Union[CalibrationNTC, CalibrationHeatFlow], pydantic.Field(discriminator='calibration_type')]] = pydantic.Field(default=[], description ='List of sensor calibrations')
-    calibration_files: list = pydantic.Field(default=[])
+    calibration_files: list = pydantic.Field(default=[], json_schema_extra={PROJECT_FILE: 'calibrations'})
     datakeys: list =  pydantic.Field(default = ['data'], description = 'The datakeys to be looked for csv data')
 
 

@@ -23,6 +23,7 @@ from redvypr.devices.plot import map_events, map_libraries, map_stations
 from redvypr.devices.plot import map_tools as tools
 from redvypr.devices.plot.subscriptions import PlotSubscriptions
 from redvypr.live_values import find_positions, position_entry
+from redvypr.project import PROJECT_FILE
 from redvypr.redvypr_address import RedvyprAddress
 from redvypr.redvypr_datadict import RedvyprDatadict, check_for_command
 from redvypr.widgets.standard_device_widgets import RedvyprdevicewidgetStartonly
@@ -59,7 +60,8 @@ class ConfigMapTrack(pydantic.BaseModel):
 
 class ConfigMapRaster(pydantic.BaseModel):
     name: str = pydantic.Field(default='Layer', description='Name of the layer')
-    filename: str = pydantic.Field(default='', description='GeoTIFF, netCDF grid (GEBCO, EMODnet) or another format of GDAL')
+    filename: str = pydantic.Field(default='', json_schema_extra={PROJECT_FILE: 'maps'},
+                                   description='GeoTIFF, netCDF grid (GEBCO, EMODnet) or another format of GDAL')
     variable: str = pydantic.Field(default='', description='Variable of a netCDF file with several ones, empty: elevation, depth or the first one')
     band: int = pydantic.Field(default=1, ge=1, description='Band of the file')
     crs: str = pydantic.Field(default='', description='Coordinate system (EPSG code or PROJ text), only for files which do not contain it')
@@ -94,7 +96,8 @@ class ConfigMapPlot(pydantic.BaseModel):
     lat_min: float = pydantic.Field(default=-90, ge=-90, le=90, description='South border of the region')
     lat_max: float = pydantic.Field(default=90, ge=-90, le=90, description='North border of the region')
     shoreline: typing.Literal['auto', 'c', 'l', 'i', 'h', 'f', 'off'] = pydantic.Field(default='auto', description='Resolution of the shoreline (crude, low, intermediate, high, full), auto: depends on the zoom')
-    shoreline_folder: str = pydantic.Field(default='', description='Folder with further GSHHG files (gshhs_i.b, gshhs_h.b, gshhs_f.b)')
+    shoreline_folder: str = pydantic.Field(default='', json_schema_extra={PROJECT_FILE: 'maps'},
+                                           description='Folder with further GSHHG files (gshhs_i.b, gshhs_h.b, gshhs_f.b)')
     show_graticule: bool = pydantic.Field(default=True, description='Show meridians and parallels')
     color_ocean: pydColor = pydantic.Field(default=pydColor('#cfe3f1'), description='Color of the water')
     color_land: pydColor = pydantic.Field(default=pydColor('#d9d2b8'), description='Color of the land')

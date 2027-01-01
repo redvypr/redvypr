@@ -13,6 +13,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 
 import redvypr.item_git as ritem_git
 from redvypr.metadata_sources import LoadCancelled
+from redvypr.project import LIBRARIES
 from redvypr.widgets.load_progress import LoadProgress
 
 logger = logging.getLogger('redvypr.widgets.item_git')
@@ -49,6 +50,59 @@ class CredentialsDialog(QtWidgets.QDialog):
         if dlg.exec() and dlg.user.text().strip() and dlg.token.text():
             return dlg.user.text().strip(), dlg.token.text()
         return None
+
+
+class CloneDialog(QtWidgets.QDialog):
+    """Address of a repository and the folder for it, in a project proposed within its libraries."""
+
+    def __init__(self, redvypr_instance, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('New repository from a server')
+        self.setMinimumWidth(620)
+        project = redvypr_instance.project
+        self.base = os.path.join(project.folder, LIBRARIES) if project else ''
+        self.url = QtWidgets.QLineEdit()
+        self.url.setPlaceholderText('https://server/group/sensors.git')
+        self.folder = QtWidgets.QLineEdit()
+        choose = QtWidgets.QPushButton('Choose ...')
+        choose.clicked.connect(self.choose)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(self.folder)
+        row.addWidget(choose)
+        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
+                                                  QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        self.ok = self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        lay = QtWidgets.QFormLayout(self)
+        lay.addRow('Address', self.url)
+        lay.addRow('New folder', row)
+        lay.addRow(self.buttons)
+        self._proposed = ''
+        self.url.textChanged.connect(self._propose)
+        self.folder.textChanged.connect(self._check)
+        self._check()
+
+    def _propose(self):
+        name = ritem_git.repository_name(self.url.text())
+        if self.base and self.folder.text() == self._proposed:
+            self._proposed = os.path.join(self.base, name) if name else ''
+            self.folder.setText(self._proposed)
+        self._check()
+
+    def _check(self):
+        self.ok.setEnabled(bool(self.url.text().strip() and self.folder.text().strip()))
+
+    def choose(self):
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, 'Make the new folder in', self.base)
+        if folder:
+            self.base = folder
+            self._proposed = os.path.join(folder, ritem_git.repository_name(self.url.text()))
+            self.folder.setText(self._proposed)
+            self._check()
+
+    def values(self) -> tuple:
+        return self.url.text().strip(), os.path.abspath(self.folder.text().strip())
 
 
 class RedvyprItemGitWidget(QtWidgets.QWidget):
@@ -100,6 +154,9 @@ class RedvyprItemGitWidget(QtWidgets.QWidget):
         self.btn_clone = QtWidgets.QPushButton('New from bundle ...')
         self.btn_clone.setToolTip('A new repository from a bundle (e.g. on a field computer); its libraries '
                                   'are loaded')
+        self.btn_clone_url = QtWidgets.QPushButton('New from server ...')
+        self.btn_clone_url.setToolTip('A new repository from its address (git clone); its libraries are loaded')
+        self.btn_clone_url.clicked.connect(lambda: self.clone_url())
         self.btn_export.clicked.connect(lambda: self.export_bundle())
         self.btn_import.clicked.connect(lambda: self.import_bundle())
         self.btn_clone.clicked.connect(lambda: self.clone_bundle())
@@ -150,7 +207,7 @@ class RedvyprItemGitWidget(QtWidgets.QWidget):
         lay.addLayout(bl)
         bb = QtWidgets.QHBoxLayout()
         bb.addWidget(QtWidgets.QLabel('Without network:'))
-        for b in (self.btn_export, self.btn_import, self.btn_clone):
+        for b in (self.btn_export, self.btn_import, self.btn_clone, self.btn_clone_url):
             bb.addWidget(b)
         bb.addStretch(1)
         lay.addLayout(bb)
@@ -211,7 +268,8 @@ class RedvyprItemGitWidget(QtWidgets.QWidget):
             return None
         result, loop = {}, QtCore.QEventLoop()
         self.monitor = ritem_git.Monitor(report=self._reported.emit)
-        dulwich = any(b.name == 'dulwich' for b, _ch in self._state.values())
+        dulwich = any(b.name == 'dulwich' for b, _ch in self._state.values()) if self._state else \
+            self.prefer == 'dulwich' or not ritem_git.git_program_available()
 
         def work():
             try:
@@ -224,7 +282,7 @@ class RedvyprItemGitWidget(QtWidgets.QWidget):
                 self._finished.emit()
 
         buttons = (self.btn_commit, self.btn_refresh, self.btn_fetch, self.btn_pull, self.btn_push,
-                   self.btn_export, self.btn_import, self.btn_clone, self.message)
+                   self.btn_export, self.btn_import, self.btn_clone, self.btn_clone_url, self.message)
         for b in buttons:
             b.setEnabled(False)
         self.progress_bar.setRange(0, 0)
@@ -438,6 +496,34 @@ class RedvyprItemGitWidget(QtWidgets.QWidget):
         if res.changed:
             self.libraries_changed.emit()
         return res
+
+    def clone_url(self, url=None, target=None):
+        """A new repository from the address of a server; its libraries are loaded. Returns their paths."""
+        if not url or not target:
+            dialog = CloneDialog(self.redvypr, self)
+            if not dialog.exec():
+                return None
+            url, target = dialog.values()
+        backend = self._run_network('clone', lambda **kw: ritem_git.clone(url, target, **kw))
+        if backend is None:
+            return None
+        try:
+            with LoadProgress(self, 'Loading the libraries') as progress:
+                libs = self.redvypr.load_libraries_of(backend.root, progress=progress)
+        except LoadCancelled:
+            self.set_status('repository made, loading the libraries cancelled (load them again)', error=True)
+            return None
+        except Exception as e:
+            self.set_status(f'repository {target} made, its libraries were not loaded: {e}', error=True)
+            return None
+        self.refresh()
+        if libs:
+            self.set_status(f'repository {target} made, libraries loaded: ' + ', '.join(os.path.basename(p) for p in libs) +
+                            '. Save the redvypr configuration to load them at the start.')
+        else:
+            self.set_status(f'repository {target} made, but it has no library in its main folder', error=True)
+        self.libraries_changed.emit()
+        return libs
 
     def clone_bundle(self, path=None, target=None):
         if not path:

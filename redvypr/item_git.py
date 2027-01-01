@@ -456,14 +456,18 @@ class CliBackend(GitBackend):
 
     def _network(self, command, *args):
         """git fetch or push; with a monitor its progress is reported and it can be cancelled."""
-        monitor = self.monitor
-        if monitor is None:
+        if self.monitor is None:
             self._git(command, '--quiet', *args)
             return
+        self._run_with_progress(['git', '-C', self.root, command, '--progress', *args], self.monitor)
+
+    @staticmethod
+    def _run_with_progress(arguments: list, monitor: Monitor):
+        command = next(a for a in arguments[1:] if a in ('fetch', 'push', 'clone'))
         if monitor.cancelled:
             raise GitError('cancelled')
         kw = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {'start_new_session': True}
-        proc = subprocess.Popen(['git', '-C', self.root, command, '--progress', *args], stdout=subprocess.DEVNULL,
+        proc = subprocess.Popen(arguments, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE, env=dict(os.environ, GIT_TERMINAL_PROMPT='0'), **kw)
         monitor.attach(proc)
         lines = []
@@ -515,6 +519,36 @@ class CliBackend(GitBackend):
 
     def _fetch_bundle(self, path, src, target):
         self._git('fetch', '--quiet', path, f'+{src}:{target}')
+
+
+def _with_credentials(url: str, func, ask_credentials):
+    """dulwich: calls func(**kw) with the credentials of an HTTPS remote; asks once if they are missing or rejected."""
+    from dulwich.client import HTTPUnauthorized
+    https = url.startswith(('http://', 'https://'))
+    cred = get_credentials(url) if https else None
+    for attempt in (0, 1):
+        kw = {'username': cred[0], 'password': cred[1]} if cred else {}
+        try:
+            result = func(**kw)
+            if https and cred and attempt == 1:
+                store_credentials(url, *cred)
+            return result
+        except HTTPUnauthorized:
+            if attempt == 1 or ask_credentials is None:
+                raise GitError(f'{_host(url)}: authentication failed (user name and access token needed)')
+            cred = ask_credentials(_host(url))
+            if not cred:
+                raise GitError('authentication cancelled')
+
+
+def _messages(monitor) -> io.BytesIO:
+    class Messages(io.BytesIO):
+        def write(self, data):
+            if monitor is not None:
+                for line in bytes(data).decode('utf-8', 'replace').splitlines():
+                    monitor.report(line.strip(), None, True)
+            return len(data)
+    return Messages()
 
 
 class DulwichBackend(GitBackend):
@@ -597,26 +631,10 @@ class DulwichBackend(GitBackend):
         return f'refs/remotes/{self.remote_name()}/{self.branch()}'.encode()
 
     def _with_credentials(self, func, ask_credentials):
-        """Calls func(**kw) with the credentials of an HTTPS remote; asks once if they are missing or rejected."""
-        from dulwich.client import HTTPUnauthorized
         url = self.remote_url()
         if not url:
             raise GitError(f'no remote {self.remote_name()} configured')
-        https = url.startswith(('http://', 'https://'))
-        cred = get_credentials(url) if https else None
-        for attempt in (0, 1):
-            kw = {'username': cred[0], 'password': cred[1]} if cred else {}
-            try:
-                result = func(**kw)
-                if https and cred and attempt == 1:
-                    store_credentials(url, *cred)
-                return result
-            except HTTPUnauthorized:
-                if attempt == 1 or ask_credentials is None:
-                    raise GitError(f'{_host(url)}: authentication failed (user name and access token needed)')
-                cred = ask_credentials(_host(url))
-                if not cred:
-                    raise GitError('authentication cancelled')
+        return _with_credentials(url, func, ask_credentials)
 
     def _fetch(self, ask_credentials=None):
         from dulwich import porcelain
@@ -626,15 +644,7 @@ class DulwichBackend(GitBackend):
 
     def _server_messages(self):
         """Stream for the messages of the server (dulwich reports no progress of its own)."""
-        monitor = self.monitor
-
-        class Messages(io.BytesIO):
-            def write(self, data):
-                if monitor is not None:
-                    for line in bytes(data).decode('utf-8', 'replace').splitlines():
-                        monitor.report(line.strip(), None, True)
-                return len(data)
-        return Messages()
+        return _messages(self.monitor)
 
     def _count(self, include, exclude) -> int:
         if include is None:
@@ -715,6 +725,62 @@ def read_bundle_info(path: str) -> dict:
     except OSError:
         pass
     return info
+
+
+def repository_name(url: str) -> str:
+    """Name of the folder for a repository, e.g. sensors of https://server/group/sensors.git"""
+    name = re.split(r'[/\\:]', url.strip().rstrip('/\\'))[-1]
+    return re.sub(r'\.git$', '', name)
+
+
+def clone(url: str, target: str, ask_credentials=None, prefer: typing.Optional[str] = None,
+          monitor: typing.Optional[Monitor] = None) -> GitBackend:
+    """
+    A new repository in target from a server (or the path of another repository). May run in
+    another thread. If it fails target is as before. Returns the backend of the new repository.
+    """
+    url, target = url.strip(), os.path.abspath(target)
+    if not url or url.startswith('-'):
+        raise GitError('the address of a repository is missing')
+    if urllib.parse.urlparse(url).password:
+        raise GitError('leave the password or token out of the address (it would be saved in readable form), '
+                       'it is asked for')
+    existed = os.path.exists(target)
+    if existed and (not os.path.isdir(target) or os.listdir(target)):
+        raise GitError(f'{target} exists and is not empty')
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    choice = (prefer or os.environ.get('REDVYPR_GIT') or '').lower()
+    try:
+        if choice != 'dulwich' and (choice == 'cli' or git_program_available()):
+            CliBackend._run_with_progress(['git', 'clone', '--progress', '--', url, target], monitor or Monitor())
+            return CliBackend(target)
+        from dulwich import porcelain
+
+        def run(**kw):
+            porcelain.clone(url, target, errstream=_messages(monitor), **kw).close()
+        try:
+            _with_credentials(url, run, ask_credentials)
+        except GitError:
+            raise
+        except Exception as e:
+            raise GitError(f'clone failed: {e or type(e).__name__}')
+        return DulwichBackend(target)
+    except GitError:
+        # only what the clone wrote: the folder was empty or not there
+        if os.path.isdir(target):
+            shutil.rmtree(target, onexc=_remove_readonly)
+        if existed:
+            os.makedirs(target, exist_ok=True)
+        raise
+
+
+def _remove_readonly(function, path, _error):
+    """The object files of git are read-only, Windows does not delete them then."""
+    try:
+        os.chmod(path, 0o700)
+        function(path)
+    except OSError:
+        logger.warning(f'could not delete {path}')
 
 
 def clone_bundle(path: str, target: str, remote_url: typing.Optional[str] = None,
