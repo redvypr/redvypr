@@ -114,7 +114,8 @@ A measurement only marks the period: the data are recorded by a writer (e.g. ``s
 *Data ...* in the list checks whether its data are complete and exports them, see :doc:`project`.
 
 New events go into the library chosen
-there or on the map, e.g. ``EMB300_events.yaml``. It has to be saved, like a library of stations. In the
+there or on the map, e.g. ``EMB300_events.yaml``. It has to be saved, like a library of stations. With
+*Database ...* they go into the SQLite database with the data instead and are saved at once, see :doc:`project`. In the
 device only new events follow the live position and time, an existing one is changed only by hand or with *Auto update*.
 
 **CSV.** *Import CSV* reads tables with the separators comma, semicolon, tab or space, with or without a line with

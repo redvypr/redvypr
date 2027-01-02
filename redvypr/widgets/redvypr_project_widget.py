@@ -17,6 +17,8 @@ DATA_CHOICES = (('sqlite', 'SQLite', 'A database, for the plots and for exports'
                 ('raw', 'Raw', 'The packets as they are, to replay them'),
                 ('timescaledb', 'TimescaleDB', 'A database server, its address has to be entered in the device'))
 
+EVENT_CHOICES = (('database', 'In the SQLite database, together with the data'), ('library', 'In the library'))
+
 
 class RepositoryChoice(QtWidgets.QWidget):
     """A choice and, if it is a git repository, its address."""
@@ -86,7 +88,17 @@ class NewProjectDialog(QtWidgets.QDialog):
             self.data[key] = QtWidgets.QCheckBox(text)
             self.data[key].setToolTip(f'{tip}.\nAdds the device that writes them, if there is none yet')
             data.addWidget(self.data[key], i // 3, i % 3)
+        self.events = QtWidgets.QComboBox()
+        for key, text in EVENT_CHOICES:
+            self.events.addItem(text, key)
+        self.events.setToolTip('In the database they are saved at once. Stations, sensors and calibrations stay in the '
+                               'library.')
+        self.data['sqlite'].toggled.connect(
+            lambda on: self.events.setCurrentIndex(self.events.findData('database' if on else 'library')))
+        self.events.currentIndexChanged.connect(
+            lambda _i: self.events.currentData() == 'database' and self.data['sqlite'].setChecked(True))
         self.data['sqlite'].setChecked(not has_content)
+        self.events.setCurrentIndex(self.events.findData('library' if has_content else 'database'))
         self.info = QtWidgets.QLabel()
         self.info.setWordWrap(True)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
@@ -102,6 +114,7 @@ class NewProjectDialog(QtWidgets.QDialog):
         form.addRow('Library', self.library)
         form.addRow('Attachments', self.attachments)
         form.addRow('Record data as', data)
+        form.addRow('Events and measurements', self.events)
         form.addRow(self.info)
         form.addRow(self.buttons)
         self.name.textChanged.connect(self.update_info)
@@ -128,7 +141,8 @@ class NewProjectDialog(QtWidgets.QDialog):
     def options(self) -> project.ProjectOptions:
         return project.ProjectOptions(library=self.library.choice(), library_url=self.library.url(),
                                       attachments=self.attachments.choice(), attachments_url=self.attachments.url(),
-                                      data=[key for key, box in self.data.items() if box.isChecked()])
+                                      data=[key for key, box in self.data.items() if box.isChecked()],
+                                      events=self.events.currentData())
 
     def problem(self) -> str:
         name = self.name.text().strip()
@@ -149,7 +163,7 @@ class NewProjectDialog(QtWidgets.QDialog):
         self.ok.setEnabled(not problem)
         self.info.setText(problem or f'{self.folder()}\nwith {project.CONFIG} and the folders '
                                      f'{", ".join(project.FOLDERS)}. Databases and files of the writers go to '
-                                     f'{project.DATA}, stations, events and attachments to {project.LIBRARIES}.')
+                                     f'{project.DATA}, stations and attachments to {project.LIBRARIES}.')
 
 
 class Cloner(QtCore.QObject):

@@ -35,6 +35,7 @@ CRUISE = f'{LIBRARIES}/cruise.yaml'             # library of a new project ...
 CRUISE_FOLDER = f'{LIBRARIES}/cruise'           # ... or this one, if it is a folder or a repository
 ATTACHMENTS = f'{LIBRARIES}/attachments'
 CRUISE_TYPES = ('station', 'event')
+DATABASE = f'{DATA}/cruise.sqlite'             # data, events and measurements, with ProjectOptions.events 'database'
 PLACEHOLDER = '{project}'
 PROJECT_FOLDER = 'project_folder'
 PROJECT_FILE = 'project_file'
@@ -64,10 +65,14 @@ class ProjectOptions(pydantic.BaseModel):
         default='folder', description='folder: beside the library, library: in its folder or repository')
     attachments_url: str = ''
     data: typing.List[typing.Literal['sqlite', 'timescaledb', 'netcdf', 'csv', 'xlsx', 'raw']] = []
+    events: typing.Literal['library', 'database'] = pydantic.Field(
+        default='library', description='where events and measurements are saved, database: the one of the SQLite writer')
 
     def problem(self) -> str:
         """Why this is not possible, '' if it is."""
         from redvypr import item_git
+        if self.events == 'database' and 'sqlite' not in self.data:
+            return 'Events in the database need SQLite as a format of the data.'
         if self.attachments == 'library' and self.library not in ('folder', 'git'):
             return 'Attachments within the library need a library that is a folder or a new git repository.'
         if self.attachments == 'server' and self.library != 'server':
@@ -242,10 +247,15 @@ def create_folders(folder: str):
         os.makedirs(os.path.join(folder, name), exist_ok=True)
 
 
+def write_into(database, path: str):
+    """Lets a SQLite writer (its SqliteConfig) write into one file, which it continues after every start."""
+    database.filepath, database.storage, database.append_to_file = path, 'file', True
+
+
 def content_of(folder: str) -> set:
     """What is in the folder and its library folder before a project is made there, for remove_new()."""
     found = {folder} if os.path.isdir(folder) else set()
-    for f in (folder, os.path.join(folder, LIBRARIES)):
+    for f in (folder, os.path.join(folder, LIBRARIES), os.path.join(folder, DATA)):
         if os.path.isdir(f):
             found |= {os.path.join(f, name) for name in os.listdir(f)}
     return found
@@ -269,6 +279,7 @@ def create_libraries(folder: str, name: str, options: ProjectOptions, clone) -> 
     from redvypr import item_git
     from redvypr import metadata_sources as ms
     libraries = []
+    types = CRUISE_TYPES if options.events == 'library' else tuple(t for t in CRUISE_TYPES if t != 'event')
     if options.library == 'server':
         target = os.path.join(folder, LIBRARIES, item_git.repository_name(options.library_url))
         clone(options.library_url, target)
@@ -277,11 +288,11 @@ def create_libraries(folder: str, name: str, options: ProjectOptions, clone) -> 
             raise ValueError(f'{options.library_url} has no library in its main folder. For an empty repository choose '
                              'a new one with this address.')
     # a repository with the library of the cruise is enough, one with e.g. sensors gets one for the events beside it
-    own = not any(set(CRUISE_TYPES) <= set(ms.library_itemtypes(p) or []) for p in libraries)
+    own = not any(set(types) <= set(ms.library_itemtypes(p) or []) for p in libraries)
     if own:
         library = os.path.join(folder, *(CRUISE_FOLDER if options.library in ('folder', 'git') else CRUISE).split('/'))
         if not os.path.exists(library):
-            ms.create_metadata_library(library, itemtypes=CRUISE_TYPES, name=name, inventory=str(uuid.uuid4()))
+            ms.create_metadata_library(library, itemtypes=types, name=name, inventory=str(uuid.uuid4()))
         inventory = ms.inventory_id(library)
         libraries.insert(0, library)
     else:
@@ -304,6 +315,10 @@ def create_libraries(folder: str, name: str, options: ProjectOptions, clone) -> 
         item_git.init(libraries[0], options.library_url, f'Library of {name}')
     if options.attachments == 'git' and attachments:
         item_git.init(attachments, options.attachments_url, f'Attachments of {name}')
+    if options.events == 'database':
+        database = os.path.join(folder, *DATABASE.split('/'))
+        ms.create_database(database, itemtypes=['event'], name=f'{name} (database)')
+        libraries.append(database)
     return libraries
 
 
@@ -311,7 +326,7 @@ def is_library_of(path: str, folder: typing.Optional[str]) -> bool:
     """True for the library with the stations and events of the project in this folder."""
     from redvypr import metadata_sources as ms
     relative = inside(os.path.abspath(path), folder) if folder else None
-    return relative is not None and (relative in (CRUISE, CRUISE_FOLDER)
+    return relative is not None and (relative in (CRUISE, CRUISE_FOLDER, DATABASE) or ms.library_itemtypes(path) == ['event']
                                      or set(ms.library_itemtypes(path) or []) == set(CRUISE_TYPES))
 
 

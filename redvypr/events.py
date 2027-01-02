@@ -3,6 +3,7 @@ Events: things which happened at a time and a place (CTD casts, deployments of m
 items of the type 'event' in the metadata (see redvypr.items). They are saved in item libraries.
 """
 import datetime
+import os
 import typing
 import uuid as uuid_module
 
@@ -10,7 +11,7 @@ import pydantic
 
 from redvypr import geodesy
 from redvypr import items as redvypr_items
-from redvypr import live_values, metadata_sources, stations
+from redvypr import live_values, metadata_sources, project, stations
 
 NEAR = 2000.0           # a station is offered for an event up to this distance [m]
 OLD = 60.0              # older values and positions are marked [s]
@@ -151,20 +152,75 @@ def _configs(redvypr) -> list:
 def active_library(redvypr, chosen=None) -> typing.Optional[str]:
     """
     The library for new events: the one chosen in a device (choose_library()), else chosen (e.g. of a map
-    in a dashboard), else the first one with events.
+    in a dashboard), else a database, else the first one with events.
     """
     found, possible = libraries(redvypr), possible_libraries(redvypr)
     for choice in [c.event_library for c in _configs(redvypr)] + [chosen]:
         for path in possible:
             if stations.same_path(path, choice):
                 return path
-    return found[0] if found else None
+    return next((p for p in found if metadata_sources.is_sqlite_library(p)), found[0]) if found else None
 
 
 def choose_library(redvypr, path: str):
     """New events go into this library, in all devices."""
     for config in _configs(redvypr):
         config.event_library = path
+
+
+def database_path(redvypr) -> typing.Optional[str]:
+    """The database events can be saved into: loaded already, the one of a SQLite writer, or a new one of the project."""
+    for path in libraries(redvypr):
+        if metadata_sources.is_database(path):
+            return path
+    for device in sqlite_writers(redvypr):
+        database = device.custom_config.database
+        if database.storage == 'file' and database.append_to_file:
+            return os.path.abspath(database.filepath)
+    return os.path.join(redvypr.project.folder, *project.DATABASE.split('/')) if redvypr.project else None
+
+
+def sqlite_writers(redvypr) -> list:
+    """The devices which write into a SQLite database."""
+    return [e['device'] for e in redvypr.devices
+            if hasattr(getattr(e['device'].custom_config, 'database', None), 'append_to_file')]
+
+
+def use_database(redvypr, path: str, move: bool = True, writer=None) -> bool:
+    """
+    New events are saved into this SQLite database from now on, at once and also while nothing is recorded. It can be
+    the one the data are written into: writer, a device of sqlite_writers(), writes into it from its next start on. move:
+    all existing events go there as well, and out of their libraries. Returns True if the writer has to be started again.
+    """
+    path = os.path.abspath(path)
+    for device in sqlite_writers(redvypr):
+        if os.path.isfile(path) and device.thread_running() and device.custom_config.database.storage == 'memory' and \
+                not metadata_sources.is_database(path):
+            raise ValueError(f'{device.name} can be writing {path} from its memory, stop it first')     # would replace it
+    path = next((p for p in redvypr.metadata_libraries if stations.same_path(p, path)), path)
+    if path not in redvypr.metadata_libraries:
+        if not metadata_sources.is_database(path):
+            metadata_sources.create_database(path, itemtypes=[Event.ITEMTYPE])
+        redvypr.load_metadata_library(path)
+    choose_library(redvypr, path)
+    if move:
+        owners = {e.address: redvypr.library_of(e.address) for e in of_redvypr(redvypr)}
+        moving = [address for address, library in owners.items() if library != path]
+        if moving:
+            redvypr.set_entries_library(moving, path)
+        if set(moving) & set(redvypr.library_unsaved()):
+            raise OSError(f'The events could not be written into {path}, they are still in their libraries')
+        for library in {owners[address] for address in moving} - {None}:
+            redvypr.save_metadata_library(library)
+    if writer is None:
+        return False
+    database = writer.custom_config.database
+    if stations.same_path(database.filepath, path) and database.storage == 'file' and database.append_to_file:
+        return False
+    project.write_into(database, path)
+    from redvypr import project_files
+    project_files.config_changed(writer)
+    return writer.thread_running()
 
 
 # --- events at stations -------------------------------------------------------------

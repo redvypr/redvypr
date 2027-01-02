@@ -394,16 +394,25 @@ def is_sqlite_library(path: str) -> bool:
     return os.path.splitext(str(path))[1].lower() in SQLITE_SUFFIXES
 
 
+def _sqlite_uri(path: str) -> str:
+    """To open a file for reading only, also with characters like # and % in its name."""
+    from urllib.parse import quote
+    return f'file:{quote(str(path))}?mode=ro'
+
+
 def _read_sqlite_items(path: str) -> dict:
     """{address: content} of the library addresses in the table redvypr_metadata of an SQLite file."""
     import sqlite3
     from redvypr.serialize import deserialize_json
     if not os.path.exists(path):
         raise FileNotFoundError(path)
-    con = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    con = sqlite3.connect(_sqlite_uri(path), uri=True)
     try:
         try:
-            rows = con.execute('SELECT redvypr_address, metadata FROM redvypr_metadata').fetchall()
+            # of a database with a library only what belongs to it, not the copies of a writer
+            own = con.execute("SELECT 1 FROM sqlite_master WHERE name = '_redvypr_library_'").fetchone()
+            rows = con.execute('SELECT redvypr_address, metadata FROM redvypr_metadata'
+                               + (" WHERE uuid = ''" if own else '')).fetchall()
         except sqlite3.OperationalError:     # no metadata table: no items
             rows = []
     finally:
@@ -417,6 +426,83 @@ def _read_sqlite_items(path: str) -> dict:
         for a, entries in part.items():
             data.setdefault(a, []).extend(entries)
     return data
+
+
+_SQLITE_LIBRARY_TABLE = 'CREATE TABLE IF NOT EXISTS _redvypr_library_ (key TEXT PRIMARY KEY, value TEXT NOT NULL)'
+
+
+def create_database(path: str, itemtypes=None, name=None):
+    """
+    Makes a library of an SQLite database, usually the one a writer writes the data into (a new one if there is none).
+    What is saved into it has no uuid in the table redvypr_metadata, which is how it differs from the copies of all
+    metadata made by the writer: each leaves the entries of the other alone. redvypr saves changes of such a library
+    at once, see is_database(). itemtypes: as in create_metadata_library().
+    """
+    import sqlite3
+    if not is_sqlite_library(path):
+        raise ValueError(f'{path}: the name of a database ends with {", ".join(SQLITE_SUFFIXES)}')
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    con = sqlite3.connect(path, timeout=10)
+    try:
+        con.execute('PRAGMA journal_mode=WAL')      # a writer and redvypr at the same time
+        with con:
+            con.execute(_SQLITE_METADATA_TABLE)
+            con.execute(_SQLITE_LIBRARY_TABLE)
+            con.executemany('INSERT OR REPLACE INTO _redvypr_library_ VALUES (?, ?)',
+                            [(k, json.dumps(v)) for k, v in (('name', name), ('itemtypes', list(itemtypes or []))) if v]
+                            + [('format', '1')])
+    finally:
+        con.close()
+
+
+def _database_properties(path: str) -> dict:
+    """The properties of create_database(), {} for other SQLite files."""
+    import sqlite3
+    if not os.path.isfile(path):
+        return {}
+    con = sqlite3.connect(_sqlite_uri(path), uri=True)
+    try:
+        # an error is raised: a database which cannot be read now must not be taken for another kind of library
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name = '_redvypr_library_'").fetchone() is None:
+            return {}
+        return {k: json.loads(v) for k, v in con.execute('SELECT key, value FROM _redvypr_library_')}
+    finally:
+        con.close()
+
+
+def is_database(path) -> bool:
+    """A library in a database (create_database())."""
+    return is_sqlite_library(path) and bool(_database_properties(str(path)))
+
+
+def _write_database(path: str, out: dict) -> int:
+    """Replaces the entries without a uuid by out {address: [entries]}. Returns the number of changed addresses."""
+    import sqlite3
+    from redvypr.serialize import serialize_json
+    con = sqlite3.connect(path, timeout=10, isolation_level=None)
+    changed = 0
+    try:
+        con.execute('BEGIN IMMEDIATE')      # waits for the transaction of a writer
+        try:
+            old = {a: m for a, m in con.execute("SELECT redvypr_address, metadata FROM redvypr_metadata WHERE uuid = ''")
+                   if redvypr_items.parse_item_address(a) or a in out}
+            new = {a: serialize_json(entries) for a, entries in out.items()}
+            for address in set(old) | set(new):
+                if old.get(address) == new.get(address):
+                    continue
+                changed += 1
+                con.execute('DELETE FROM redvypr_metadata WHERE redvypr_address = ?', (address,))   # and its copies
+                if address in new:
+                    con.execute("INSERT INTO redvypr_metadata (redvypr_address, uuid, metadata, packetid) "
+                                "VALUES (?, '', ?, ?)", (address, new[address], redvypr_items.ITEM_PACKETID
+                                                         if redvypr_items.parse_item_address(address) else None))
+            con.execute('COMMIT')
+        except BaseException:
+            con.execute('ROLLBACK')
+            raise
+    finally:
+        con.close()
+    return changed
 
 
 def _write_sqlite_items(path: str, out: dict):
@@ -525,7 +611,11 @@ def library_properties(path) -> dict:
     if os.path.isdir(path):
         return _marker_data(os.path.join(path, LIBRARY_MARKER))
     if is_sqlite_library(path):
-        return {}
+        import sqlite3
+        try:
+            return _database_properties(path)
+        except (sqlite3.Error, ValueError):
+            return {}
     try:
         with open(path, 'r', encoding='utf-8') as f:
             if f.readline().rstrip('\r\n') != LIBRARY_HEADER:
@@ -561,7 +651,10 @@ def create_metadata_library(path: str, itemtypes=None, name=None, description=No
     properties = {k: v for k, v in (('name', name), ('description', description),
                                     ('itemtypes', list(itemtypes or [])), ('inventory', inventory)) if v}
     if is_sqlite_library(path):
-        raise ValueError('a new library is a YAML file or a folder')
+        if inventory:
+            raise ValueError('a database cannot name an inventory')
+        create_database(path, itemtypes=itemtypes, name=name)
+        return
     if is_directory_library(path):
         os.makedirs(path)
         _write_text(os.path.join(path, LIBRARY_MARKER),
@@ -877,6 +970,9 @@ def save_metadata_library(path: str, storage: dict, addresses=None, progress=Non
         out = {}
         for part in sections.values():
             out.update(part)
+        if is_database(path):
+            stats['written'] += bool(_write_database(path, out))
+            return n
         _write_sqlite_items(path, out)
         stats['written'] += 1
         return n

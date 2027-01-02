@@ -6,8 +6,9 @@ A project is a folder with a configuration and everything that belongs to it, e.
     2027-02_Baltic/
       redvypr.yaml        the configuration
       libraries/          metadata libraries
-        cruise.yaml       stations, events and measurements
+        cruise.yaml       stations and other items
       data/               databases and files of the writers
+        cruise.sqlite     the data, events and measurements
       maps/               background maps
       exports/            measurements exported as files, made by the first export
 
@@ -17,7 +18,7 @@ new folder, and a new library for the events. redvypr closes and starts again wi
 loaded before.
 
 Library
-  Stations, events and other items.
+  Stations and other items, also the events if they are not in the database.
 
   - *One file*: ``libraries/cruise.yaml``, the simplest one.
   - *A folder with a file for every item*: ``libraries/cruise``.
@@ -39,6 +40,11 @@ Record data as
   have to be started. The columns of *CSV* and the server of *TimescaleDB* have to be set in the device first. Data are
   not put into git, the files are too large for that.
 
+Events and measurements
+  - *In the SQLite database, together with the data*: one file, ``data/cruise.sqlite``, see `One database`_. This is the
+    suggestion if *SQLite* is chosen.
+  - *In the library*: with the stations, e.g. in its git repository.
+
 Nothing is left of a project that could not be created, e.g. because a server was not reachable.
 
 *Project*, *Open ...* opens a project, *Save* saves its configuration, *Save all* the libraries as well. On the command line the folder is enough::
@@ -57,8 +63,44 @@ New projects can be made there as well, redvypr starts with them afterwards::
 - ``--library_remote`` and ``--attachments_remote``: the server a new repository is pushed to.
 - ``--data``: ``sqlite``, ``netcdf``, ``csv``, ``xlsx``, ``raw`` and ``timescaledb``, separated by commas, or ``none``.
   The default is ``sqlite``, with ``-c`` or ``-a`` it is ``none``.
+- ``--events``: ``database`` or ``library``. The default is ``database`` if ``sqlite`` is one of the data.
 - With ``-c`` and ``-a`` the project gets the devices and settings given there. Without ``-c`` a ``redvypr.yaml`` in the
   present folder is not used.
+
+One database
+------------
+
+Events and measurements belong to the data, sensors and calibrations do not: they are used for years and are better in a
+library with a history, e.g. a git repository. So a project can have one SQLite file for everything that is recorded:
+
+- The SQLite writer writes directly into ``data/cruise.sqlite`` and continues it after every start. There are no new files
+  every hour.
+- Events and measurements are saved into the same file at the moment they are made, changed or removed. *Save* is not
+  needed, and the writer does not have to run.
+- Stations, sensors, calibrations and other items stay in the libraries. The writer puts a copy of them into the database
+  as well, so the data can be understood with this file alone.
+
+It is set once for a project, all maps and the device ``event`` use it. In an existing project choose *Database ...* in the
+list of the events (device ``event`` or map, *Events*, *List*). It asks for the file, which writer writes into it,
+and whether the existing events are moved there. If the writer is running it uses the new file after its next start.
+
+Good to know:
+
+- Everything is in one file, which grows with the data. Make copies of it, best while nothing is recorded: during the
+  recording the latest data are in the files ``cruise.sqlite-wal`` and ``-shm`` beside it, and a copy made with the file
+  manager can be damaged. ``sqlite3 cruise.sqlite ".backup copy.sqlite"`` is possible at any time.
+- Changes of events have no history as in git.
+- Photos and files of events are not in the database but in the folder of the attachments.
+- The file should be on a drive of the computer. SQLite is not made for several computers writing into one file on a
+  network drive.
+
+In Python:
+
+.. code-block:: python
+
+    from redvypr import events
+
+    events.use_database(redvypr, 'data/cruise.sqlite', writer=events.sqlite_writers(redvypr)[0])
 
 Paths
 -----

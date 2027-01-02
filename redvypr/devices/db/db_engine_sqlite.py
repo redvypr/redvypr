@@ -134,6 +134,7 @@ class DbSqlite:
             self._pending = []          # queued inserts: (sql, params, kind, table_name)
             self.rows_failed = 0        # rows the database did not take
             self._used_files = set()    # files written by this writer
+            self._metadata = {}         # {who sent them: {(address, uuid): row}}, for the next file
             self._t_flush = time.time()
             if self.config.storage == 'file' and self.config.append_to_file:
                 self.filepath = self.config.filepath
@@ -336,6 +337,9 @@ class DbSqlite:
 
             self.filepath = self.generate_new_filename()
             self.init_db_write()
+            rows = [row for sent in self._metadata.values() for row in sent.values()]
+            self._execute_list([(self.SQL_METADATA, row) for row in rows])
+            self.file_statistics[self.filepath]['metadata_written'] += len(rows)
         else:
             raise ValueError("rotate_database only implemented in write mode")
 
@@ -731,9 +735,28 @@ class DbSqlite:
                 self._execute(f'ALTER TABLE "{table_name_db}" ADD COLUMN {name} {sqltype}')
 
 
-    def add_metadata(self, address: str, uuid: str,
-                     metadata_dict: dict, mode: str = "merge"):
+    # SQLite Upsert
+    SQL_METADATA = """
+            INSERT INTO redvypr_metadata (redvypr_address, uuid, metadata, packetid, device, host)
+            VALUES (?, ?, ?, ?, ?, ? )
+            ON CONFLICT(redvypr_address, uuid) DO UPDATE SET
+                metadata = excluded.metadata,
+                created_at = CURRENT_TIMESTAMP;
+        """
 
+    def forget_metadata(self, sender: str = ''):
+        """A sender sends all its metadata again: what is missing now was removed and is not written into the next file."""
+        self._metadata.pop(sender, None)
+
+    def add_metadata(self, address: str, uuid: str,
+                     metadata_dict: dict, mode: str = "merge", sender: str = ''):
+        """
+        Writes the metadata of an address, also into the next files. Not the entries which redvypr saves itself into
+        this database (metadata_sources.create_database()): they have no uuid.
+        """
+        if self.is_library and self.conn.execute(
+                "SELECT 1 FROM redvypr_metadata WHERE redvypr_address = ? AND uuid = ''", (address,)).fetchone():
+            return
         try:
             raddr = RedvyprAddress(address, uuid=uuid)
             packetid = raddr.packetid
@@ -744,19 +767,19 @@ class DbSqlite:
             # Fallback
             packetid, device, host = None, None, None
 
-        # SQLite Upsert
-        sql = """
-            INSERT INTO redvypr_metadata (redvypr_address, uuid, metadata, packetid, device, host)
-            VALUES (?, ?, ?, ?, ?, ? )
-            ON CONFLICT(redvypr_address, uuid) DO UPDATE SET
-                metadata = excluded.metadata,
-                created_at = CURRENT_TIMESTAMP;
-        """
         sql_data = (address, uuid, serialize_json(metadata_dict), packetid, device, host)
-        self._execute(sql, sql_data)
+        self._execute(self.SQL_METADATA, sql_data)
+        if not (self.config.storage == 'file' and self.config.append_to_file):      # else there is no next file
+            self._metadata.setdefault(sender, {})[address, uuid] = sql_data
 
         self.file_statistics[self.filepath]['metadata_written'] += 1
         self.file_statistics_total['metadata_written'] += 1
+
+    @property
+    def is_library(self) -> bool:
+        """redvypr saves events or other items into this database as well, it can begin while this writer is running."""
+        return self.config.storage == 'file' and self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = '_redvypr_library_'").fetchone() is not None
 
     def check_addr_in_table_flat(self, address: str, table_name: str, kind: str) -> str:
         """
@@ -2293,6 +2316,16 @@ class SqliteConfigWidget(QtWidgets.QWidget):
             file_dateformat=config.filedateformat
         )
         self.preview_label.setText(os.path.basename(preview_path))
+
+    def show_file(self, config: SqliteConfig):
+        """Shows the file and how it is written of a configuration which was changed elsewhere."""
+        for widget, show in ((self.path_edit, lambda: self.path_edit.setText(config.filepath)),
+                             (self.storage_combo, lambda: self.storage_combo.setCurrentText(config.storage)),
+                             (self.append_cb, lambda: self.append_cb.setChecked(config.append_to_file))):
+            blocked = widget.blockSignals(True)     # else the ones not shown yet would be written back
+            show()
+            widget.blockSignals(blocked)
+        self.update_preview()
 
     def config_changed(self):
         """Triggers preview update and emits the changed config."""

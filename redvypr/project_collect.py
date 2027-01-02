@@ -92,7 +92,8 @@ def _type_files(redvypr, items: list) -> list:
 
 
 def _library_entry(redvypr, path: str) -> CollectEntry:
-    entry = CollectEntry(LIBRARY_FILE, LIBRARY, redvypr.library_label(path), path, project.LIBRARIES)
+    entry = CollectEntry(LIBRARY_FILE, LIBRARY, redvypr.library_label(path), path,
+                         project.DATA if ms.is_sqlite_library(path) else project.LIBRARIES)
     items = _items(redvypr, path)
     entry.more = _type_files(redvypr, items)
     notes = []
@@ -127,6 +128,8 @@ def make_plan(redvypr, progress=None) -> typing.List[CollectEntry]:
     for path in redvypr.metadata_libraries:
         if outside(path):
             plan.append(_library_entry(redvypr, path))
+            if ms.is_sqlite_library(path):      # can also be the file of a writer or a data source
+                files[_key(path)] = plan[-1]
         elif not redvypr.item_attachments_path:
             found = _attachments(redvypr, _items(redvypr, path))
             if found:
@@ -162,6 +165,8 @@ def make_plan(redvypr, progress=None) -> typing.List[CollectEntry]:
                                      note='stays on the server'))
         elif not outside(found.path):
             continue
+        elif found.output and _key(found.path) in files and files[_key(found.path)].what == LIBRARY_FILE:
+            files[_key(found.path)].used_by.append(found.used_by)       # the writer continues the copy
         elif found.output:
             entry = files.setdefault(('output', _key(found.path)), CollectEntry(
                 OUTPUT, found.kind, found.name, found.path, found.folder, note='new data go into the project, files there stay'))
@@ -347,6 +352,8 @@ def collect(redvypr, entries: typing.Iterable[CollectEntry], progress=None) -> C
                 copies.copy(entry.path, target)
                 paths[_key(entry.path)] = target
                 if entry.what == LIBRARY_FILE:
+                    if ms.is_sqlite_library(target):
+                        outputs[_key(entry.path)] = target
                     libraries.append((entry.path, target))
                     for path in entry.more:         # definitions of item types are found beside the library
                         copies.copy(path, copies.target(entry.folder, os.path.basename(path)))

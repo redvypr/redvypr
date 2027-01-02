@@ -24,8 +24,12 @@ redvypr changelog
   databases, maps, files of the devices) into its folder, after a list with the sizes (`redvypr.project_collect`).
 - Measurements: *Data ...* in the list of events checks whether the datastreams were recorded completely (gaps, range of the
   values) and exports them as netCDF, CSV or Excel into the folder `exports` of the project (`redvypr.measurement_data`).
+- One SQLite database for the data, the events and the measurements: option of a new project (`--events database`, suggested
+  with SQLite), and *Database ...* in the list of events, which moves the existing ones. Events are saved there at once,
+  also while nothing is recorded. Stations, sensors and calibrations stay in the libraries (`redvypr.events.use_database`).
 - Replay of a part of a SQLite database: the packets are found with the index instead of reading the whole table.
 ### Fixed
+- SQLite writer: a new file, made every hour by default, had no metadata until they changed again.
 - `redvypr -c redvypr.yaml` in the folder of this file loaded its devices twice.
 - Attachments of an item were not found if its library was not the first one and had them beside it.
 - A library which could not be loaded, e.g. because a drive was missing, was gone from the configuration after the next save.

@@ -132,7 +132,7 @@ def ask_credentials(host):
 def project_options(args):
     """The options of a new project from the command line, ValueError if they do not fit."""
     names = {'--library': args.library, '--library_remote': args.library_remote, '--attachments': args.attachments,
-             '--attachments_remote': args.attachments_remote, '--data': args.data}
+             '--attachments_remote': args.attachments_remote, '--data': args.data, '--events': args.events}
     if args.new_project is None:
         given = [name for name, value in names.items() if value is not None]
         if given:
@@ -152,7 +152,8 @@ def project_options(args):
         raise ValueError(f'--data: {", ".join(unknown)} is none of {", ".join(project.WRITERS)}, none')
     options = project.ProjectOptions(library=library, library_url=library_url or args.library_remote or '',
                                      attachments=attachments,
-                                     attachments_url=attachments_url or args.attachments_remote or '', data=data)
+                                     attachments_url=attachments_url or args.attachments_remote or '', data=data,
+                                     events=args.events or ('database' if 'sqlite' in data else 'library'))
     if options.problem():
         raise ValueError(options.problem())
     return options
@@ -217,6 +218,8 @@ def redvypr_main():
     new.add_argument('--data', metavar='KINDS', help='devices that record all data, separated by commas: '
                      f'{", ".join(project.WRITERS)} or none (default: sqlite, with --config or --add_device none). '
                      'The columns of csv and the server of timescaledb have to be set afterwards')
+    new.add_argument('--events', choices=('database', 'library'), help='where events and measurements are saved: in the '
+                     'SQLite database together with the data (default with sqlite), or in the library')
     parser.set_defaults(nogui=False)
     args = parser.parse_args()
     try:

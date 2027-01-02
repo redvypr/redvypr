@@ -134,10 +134,12 @@ def start(device_info, config={}, dataqueue=None, datainqueue=None, statusqueue=
                 # Check if there is metadata to save
                 elif command == 'info' and packetid == 'metadata':
                     logger.info(f"Info command:{datapacket.keys()}")
+                    sender = paddr.to_address_string()
+                    db.forget_metadata(sender)
                     # Adding the deviceinfo_all to metadata
                     try:
                         db.add_metadata(address=paddr.to_address_string(), uuid=packetuuid,
-                                        metadata_dict=datapacket)
+                                        metadata_dict=datapacket, sender=sender)
                         metadata_address_inserted += 1
                     except:
                         logger_thread.info("Could not add device_info_all metadata", exc_info=True)
@@ -160,7 +162,7 @@ def start(device_info, config={}, dataqueue=None, datainqueue=None, statusqueue=
 
                         try:
                             db.add_metadata(address=metadata_address_str, uuid=uuid,
-                                            metadata_dict=metadata_content)
+                                            metadata_dict=metadata_content, sender=sender)
                             metadata_address_inserted += 1
                         except:
                             logger_thread.info("Could not add metadata",exc_info=True)
@@ -284,9 +286,9 @@ class RedvyprDeviceWidget(QtWidgets.QWidget):
         self.db_config_widget = SqliteConfigWidget(initial_config=self.device.custom_config.database)
         self.layout_device.addWidget(self.db_config_widget)
         self.db_config_widget.db_config_changed.connect(self.dbfile_config_changed)
-        # the path can be changed in the window "Files"
+        # it can be changed in the window "Files" and by the events (redvypr.events.use_database)
         self.device.config_changed_signal.connect(
-            lambda: self.db_config_widget.path_edit.setText(self.device.custom_config.database.filepath))
+            lambda: self.db_config_widget.show_file(self.device.custom_config.database))
 
         self.layout_device.addWidget(self.startstop, alignment=QtCore.Qt.AlignBottom)
         self.tabwidget.addTab(self.device_widget,'Init/Start/Stop')

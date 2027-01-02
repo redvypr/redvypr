@@ -912,11 +912,13 @@ class EventList(QtWidgets.QWidget):
         library_row.addWidget(QtWidgets.QLabel('Library of new events'))
         library_row.addWidget(self.library_box, 1)
         self.library_buttons = {}
-        for name, function in (('New ...', self.create_library_dialog), ('Load ...', self.load_library_dialog),
+        for name, function in (('Database ...', self.use_database_dialog), ('New ...', self.create_library_dialog), ('Load ...', self.load_library_dialog),
                                ('Save', self.save_libraries), ('Unload', self.unload_library)):
             button = self.library_buttons[name] = QtWidgets.QPushButton(name)
             button.clicked.connect(lambda _c=False, f=function: f())
             library_row.addWidget(button)
+        self.library_buttons['Database ...'].setToolTip(
+            'Save the events into the SQLite database, together with the data')
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(self.filter)
         layout.addWidget(self.table)
@@ -1067,6 +1069,12 @@ class EventList(QtWidgets.QWidget):
                                               'another name.')
             except OSError as e:
                 QtWidgets.QMessageBox.critical(self, 'New event library', str(e))
+
+    def use_database_dialog(self):
+        from redvypr.widgets.redvypr_event_database_widget import EventDatabaseDialog
+        if EventDatabaseDialog(self.redvypr, self).exec():
+            self.set_library(events.active_library(self.redvypr))
+            self.refresh()
 
     def load_library(self, path):
         self.redvypr.load_metadata_library(path)

@@ -200,20 +200,26 @@ def test_attachments_beside_another_library(r, tmp_path):
 def test_dialog(app, tmp_path):
     dialog = pw.NewProjectDialog(folder=str(tmp_path), has_content=False)
     dialog.name.setText('cruise')
-    assert dialog.options() == ProjectOptions(data=['sqlite']) and dialog.ok.isEnabled()
+    assert dialog.options() == ProjectOptions(data=['sqlite'], events='database') and dialog.ok.isEnabled()
     dialog.library.choose('git')
     dialog.attachments.choose('library')
     dialog.library.address.setText('https://server/a.git')
     assert dialog.options().attachments == 'library' and dialog.options().library_url and dialog.ok.isEnabled()
     dialog.library.choose('file')               # does not fit any more
-    assert dialog.options() == ProjectOptions(data=['sqlite'])
+    assert dialog.options() == ProjectOptions(data=['sqlite'], events='database')
     dialog.library.choose('server')
     dialog.library.address.clear()
     assert not dialog.ok.isEnabled() and 'address' in dialog.info.text()
     dialog = pw.NewProjectDialog(folder=str(tmp_path), has_content=True)
-    assert dialog.options().data == []
+    assert dialog.options().data == [] and dialog.options().events == 'library'
     dialog.use_current.setChecked(False)
-    assert dialog.options().data == ['sqlite']
+    assert dialog.options().data == ['sqlite'] and dialog.options().events == 'database'
+    dialog.data['sqlite'].setChecked(False)
+    assert dialog.options().events == 'library'
+    dialog.events.setCurrentIndex(0)            # needs the database
+    assert dialog.options().data == ['sqlite'] and dialog.options().events == 'database'
+    dialog.events.setCurrentIndex(1)
+    assert dialog.options() == ProjectOptions(data=['sqlite'])
 
 
 @pytest.mark.skipif(NO_GIT, reason='git not installed')
@@ -271,12 +277,17 @@ def test_command_line_with_devices(start, tmp_path, monkeypatch):
     assert modules(config) == ['test_device', 'sqlite_writer', 'netcdf_writer'] and config.project.name == 'two'
     assert config.devices[0].base_config.autostart and not started        # not while the project is made
     text = open(tmp_path / 'start' / 'two' / 'redvypr.yaml').read()
+    assert '{project}/data/cruise.sqlite' in text and len(yaml.safe_load(text)['metadata_libraries']) == 2
+    folder = str(tmp_path / 'start')
+    start('--new_project', folder + '/three', '-c', folder + '/one', '--data', 'sqlite', '--events', 'library')
+    text = open(tmp_path / 'start' / 'three' / 'redvypr.yaml').read()
     assert '{project}/data/data.sqlite' in text and len(yaml.safe_load(text)['metadata_libraries']) == 1
 
 
 @pytest.mark.parametrize('arguments, text', [
     (['--data', 'sqlite'], 'only together with --new_project'),
     (['--new_project', 'x', '--data', 'sql'], 'sql is none of'),
+    (['--new_project', 'x', '--data', 'csv', '--events', 'database'], 'need SQLite'),
     (['--new_project', 'x', '--library', 'flder'], 'no address'),
     (['--new_project', 'x', '--library_remote', 'https://server/a.git'], '--library git'),
     (['--new_project', 'x', '--attachments', 'library'], 'need a library'),

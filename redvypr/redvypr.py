@@ -743,6 +743,13 @@ class Redvypr(QtCore.QObject):
             if module not in present:
                 data['devices'].append(RedvyprDeviceConfig(devicemodulename=module,
                                                            subscriptions=['@'] if subscribe else []).model_dump())
+        if options.events == 'database':
+            from redvypr.devices.db import sqlite_writer
+            writer = next(d for d in data['devices'] if d['devicemodulename'] == redvypr_project.WRITERS['sqlite'][0])
+            custom_config = sqlite_writer.DeviceCustomConfig.model_validate(writer.get('custom_config') or {})
+            custom_config = custom_config.model_copy(deep=True)     # the default is the same object for all
+            redvypr_project.write_into(custom_config.database, os.path.join(folder, *redvypr_project.DATABASE.split('/')))
+            writer['custom_config'] = custom_config.model_dump()
         file = os.path.join(folder, redvypr_project.CONFIG)
         with open(file, 'x') as f:
             yaml.dump(redvypr_project.to_save(data, project, file), f)
@@ -1758,6 +1765,7 @@ class Redvypr(QtCore.QObject):
         datapacket['_metadata'] = {address: work[address]}
         self.redvyprqueue.put(datapacket)
         self.redvyprreplyqueue.get()
+        self._save_databases(self._libraries_of([address]))
         return True
 
     def add_items(self, items: list, valid_from=None, library: str | None = None) -> list:
@@ -1783,6 +1791,7 @@ class Redvypr(QtCore.QObject):
             datapacket['_metadata'] = {a: work[a] for a in addresses}
             self.redvyprqueue.put(datapacket)
             self.redvyprreplyqueue.get()
+            self._save_databases(self._libraries_of(addresses))
         return changed
 
     def remove_item(self, ref: str) -> int:
@@ -1796,10 +1805,12 @@ class Redvypr(QtCore.QObject):
         addresses = redvypr_items.item_keys(self._copy_metadata()).get((itemtype, item_id), [])
         if not addresses:
             return 0
+        libraries = self._libraries_of(addresses)
         datapacket = redvypr.data_packets.commandpacket(command='reply')
         datapacket['_metadata_remove'] = {a: {'keys': [], 'mode': 'exact'} for a in addresses}
         self.redvyprqueue.put(datapacket)
         self.redvyprreplyqueue.get()
+        self._save_databases(libraries)
         return len(addresses)
 
     def save_calibration_assignments(self, assignments, valid_from=None, owner: str | None = None) -> list:
@@ -2012,6 +2023,7 @@ class Redvypr(QtCore.QObject):
         others = {f'library:{n}' for n in self.library_names().values()}
         storage = self._copy_metadata()
         new = {}
+        databases = self._libraries_of(addresses) | {path}
         for addr in addresses:
             entries = copy.deepcopy(storage.get(addr) or [])
             for e in entries:
@@ -2031,6 +2043,30 @@ class Redvypr(QtCore.QObject):
         self.redvyprqueue.put(datapacket)
         self.redvyprreplyqueue.get()
         self._library_touched.update(new)
+        self._save_databases(databases)
+
+    def _libraries_of(self, addresses) -> set:
+        """The databases among the libraries these entries are in, or will be saved into."""
+        databases = {p for p in self.metadata_libraries if redvypr_metadata_sources.is_database(p)}
+        if not databases:
+            return set()
+        found = {a: self.library_of(a) for a in addresses}
+        if None in found.values():
+            assigned = self.entry_libraries()
+            found = {a: path or assigned.get(a) for a, path in found.items()}
+        return databases & set(found.values())
+
+    def _save_databases(self, paths):
+        """
+        Saves libraries in databases, they are always up to date. If it is not possible the changes stay unsaved, like
+        the ones of other libraries.
+        """
+        for path in paths:
+            if path in self.metadata_libraries and redvypr_metadata_sources.is_database(path):
+                try:
+                    self.save_metadata_library(path)
+                except Exception:
+                    logger.warning(f'The changes are not saved into {path}', exc_info=True)
 
     def library_addresses(self, path: str) -> list:
         """The addresses in the files of a loaded library (as of the last loading or saving)."""
@@ -2321,7 +2357,8 @@ class Redvypr(QtCore.QObject):
         of new entries (e.g. calibrations.yaml). See redvypr.item_git.
         """
         import redvypr.item_types as ritem_types
-        paths = [os.path.abspath(p) for p in self.metadata_libraries]
+        # data do not belong into git
+        paths = [os.path.abspath(p) for p in self.metadata_libraries if not redvypr_metadata_sources.is_database(p)]
         paths += [folder for folder, _problem in self.item_attachments_folders()]
         for name, src in ritem_types.TYPE_SOURCES.items():
             if src and name in ritem_types.DATA_TYPES:
