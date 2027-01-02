@@ -59,10 +59,8 @@ def _key(path: str) -> str:
 
 
 def _files_beside(path: str) -> list:
-    """The files which belong to a raster."""
-    stem = os.path.splitext(path)[0]
-    found = [p + ending for ending in project_files.SIDECARS for p in (path, stem)]
-    return [p for p in dict.fromkeys(found) if os.path.isfile(p)]
+    """The files which belong to a file of a map."""
+    return [found[0] for found in project_files.files_beside(path)]
 
 
 def _items(redvypr, library: str) -> list:

@@ -32,6 +32,8 @@ redvypr changelog
   stations, events, graticule and shoreline can be switched on and off there. The menus *Tracks* and *Raster layers* are
   gone. In the configuration `layers` replaces `tracks` and `rasters`, old ones are converted when they are loaded.
 - Map: CSV files as layers, as points or a line, with names and colored by a column.
+- Map: lines and points from GeoJSON, Shapefiles and GeoPackages as layers, also in other coordinate systems. New dependency:
+  `pyshp`.
 - Replay of a part of a SQLite database: the packets are found with the index instead of reading the whole table.
 ### Fixed
 - SQLite writer: a new file, made every hour by default, had no metadata until they changed again.

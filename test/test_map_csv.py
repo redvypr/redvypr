@@ -38,7 +38,7 @@ def file(tmp_path):
 
 def wait(app, plot):
     end = time.time() + 10
-    while any(layer.data is None and not layer.error for layer in plot.csvs):
+    while any(layer.data is None and not layer.error for layer in plot.file_layers):
         assert time.time() < end
         app.processEvents()
         time.sleep(.01)
@@ -76,7 +76,7 @@ def test_beginning_of_a_large_file(tmp_path, monkeypatch):
 def test_layer(app, plot, file):
     config = plot.add_csv(file, value_column='Temp', name_column='Station', linewidth=2)
     wait(app, plot)
-    layer = plot.csvs[0]
+    layer = plot.file_layers[0]
     assert layer.points.isVisible() and len(layer.points.data) == 3 and layer.colored.isVisible()
     assert layer.levels == (10.5, 11) and plot.track_colorbars[0].title == 'points: Temp'
     assert layer.projected[2].tolist() == [True, False, False, False]       # a gap where there is no position
@@ -85,7 +85,7 @@ def test_layer(app, plot, file):
     assert layer.text_at(x, y) == 'points: B, Temp 11' and layer.text_at(x + 1e5, y) == ''
     assert '1 lines without a position' in plot.panel.list.item(0).toolTip()
     # names of stations and events come first
-    plot.draw_csv_names(np.array([[-1e4, 1e4, -1e4, 1e4]]))
+    plot.draw_file_names(np.array([[-1e4, 1e4, -1e4, 1e4]]))
     assert not any(t.isVisible() for t in layer.names)
     plot.update_background()
     assert sum(t.isVisible() for t in layer.names) == 3
@@ -93,7 +93,7 @@ def test_layer(app, plot, file):
     assert not layer.points.isVisible() and not any(t.isVisible() for t in layer.names) and plot.track_colorbars[0].isHidden()
     assert layer.text_at(x, y) == ''
     plot.set_layer_visible(config, True)
-    assert layer.points.isVisible() and plot.csvs == [layer]
+    assert layer.points.isVisible() and plot.file_layers == [layer]
     # order and another projection
     track = plot.add_track("lat@d:'gps'", "lon@d:'gps'")
     assert layer.points.zValue() < plot.tracks[0].line.zValue() and track.color != config.color
@@ -106,16 +106,16 @@ def test_layer(app, plot, file):
     region = plot.view_region()
     assert region.lon_min < 12 and region.lon_max > 13 and region.width < 4
     plot.remove_layer(config)
-    assert plot.csvs == [] and layer.points.scene() is None
+    assert plot.file_layers == [] and layer.points.scene() is None
 
 
 def test_changes_and_errors(app, plot, file):
     config = plot.add_csv(file)
     wait(app, plot)
-    layer = plot.csvs[0]
+    layer = plot.file_layers[0]
     with open(file, 'a') as f:
         f.write('E;56;14;1\n')
-    plot.read_csv_again(config)
+    plot.read_file_again(config)
     end = time.time() + 10
     while len(layer.data.lat) != 5 and time.time() < end:
         app.processEvents()
@@ -124,7 +124,7 @@ def test_changes_and_errors(app, plot, file):
     # a changed copy of the configuration keeps what was read
     plot.config = plot.config.model_copy(deep=True)
     plot.applyConfig()
-    assert plot.csvs == [layer] and layer.config is plot.config.layers[0]
+    assert plot.file_layers == [layer] and layer.config is plot.config.layers[0]
     plot.config.layers[0].lat_column = 'x'
     plot.applyConfig()
     end = time.time() + 10
@@ -135,7 +135,7 @@ def test_changes_and_errors(app, plot, file):
     assert 'no column "x"' in plot.panel.list.item(0).toolTip()
     plot.add_csv(file + 'x')
     wait(app, plot)
-    assert 'There is no file' in plot.csvs[1].error
+    assert 'There is no file' in plot.file_layers[1].error
 
 
 def test_dialog_and_configuration(app, plot, file, tmp_path, monkeypatch):

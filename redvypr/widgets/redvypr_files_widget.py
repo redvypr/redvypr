@@ -102,8 +102,8 @@ class FilesWidget(QtWidgets.QWidget):
         self.data_menu.addAction('SQLite database ...').triggered.connect(lambda: self.add_database())
         self.data_menu.addAction('Database server ...').triggered.connect(lambda: self.add_server())
         self.data_button.setMenu(self.data_menu)
-        self.map_button = button('Add map ...', 'fa5s.map', self.add_map, 'GeoTIFF, netCDF grid or another raster file as '
-                                                                          'a layer of a map')
+        self.map_button = button('Add map ...', 'fa5s.map', self.add_map, 'GeoTIFF, netCDF grid, GeoJSON, Shapefile or '
+                                                                          'GeoPackage as a layer of a map')
         self.locate_button = button('Locate ...', 'fa5s.search', self.locate, 'Another path for the selected file')
         self.remove_button = button('Remove', 'fa5s.minus', self.remove, 'redvypr does not use it any more, the file stays')
         self.folder_button = button('Open folder', 'fa5s.folder-open', self.open_folder)
@@ -311,11 +311,12 @@ class FilesWidget(QtWidgets.QWidget):
             self.run('Add database', lambda progress: self.redvypr.add_datasource(dialog.get_config()))
 
     def add_map(self):
-        from redvypr.devices.plot import map_raster
+        from redvypr.devices.plot import map_raster, map_vector_files
         maps = project_files.maps_of(self.redvypr)
         if not maps:
             return
-        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, 'Add map', self._folder(project.MAPS), map_raster.FILE_FILTER)
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, 'Add map', self._folder(project.MAPS),
+                                                          f'Maps ({" ".join([*map_raster.ENDINGS, *map_vector_files.ENDINGS])});;All files (*)')
         if not paths:
             return
         chosen = maps[0]

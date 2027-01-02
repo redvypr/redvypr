@@ -3,8 +3,6 @@ A CSV file as a layer of the map: its positions as points or a line, which can b
 the import of stations. The file is read in a thread.
 """
 import dataclasses
-import logging
-import threading
 import typing
 
 import numpy as np
@@ -15,15 +13,11 @@ from PyQt6 import QtWidgets
 
 from redvypr import geodesy, stations
 from redvypr.devices.plot import map_raster as raster
-from redvypr.devices.plot.map_path import PathItems, qcolor
+from redvypr.devices.plot.map_path import FileLayer, qcolor
 from redvypr.devices.plot.map_stations import draw_labels
 from redvypr.project import PROJECT_FILE
 
-logger = logging.getLogger('redvypr.device.map_csv')
-logger.setLevel(logging.INFO)
-
 AUTOMATIC = ''          # column is found by its name
-NEAR = 10               # pixels between the mouse and a point whose values are shown
 BEGINNING = 200_000     # bytes read to find the columns
 
 
@@ -129,73 +123,23 @@ def read_positions(filename, lat_column='', lon_column='', name_column='', value
                    cells(column(name_column)) if name_column else None, int(missing.sum()))
 
 
-class CsvLayer(PathItems):
+class CsvLayer(FileLayer):
     """The items of a CSV layer."""
+    LEFT_OUT = 'lines without a position are not shown'
 
-    def __init__(self, config: ConfigMapCsv, mapplot):
-        super().__init__()
-        self.config, self.map = config, mapplot
-        self.data = None            # CsvData
-        self.error = ''
-        self.changed = False
-        self.names = []             # TextItem
-        self.z = 0
-        self._requested = None
-        for item in (self.line, self.colored, self.points):
-            mapplot.plotwidget.addItem(item, ignoreBounds=True)
+    @staticmethod
+    def read_source(source):
+        return read_positions(*source)
 
-    @property
-    def source(self) -> tuple:
-        return self.config.source
+    def positions(self) -> tuple:
+        return self.data.lon, self.data.lat
 
     @property
     def value_name(self) -> str:
         return self.config.value_column
 
-    def set_order(self, z):
-        self.z = z
-        self.set_path_order(z)
-        for item in self.names:
-            item.setZValue(z + 0.006)
-
-    def apply_config(self):
-        self.set_path_color()
-        self.changed = True
-        if self._requested != self.source:
-            self.read()
-
-    def read(self):
-        """Reads the file in a thread, set_result() is called afterwards."""
-        source = self._requested = self.source
-
-        def work():
-            try:
-                result = read_positions(*source)
-            except Exception as e:
-                if not isinstance(e, (OSError, ValueError)):
-                    logger.warning(f'{source[0]} not read', exc_info=True)
-                result = e
-            try:
-                self.map.csv_read.emit(self, source, result)
-            except RuntimeError:        # the map has been closed
-                pass
-        threading.Thread(target=work, daemon=True, name='map_csv').start()
-
-    def set_result(self, result):
-        failed = isinstance(result, Exception)
-        self.data = None if failed else result
-        self.error = '' if not failed else f'There is no file {self.config.filename}' \
-            if isinstance(result, FileNotFoundError) else str(result)
-        self.changed = True
-
-    def redraw(self):
-        self.changed = False
-        if self.data is None or not self.config.visible:
-            self.levels = None
-            for item in (self.line, self.colored, self.points):
-                item.setVisible(False)
-        else:
-            self.draw_path(self.map.projection, self.data.lon, self.data.lat, self.data.values)
+    def draw(self):
+        self.draw_path(self.map.projection, self.data.lon, self.data.lat, self.data.values)
 
     def draw_names(self, boxes=None):
         """Called for every new view, only names which do not cover each other or boxes are drawn. Returns all boxes."""
@@ -209,21 +153,13 @@ class CsvLayer(PathItems):
         px, py, _connect = self.projected
         if self.data is None or not self.config.visible or not self.config.pointsize or len(px) != len(self.data.lat):
             return ''
-        width, height = self.map.viewbox.viewPixelSize()
-        distance = np.hypot((px - x) / width, (py - y) / height)
-        distance[np.isnan(distance)] = np.inf
-        i = int(np.argmin(distance)) if len(distance) else 0
-        if not len(distance) or distance[i] > NEAR:
+        i = self.nearest_point(px, py, x, y)
+        if i is None:
             return ''
         texts = [self.data.names[i]] if self.data.names is not None else []
         if self.data.values is not None and np.isfinite(self.data.values[i]):
             texts.append(f'{self.config.value_column} {self.data.values[i]:.5g}')
         return f'{self.config.name}: {", ".join(t for t in texts if t) or f"point {i + 1}"}'
-
-    def remove(self):
-        for item in (self.line, self.colored, self.points, *self.names):
-            self.map.plotwidget.removeItem(item)
-        self.names = []
 
 
 class CsvDialog(QtWidgets.QDialog):

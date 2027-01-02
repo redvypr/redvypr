@@ -17,7 +17,7 @@ Layers
 The list beside the map shows everything that is drawn, like the layers of a GIS. It is shown and hidden with *Layers* below
 the map or in the menu.
 
-- *Add layer* adds a track, a GeoTIFF or netCDF grid, a CSV file, or loads a library of stations. Files stay where they are, the
+- *Add layer* adds a track, a GeoTIFF or netCDF grid, a CSV file or a file with lines and points, or loads a library of stations. Files stay where they are, the
   configuration contains their path.
 - The check box shows and hides a layer. A hidden track goes on collecting positions.
 - The upper layers cover the lower ones. Drag them or use the arrows to change the order. New rasters are put below the tracks.
@@ -234,6 +234,23 @@ CSV files
 
 The file is only shown and stays as it is. When it has changed, right click on the layer, *Read the file again*. To work with the
 positions, e.g. to start events there, import them as stations instead (*Stations*, *Import CSV ...*).
+
+Lines and points: GeoJSON, Shapefile, GeoPackage
+------------------------------------------------
+
+*Add layer*, *Lines and points ...* shows files of a GIS, e.g. the borders of an area, planned transects or cables. Draw them
+in QGIS and export them as GeoJSON or GeoPackage.
+
+- **Names on the map** are the texts of a property. The properties of a line or point are shown when the mouse is near it.
+- Areas are shown with their outline, they are not filled.
+- The coordinate system is read from the file. A Shapefile without its ``.prj`` and a GeoPackage without a known system
+  need it in the settings, e.g. ``EPSG:4326`` for longitude and latitude. redvypr does not guess it.
+- A Shapefile consists of several files (``.shp``, ``.shx``, ``.dbf``, ``.prj``), keep them together. *Collect files* in the tab
+  *Project* does so.
+- A GeoPackage can have several layers, choose one in the settings and add the file again for another one.
+- Points with a property ``marker-color`` (e.g. ``#d00000``) have this color.
+
+The files are only shown. After a change right click on the layer, *Read the file again*.
 
 Shoreline
 ---------

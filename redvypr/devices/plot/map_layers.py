@@ -8,7 +8,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from redvypr.devices.plot.map_stations import NO_LIBRARY
 
 CONFIG = QtCore.Qt.ItemDataRole.UserRole
-ICONS = {'track': 'fa5s.route', 'raster': 'fa5s.image', 'csv': 'fa5s.table'}
+ICONS = {'track': 'fa5s.route', 'raster': 'fa5s.image', 'csv': 'fa5s.table', 'vector': 'fa5s.draw-polygon'}
 CHECKED, UNCHECKED = QtCore.Qt.CheckState.Checked, QtCore.Qt.CheckState.Unchecked
 
 
@@ -83,14 +83,14 @@ class LayerPanel(QtWidgets.QWidget):
 
     # --- content ---
     def _problem(self, config) -> str:
-        layer = next((x for x in self.map.rasters + self.map.csvs if x.config is config), None)
+        layer = next((x for x in self.map.rasters + self.map.file_layers if x.config is config), None)
         return layer.error if layer is not None else ''
 
     def _tip(self, config) -> str:
         if config.kind == 'track':
             return f'{config.lat_addr}, {config.lon_addr}'
-        data = next((x.data for x in self.map.csvs if x.config is config), None)
-        left_out = f'\n{data.left_out} lines without a position are not shown' if data is not None and data.left_out else ''
+        layer = next((x for x in self.map.file_layers if x.config is config and x.data is not None and x.data.left_out), None)
+        left_out = f'\n{layer.data.left_out} {layer.LEFT_OUT}' if layer is not None else ''
         return config.filename + left_out
 
     def _fixed_entries(self) -> list:
@@ -230,7 +230,8 @@ class LayerPanel(QtWidgets.QWidget):
     def _kinds(self) -> list:
         kinds = [('Track (live position) ...', self.map.add_track_dialog),
                  ('GeoTIFF or netCDF grid ...', self.map.add_raster_dialog),
-                 ('CSV file ...', self.map.add_csv_dialog)]
+                 ('CSV file ...', self.map.add_csv_dialog),
+                 ('Lines and points (GeoJSON, Shapefile, GeoPackage) ...', self.map.add_vector_dialog)]
         if self.map.redvypr is not None:
             kinds.append(('Library of stations ...', self.map.libraries.load_dialog))
         return kinds
@@ -247,8 +248,8 @@ class LayerPanel(QtWidgets.QWidget):
             follow.triggered.connect(lambda on: mapplot.set_follow(config.name if on else ''))
             menu.addAction('Clear').triggered.connect(lambda: mapplot.clear_tracks(config))
             menu.addAction('Clear all tracks').triggered.connect(lambda: mapplot.clear_tracks())
-        if config.kind == 'csv':
-            menu.addAction('Read the file again').triggered.connect(lambda: mapplot.read_csv_again(config))
+        if config.kind in self.map.FILE_LAYERS:
+            menu.addAction('Read the file again').triggered.connect(lambda: mapplot.read_file_again(config))
         menu.addSeparator()
         menu.addAction('Remove ...').triggered.connect(lambda: self.remove(config))
         return menu

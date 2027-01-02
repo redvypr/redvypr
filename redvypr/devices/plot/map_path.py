@@ -1,9 +1,17 @@
-"""Lines and points of the map which can be colored by a value, used by the tracks and the CSV layers."""
+"""Lines and points of the map which can be colored by a value, used by the tracks and the layers of files."""
+import logging
+import threading
+
 import numpy as np
 import pyqtgraph
 from PyQt6 import QtCore, QtGui
 
 from redvypr.devices.plot import map_raster as raster
+
+
+logger = logging.getLogger('redvypr.device.map_path')
+
+NEAR = 10               # pixels between the mouse and a point which is described
 
 
 def qcolor(color) -> QtGui.QColor:
@@ -115,3 +123,102 @@ class PathItems:
                 brushes = np.array([pyqtgraph.mkBrush(c) for c in table] + [pyqtgraph.mkBrush(qcolor(config.color))])
                 self.points.setData(x[ok], y[ok], size=config.pointsize, brush=brushes[colors[ok]])
         self.points.setVisible(config.pointsize > 0)
+
+
+class FileLayer(PathItems):
+    """
+    A layer of the map from a file which is read as a whole, in a thread. The configuration has filename, name, visible and
+    source, the values read_source() needs.
+    """
+    LEFT_OUT = ''               # what data.left_out counts
+
+    def __init__(self, config, mapplot):
+        super().__init__()
+        self.config, self.map = config, mapplot
+        self.data = None
+        self.error = ''
+        self.changed = False
+        self.names = []             # TextItem
+        self.z = 0
+        self._requested = None
+        for item in (self.line, self.colored, self.points):
+            mapplot.plotwidget.addItem(item, ignoreBounds=True)
+
+    @staticmethod
+    def read_source(source):
+        """Reads the file, in the thread. OSError or ValueError with a text for the user."""
+        raise NotImplementedError
+
+    def positions(self) -> tuple:
+        """Longitudes and latitudes of everything in the file."""
+        raise NotImplementedError
+
+    def update_view(self):
+        """Called for every new view."""
+
+    @property
+    def source(self) -> tuple:
+        return self.config.source
+
+    def set_order(self, z):
+        self.z = z
+        self.set_path_order(z)
+        for item in self.names:
+            item.setZValue(z + 0.006)
+
+    def apply_config(self):
+        self.set_path_color()
+        self.changed = True
+        if self._requested != self.source:
+            self.read()
+
+    def read(self):
+        """Reads the file in a thread, set_result() is called afterwards."""
+        source = self._requested = self.source
+
+        def work():
+            try:
+                result = self.read_source(source)
+            except Exception as e:
+                if not isinstance(e, (OSError, ValueError)):
+                    logger.warning(f'{source[0]} not read', exc_info=True)
+                result = e
+            try:
+                self.map.file_read.emit(self, source, result)
+            except RuntimeError:        # the map has been closed
+                pass
+        threading.Thread(target=work, daemon=True, name='map_file').start()
+
+    def set_result(self, result):
+        failed = isinstance(result, Exception)
+        self.data = None if failed else result
+        self.error = '' if not failed else f'There is no file {self.config.filename}' \
+            if isinstance(result, FileNotFoundError) else str(result)
+        self.changed = True
+
+    def redraw(self):
+        self.changed = False
+        if self.data is None or not self.config.visible:
+            self.levels = None
+            for item in (self.line, self.colored, self.points):
+                item.setVisible(False)
+        else:
+            self.draw()
+
+    def draw(self):
+        raise NotImplementedError
+
+    def nearest_point(self, px, py, x, y):
+        """Number of the point near a place of the map, None without."""
+        if not len(px):
+            return None
+        width, height = self.map.viewbox.viewPixelSize()
+        distance = np.hypot((px - x) / width, (py - y) / height)
+        distance[np.isnan(distance)] = np.inf
+        i = int(np.argmin(distance))
+        return i if distance[i] <= NEAR else None
+
+    def remove(self):
+        for item in (self.line, self.colored, self.points, *self.names):
+            self.map.plotwidget.removeItem(item)
+        self.names = []

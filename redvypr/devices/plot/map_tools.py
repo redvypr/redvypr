@@ -284,6 +284,32 @@ def round_length(longest: float) -> float:
     return float(next(n * power for n in (5, 2, 1) if n * power <= longest * (1 + 1e-9)))
 
 
+class Sources(QtWidgets.QLabel):
+    """The sources of the data of the layers which are shown, at the lower right of the map."""
+
+    def __init__(self, mapplot):
+        super().__init__(mapplot.plotwidget)
+        self.map = mapplot
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.setStyleSheet('background: rgba(255, 255, 255, 170); color: #202020; font-size: 7pt; padding: 1px 3px')
+        self.setWordWrap(True)
+        self.hide()
+
+    def update_text(self):
+        texts = dict.fromkeys(c.attribution for c in self.map.config.layers if c.visible and getattr(c, 'attribution', ''))
+        area = self.map.viewbox.sceneBoundingRect()
+        width = area.width() - ScaleBar.LONGEST - 4 * ScaleBar.MARGIN        # beside the scale
+        if not texts or width < 60:
+            self.hide()
+            return
+        self.setText(', '.join(texts))
+        width = min(int(width), self.fontMetrics().horizontalAdvance(self.text()) + 12)
+        self.resize(width, self.heightForWidth(width))
+        self.move(int(area.right()) - self.width(), int(area.bottom()) - self.height())
+        self.show()
+
+
 class ScaleBar(QtWidgets.QWidget):
     """
     A bar with a round length at the lower left of the map. The scale is not the same everywhere in a projection: the

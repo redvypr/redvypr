@@ -22,7 +22,8 @@ from redvypr.devices.plot.map_geography import Projection, Region, wrap
 
 logger = logging.getLogger('redvypr.device.map_plot.raster')
 
-FILE_FILTER = 'Raster files (*.tif *.tiff *.nc *.nc4 *.grd *.asc *.vrt *.bag *.img);;All files (*)'
+ENDINGS = ('*.tif', '*.tiff', '*.nc', '*.nc4', '*.grd', '*.asc', '*.vrt', '*.bag', '*.img')
+FILE_FILTER = f'Raster files ({" ".join(ENDINGS)});;All files (*)'
 PREFERRED_VARIABLES = ('elevation', 'depth', 'bathymetry', 'topo', 'z', 'altitude', 'height')
 #: More values than this are not averaged when reading, every n-th one is taken
 MAX_AVERAGE = 4e7

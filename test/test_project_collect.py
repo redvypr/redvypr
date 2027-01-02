@@ -76,10 +76,13 @@ def test_everything_and_the_folder_alone_is_enough(r, outside, tmp_path, monkeyp
     (outside / 'lines.txt').write_text('a\nb\n')
     r.add_device(devicemodulename=MAP)
     config = r.devices[-1]['device'].custom_config
-    from redvypr.devices.plot.map_plot import ConfigMapCsv, ConfigMapRaster, ConfigMapStationLibrary
+    from redvypr.devices.plot.map_plot import ConfigMapCsv, ConfigMapVector, ConfigMapRaster, ConfigMapStationLibrary
     config.layers += [ConfigMapRaster(filename=str(outside / 'depth.tif'), name=n) for n in ('deep', 'shallow')]
     (outside / 'points.csv').write_text('lat,lon\n54,12\n')
     config.layers.append(ConfigMapCsv(filename=str(outside / 'points.csv')))
+    for ending in ('shp', 'shx', 'dbf', 'prj'):
+        (outside / f'area.{ending}').write_text('1')
+    config.layers.append(ConfigMapVector(filename=str(outside / 'area.shp')))
     config.station_library = library
     config.station_libraries.append(ConfigMapStationLibrary(path=library, visible=False))
     r.add_device(devicemodulename=READER)
@@ -87,7 +90,7 @@ def test_everything_and_the_folder_alone_is_enough(r, outside, tmp_path, monkeyp
     before = content(outside)
 
     plan = by_name(pc.make_plan(r))
-    assert set(plan) == {'sensors.yaml', 'old.sqlite', 'depth.tif', 'points.csv', 'lines.txt', 'gone.txt'}
+    assert set(plan) == {'sensors.yaml', 'old.sqlite', 'depth.tif', 'points.csv', 'area.shp', 'lines.txt', 'gone.txt'}
     assert plan['depth.tif'].size == 1002 and plan['depth.tif'].used_by == ['map_plot reads']
     assert plan['sensors.yaml'].size == os.path.getsize(library) + len('calibrated')
     assert plan['sensors.yaml'].note == 'with 1 attachment'
@@ -98,8 +101,8 @@ def test_everything_and_the_folder_alone_is_enough(r, outside, tmp_path, monkeyp
     assert content(outside) == before and result.restart == []
     assert result.size == sum(e.size for e in plan.values())
     assert [inside(r, x.filename) for x in config.rasters] == ['maps/depth.tif'] * 2
-    assert inside(r, config.layers[-1].filename) == 'maps/points.csv'
-    assert sorted(os.listdir(os.path.join(r.project.folder, 'maps'))) == ['depth.tfw', 'depth.tif', 'depth.tif.ovr', 'points.csv']
+    assert inside(r, config.layers[-2].filename) == 'maps/points.csv'
+    assert sorted(os.listdir(os.path.join(r.project.folder, 'maps'))) == ['area.dbf', 'area.prj', 'area.shp', 'area.shx', 'depth.tfw', 'depth.tif', 'depth.tif.ovr', 'points.csv']
     assert inside(r, config.station_library) == inside(r, config.station_libraries[0].path) == 'libraries/sensors.yaml'
     assert r.library_unsaved() == [] and open(attachment(r)).read() == 'calibrated'
     assert [e.name for e in pc.make_plan(r)] == ['gone.txt']

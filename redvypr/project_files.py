@@ -27,7 +27,9 @@ CONFIGURATION, LIBRARY, DATA, MAP, OTHER = KINDS = 'Configuration', 'Libraries',
 KIND_OF_FOLDER = {project.LIBRARIES: LIBRARY, project.DATA: DATA, project.MAPS: MAP}
 CHUNK = 8 * 1024 * 1024
 # files beside a raster which belong to it
-SIDECARS = ('.aux.xml', '.ovr', '.msk', '.prj', '.tfw', '.wld', '.tifw')
+SIDECARS = ('.aux.xml', '.ovr', '.msk', '.prj', '.tfw', '.wld', '.tifw', '.source.txt')
+# and of other files of a map: the parts of a Shapefile, changes of a GeoPackage
+MORE_SIDECARS = {'.shp': ('.shx', '.dbf', '.cpg', '.SHX', '.DBF', '.CPG', '.PRJ'), '.gpkg': ('-wal',)}
 
 
 @dataclasses.dataclass
@@ -46,6 +48,17 @@ class FileEntry:
     @property
     def missing(self) -> bool:
         return self.state.startswith('missing')
+
+
+def files_beside(path: str) -> list:
+    """[(path, ending, True if it follows the name without its own ending)] of the files which belong to a file of a map."""
+    stem, own = os.path.splitext(path)
+    found = {}
+    for ending in SIDECARS + MORE_SIDECARS.get(own.lower(), ()):
+        for start in (path, stem):
+            if os.path.isfile(start + ending):
+                found.setdefault(os.path.normcase(start + ending), (start + ending, ending, start == stem))
+    return list(found.values())
 
 
 def size_of(path: str, limit: int = 2000) -> typing.Optional[int]:
@@ -379,22 +392,26 @@ def add_database(redvypr_instance, path: str, copy: bool = False, progress=None)
 
 
 def add_map(path: str, device, config, redvypr_instance=None, copy: bool = False, progress=None):
-    """A raster file as a layer of a map (device and configuration of maps_of()), or a copy of it in the project."""
+    """
+    A raster file or one with lines and points as a layer of a map (device and configuration of maps_of()), or a copy of it
+    in the project.
+    """
     from redvypr.devices.plot import map_raster
     from redvypr.devices.plot.map_plot import ConfigMapRaster
+    from redvypr.devices.plot.map_vector import ConfigMapVector
     path = os.path.abspath(path)
-    if not map_raster.available():
+    vector = os.path.splitext(path)[1].lower() in ('.geojson', '.json', '.shp', '.gpkg')
+    if not vector and not map_raster.available():
         raise ValueError('Raster layers need the package rasterio: pip install redvypr[map]')
     if copy:
         target = target_of(redvypr_instance, path, project.MAPS)
         copy_path(path, target, progress)
-        stem, target_stem = os.path.splitext(path)[0], os.path.splitext(target)[0]
-        for ending in SIDECARS:
-            for a, b in ((path + ending, target + ending), (stem + ending, target_stem + ending)):
-                if os.path.isfile(a) and not os.path.exists(b):
-                    copy_path(a, b, progress)
+        for beside, ending, of_stem in files_beside(path):
+            beside_target = (os.path.splitext(target)[0] if of_stem else target) + ending
+            if not os.path.exists(beside_target):
+                copy_path(beside, beside_target, progress)
         path = target
-    layer = ConfigMapRaster(filename=path, name=os.path.splitext(os.path.basename(path))[0])
+    layer = (ConfigMapVector if vector else ConfigMapRaster)(filename=path, name=os.path.splitext(os.path.basename(path))[0])
     config.add_layer(layer)
     config_changed(device)
     return layer

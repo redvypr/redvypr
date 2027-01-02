@@ -19,10 +19,12 @@ from redvypr import geodesy
 from redvypr.device import device_start_standard
 from redvypr.devices.plot import map_geography as geography
 from redvypr.devices.plot import map_raster as raster
+from redvypr.devices.plot import map_vector_files as vector_files
 from redvypr.devices.plot import map_events, map_layers, map_libraries, map_stations
 from redvypr.devices.plot import map_tools as tools
 from redvypr.devices.plot.map_csv import ConfigMapCsv, CsvDialog, CsvLayer
 from redvypr.devices.plot.map_path import PathItems, qcolor
+from redvypr.devices.plot.map_vector import ConfigMapVector, VectorDialog, VectorLayer
 from redvypr.devices.plot.subscriptions import PlotSubscriptions
 from redvypr.live_values import find_positions, position_entry
 from redvypr.project import PROJECT_FILE
@@ -84,6 +86,7 @@ class ConfigMapRaster(pydantic.BaseModel):
     contour_color: pydColor = pydantic.Field(default=pydColor('#304560'), description='Color of the contour lines')
     contour_width: float = pydantic.Field(default=1.0, gt=0, description='Width of the contour lines')
     contour_labels: bool = pydantic.Field(default=True, description='Values at the contour lines')
+    attribution: str = pydantic.Field(default='', description='Source of the data, shown on the map')
 
 
 class ConfigMapStationLibrary(pydantic.BaseModel):
@@ -126,8 +129,8 @@ class ConfigMapPlot(pydantic.BaseModel):
     event_library: str = pydantic.Field(default='', description='Library into which new events are saved, the choice of a device event counts first')
     station_libraries: typing.List[ConfigMapStationLibrary] = pydantic.Field(default_factory=list, description='Appearance of the stations of each library')
     show_layers: bool = pydantic.Field(default=False, description='Show the list of the layers beside the map')
-    layers: typing.List[typing.Union[ConfigMapTrack, ConfigMapRaster, ConfigMapCsv]] = pydantic.Field(
-        default_factory=list, description='Tracks, raster layers and CSV files, the last one is on top')
+    layers: typing.List[typing.Union[ConfigMapTrack, ConfigMapRaster, ConfigMapCsv, ConfigMapVector]] = pydantic.Field(
+        default_factory=list, description='Tracks, raster layers, CSV files and files with lines and points, the last one is on top')
 
     @pydantic.model_validator(mode='before')
     @classmethod
@@ -852,7 +855,7 @@ class RegionDialog(QtWidgets.QDialog):
 
 class MapPlotWidget(QtWidgets.QWidget):
     raster_done = QtCore.pyqtSignal(object, object, object)     # RasterLayer, request, result (from the thread)
-    csv_read = QtCore.pyqtSignal(object, object, object)        # CsvLayer, its source, result (from the thread)
+    file_read = QtCore.pyqtSignal(object, object, object)        # FileLayer, its source, result (from the thread)
 
     def __init__(self, config=None, redvypr_device=None):
         super().__init__()
@@ -865,9 +868,9 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.rasters = []           # RasterLayer, in the order of config.rasters
         self.loader = raster.RasterLoader(self._raster_rendered)
         self.raster_done.connect(self.show_raster)
-        self.csvs = []              # CsvLayer
+        self.file_layers = []       # CsvLayer and VectorLayer, in the order of config.layers
         self._name_boxes = None     # where names of stations and events are
-        self.csv_read.connect(self._csv_was_read)
+        self.file_read.connect(self._file_was_read)
         self.warned = set()
         self._units_updated = self._panel_updated = 0.0
         self._projection_key = None
@@ -927,6 +930,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.cursor_tool = tools.Cursor(self)
         self.measure = tools.MeasureTool(self)
         self.scale_bar = tools.ScaleBar(self)
+        self.sources = tools.Sources(self)
         self.stations = map_stations.StationTool(self)
         self.events = map_events.EventTool(self)
         self.libraries = map_libraries.LibraryTool(self)
@@ -1084,7 +1088,7 @@ class MapPlotWidget(QtWidgets.QWidget):
             for item in track.items:
                 self.plotwidget.removeItem(item)
         self._update_rasters()
-        self._update_csvs()
+        self._update_file_layers()
         self._update_order()
         addresses = []
         for track in config.tracks:
@@ -1104,7 +1108,7 @@ class MapPlotWidget(QtWidgets.QWidget):
             self._projection_key = key
             x, y = self.projection.outline()
             self.ocean.setPath(pyqtgraph.arrayToQPath(x, y, finiteCheck=True))
-            for track in self.tracks + self.csvs:
+            for track in self.tracks + self.file_layers:
                 track.changed = True
             self.viewbox.menu_position = None
             self.measure.redraw()
@@ -1112,6 +1116,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         if self.measure.speed.value() != config.measure_speed:
             self.measure.speed.setValue(config.measure_speed)
         self.scale_bar.update_scale()
+        self.sources.update_text()
         self.cursor_tool.redraw()
         self.stations.redraw()
         self.redraw_timer.start(max(50, int(config.dt_update * 1000)))
@@ -1165,6 +1170,7 @@ class MapPlotWidget(QtWidgets.QWidget):
     def set_scale(self, units: str):
         self.config.scale = units
         self.scale_bar.update_scale()
+        self.sources.update_text()
 
     def set_follow(self, name: str):
         self.config.follow = name
@@ -1191,7 +1197,7 @@ class MapPlotWidget(QtWidgets.QWidget):
     # --- layers ---
     def _update_order(self):
         """The order of the layers in the configuration."""
-        items = {id(layer.config): layer for layer in self.tracks + self.rasters + self.csvs}
+        items = {id(layer.config): layer for layer in self.tracks + self.rasters + self.file_layers}
         background = self.config.background_count()
         for i, config in enumerate(self.config.layers):
             z = (Z_RASTER if i < background else Z_TRACK) + i * 0.01
@@ -1224,10 +1230,10 @@ class MapPlotWidget(QtWidgets.QWidget):
 
     def show_layer(self, config):
         """Moves the view to a layer."""
-        if config.kind == 'csv':
-            data = next(layer.data for layer in self.csvs if layer.config is config)
-            ok = np.isfinite(data.lat) if data is not None else np.zeros(0, bool)
-            self.show_positions(list(zip(data.lat[ok], data.lon[ok])) if ok.any() else [], f'The positions of {config.name} are')
+        if config.kind in self.FILE_LAYERS:
+            layer = next(layer for layer in self.file_layers if layer.config is config)
+            lon, lat = layer.positions() if layer.data is not None else ([], [])
+            self.show_coordinates(lon, lat, f'The positions of {config.name} are')
             return
         if config.kind == 'raster':
             self.show_raster_region(config)
@@ -1235,7 +1241,7 @@ class MapPlotWidget(QtWidgets.QWidget):
             self.show_tracks([track for track in self.tracks if track.config is config])
 
     def layer_dialog(self, config):
-        {'track': self.track_dialog, 'raster': self.raster_dialog, 'csv': self.csv_dialog}[config.kind](config)
+        {'track': self.track_dialog, 'raster': self.raster_dialog, 'csv': self.csv_dialog, 'vector': self.vector_dialog}[config.kind](config)
 
     def set_layers_shown(self, shown: bool):
         self.config.show_layers = bool(shown)
@@ -1252,29 +1258,31 @@ class MapPlotWidget(QtWidgets.QWidget):
                 track.clear()
         self.redraw_if_changed()
 
-    # --- CSV files ---
-    def _update_csvs(self):
-        old = {id(layer.config): layer for layer in self.csvs}
-        self.csvs = []
+    # --- layers which are read from a file as a whole: CSV, lines and points ---
+    FILE_LAYERS = {'csv': CsvLayer, 'vector': VectorLayer}
+
+    def _update_file_layers(self):
+        old = {id(layer.config): layer for layer in self.file_layers}
+        self.file_layers = []
         for config in self.config.layers:
-            if config.kind != 'csv':
+            if config.kind not in self.FILE_LAYERS:
                 continue
             layer = old.pop(id(config), None)
             if layer is None:       # the configuration was replaced by a changed copy
-                same = [i for i, l in old.items() if l.source == config.source
+                same = [i for i, l in old.items() if l.config.kind == config.kind and l.source == config.source
                         and not any(l.config is c for c in self.config.layers)]
                 if same:
                     layer = old.pop(same[0])
                     layer.config = config
                 else:
-                    layer = CsvLayer(config, self)
+                    layer = self.FILE_LAYERS[config.kind](config, self)
             layer.apply_config()
-            self.csvs.append(layer)
+            self.file_layers.append(layer)
         for layer in old.values():
             layer.remove()
 
-    def _csv_was_read(self, layer, source, result):
-        if layer not in self.csvs or source != layer.source:
+    def _file_was_read(self, layer, source, result):
+        if layer not in self.file_layers or source != layer.source:
             return
         layer.set_result(result)
         if layer.error:
@@ -1283,12 +1291,12 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.panel.refresh()
         self.redraw_if_changed()
 
-    def draw_csv_names(self, boxes=None):
-        """The names of the CSV layers where they do not cover others. boxes: new places of the names of stations and events."""
+    def draw_file_names(self, boxes=None):
+        """The names of these layers where they do not cover others. boxes: new places of the names of stations and events."""
         if boxes is not None:
             self._name_boxes = boxes
         boxes = self._name_boxes
-        for layer in reversed(self.csvs):
+        for layer in reversed(self.file_layers):
             boxes = layer.draw_names(boxes)
 
     def add_csv(self, filename, name='', **settings) -> ConfigMapCsv:
@@ -1312,8 +1320,30 @@ class MapPlotWidget(QtWidgets.QWidget):
         if CsvDialog(config, self, f'Layer {config.name}').exec():
             self.applyConfig()
 
-    def read_csv_again(self, config):
-        for layer in self.csvs:
+    def add_vector(self, filename, name='', **settings) -> ConfigMapVector:
+        """Lines and points: GeoJSON, Shapefile, GeoPackage."""
+        settings.setdefault('color', self.next_color())
+        config = ConfigMapVector(filename=str(filename), name=name or os.path.splitext(os.path.basename(filename))[0], **settings)
+        self.config.add_layer(config)
+        self.applyConfig()
+        return config
+
+    def add_vector_dialog(self):
+        last = [c.filename for c in self.config.layers if c.kind == 'vector']
+        filename, _filter = QtWidgets.QFileDialog.getOpenFileName(
+            self, 'Add lines and points', os.path.dirname(last[-1]) if last else '', vector_files.FILE_FILTER)
+        if filename:
+            config = ConfigMapVector(filename=filename, name=os.path.splitext(os.path.basename(filename))[0], color=self.next_color())
+            if VectorDialog(config, self, 'Add lines and points', new=True).exec():
+                self.config.add_layer(config)
+                self.applyConfig()
+
+    def vector_dialog(self, config):
+        if VectorDialog(config, self, f'Layer {config.name}').exec():
+            self.applyConfig()
+
+    def read_file_again(self, config):
+        for layer in self.file_layers:
             if layer.config is config:
                 layer.read()
 
@@ -1413,7 +1443,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.cursor_tool.redraw()       # it shows the values of the layers
 
     def update_track_colorbars(self):
-        shown = [layer for layer in self.tracks + self.csvs if layer.levels is not None and self.config.show_colorbar]
+        shown = [layer for layer in self.tracks + self.file_layers if layer.levels is not None and self.config.show_colorbar]
         while len(self.track_colorbars) < len(shown):
             self.track_colorbars.append(ColorBar())
             self.colorbar_layout.addWidget(self.track_colorbars[-1])
@@ -1532,7 +1562,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         lat, lon = here
         text = f'{geography.format_lat(lat)}  {geography.format_lon(lon)}    ({lat:.5f}, {lon:.5f})'
         found = [t for t in (self.stations.text_at(point.x(), point.y()), self.events.text_at(point.x(), point.y()),
-                             *(layer.text_at(point.x(), point.y()) for layer in reversed(self.csvs))) if t]
+                             *(layer.text_at(point.x(), point.y()) for layer in reversed(self.file_layers))) if t]
         self.status.setText('    '.join(found + [text]
                                         + self.layer_values(point.x(), point.y())))
 
@@ -1615,8 +1645,10 @@ class MapPlotWidget(QtWidgets.QWidget):
 
     def show_positions(self, positions, what='The positions are'):
         """Moves the view to these positions [(lat, lon)], the zoom stays for a single place."""
-        x, y = self.projection.forward([p[1] for p in positions], [p[0] for p in positions]) if positions \
-            else (np.empty(0), np.empty(0))
+        self.show_coordinates([p[1] for p in positions], [p[0] for p in positions], what)
+
+    def show_coordinates(self, lon, lat, what='The positions are'):
+        x, y = self.projection.forward(lon, lat) if len(lon) else (np.empty(0), np.empty(0))
         inside = np.isfinite(x) & np.isfinite(y)
         if not inside.any():
             self.show_message(f'{what} outside of the map, choose another projection or region')
@@ -1632,6 +1664,7 @@ class MapPlotWidget(QtWidgets.QWidget):
 
     def _resized(self, *_args):
         self.scale_bar.update_scale()
+        self.sources.update_text()
         if self._bounds is not None:
             self.show_bounds(*self._bounds)
 
@@ -1686,7 +1719,9 @@ class MapPlotWidget(QtWidgets.QWidget):
         """Raster layers, shoreline and graticule for the current view."""
         self.update_rasters()
         self.stations.draw_names()
-        self.events.draw_names()        # and the names of the CSV layers
+        self.events.draw_names()        # and the names of the layers from files
+        for layer in self.file_layers:
+            layer.update_view()
         region = self.view_region()
         if region is None:
             return
@@ -1781,11 +1816,11 @@ class MapPlotWidget(QtWidgets.QWidget):
             self.update_units()
         for track in changed:
             track.redraw(self.projection)
-        new_csvs = [layer for layer in self.csvs if layer.changed]
-        for layer in new_csvs:
+        new_layers = [layer for layer in self.file_layers if layer.changed]
+        for layer in new_layers:
             layer.redraw()
-        if new_csvs:
-            self.draw_csv_names()
+        if new_layers:
+            self.draw_file_names()
         if self.stations.update() or changed:
             self.measure.refresh()
         self.events.update()
