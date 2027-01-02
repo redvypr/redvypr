@@ -106,3 +106,31 @@ If a file has an error, redvypr writes the reason to the console at the start.
 A package with several devices can be installed with pip. redvypr finds it if its name contains ``vypr``.
 Its ``__init__.py`` needs ``redvypr_devicemodule = True`` too and has to import the modules of the
 devices.
+
+The page in this documentation
+------------------------------
+
+Every device that is part of redvypr has a page in ``doc/source/devices``, named like its module, e.g. ``csv_writer.rst``.
+A missing page is written when the documentation is built, commit it with the device. Two directives read the code:
+
+.. code-block:: rst
+
+   CSV writer
+   ==========
+
+   .. redvypr-device:: csv_writer
+
+   Own text, pictures and further sections.
+
+   Settings
+   --------
+
+   .. redvypr-device-settings:: csv_writer
+
+``redvypr-device``
+   the ``description`` of ``DeviceBaseConfig`` and whether the device receives or sends data. With the option
+   ``:docstring:`` the text at the beginning of the module is used instead of the description.
+``redvypr-device-settings``
+   tables of ``DeviceCustomConfig`` with the types, the defaults and the ``description`` of each ``Field``
+
+Write own text between them, as on the page :doc:`devices/map_plot`. An existing page is never overwritten.

@@ -295,3 +295,8 @@ Smith, 1996, version 2.3.7, GNU Lesser General Public License). The resolutions 
 For finer coasts choose *GSHHG shoreline* in *Add layer*, *Download ...*. Without internet on this computer get the *binary
 files* (119 MB) from the GSHHG page elsewhere, unpack them and choose the folder with *Shoreline*, *Folder with higher resolutions ...*. The map then changes to a
 finer resolution when zooming in.
+
+Settings
+--------
+
+.. redvypr-device-settings:: map_plot
