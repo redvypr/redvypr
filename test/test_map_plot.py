@@ -184,7 +184,7 @@ def test_tracks(app, caplog):
     assert region.lon_min < 10 and region.lon_max > 10.3 and region.width < 3
     plot.clear_tracks()
     assert len(track.positions) == 0 and not track.marker.isVisible() and not plot.show_tracks()
-    plot.remove_track(plot.config.tracks[0])
+    plot.remove_layer(plot.config.tracks[0])
     assert [t.config.name for t in plot.tracks] == ['Track 2'] and track.line.scene() is None
 
 

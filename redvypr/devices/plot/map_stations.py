@@ -605,7 +605,7 @@ class StationTool(QtCore.QObject):
     def depth_at(self, lat, lon):
         """The water depth of the uppermost raster layer with a depth here, None without."""
         x, y = (float(v[0]) for v in self.map.projection.forward(lon, lat))
-        for layer in reversed(self.map.layers):
+        for layer in reversed(self.map.rasters):
             value = layer.value_at(x, y) if np.isfinite(x) else None
             if value is None:
                 continue

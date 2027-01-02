@@ -19,7 +19,7 @@ from redvypr import geodesy
 from redvypr.device import device_start_standard
 from redvypr.devices.plot import map_geography as geography
 from redvypr.devices.plot import map_raster as raster
-from redvypr.devices.plot import map_events, map_libraries, map_stations
+from redvypr.devices.plot import map_events, map_layers, map_libraries, map_stations
 from redvypr.devices.plot import map_tools as tools
 from redvypr.devices.plot.subscriptions import PlotSubscriptions
 from redvypr.live_values import find_positions, position_entry
@@ -36,11 +36,13 @@ logger.setLevel(logging.INFO)
 
 TRACK_COLORS = ('red', 'blue', 'darkorange', 'purple', 'green', 'black')
 SCALES = (('km', 'Kilometres'), ('nm', 'Nautical miles'), ('both', 'Both'), ('off', 'Off'))
-#: Order of the layers
-Z_OCEAN, Z_LAND, Z_RASTER, Z_CONTOUR, Z_SHORELINE, Z_GRATICULE, Z_TRACK, Z_POSITION = 0, 10, 20, 30, 40, 50, 60, 70
+#: Order of what is drawn. The rasters at the bottom of the list of the layers begin at Z_RASTER, all others at Z_TRACK
+Z_OCEAN, Z_LAND, Z_RASTER, Z_SHORELINE, Z_GRATICULE, Z_TRACK, Z_POSITION = 0, 10, 20, 40, 50, 60, 70
 
 
 class ConfigMapTrack(pydantic.BaseModel):
+    kind: typing.Literal['track'] = pydantic.Field(default='track')
+    visible: bool = pydantic.Field(default=True, description='Show the layer')
     name: str = pydantic.Field(default='Track', description='Name of the track, shown next to the position')
     lat_addr: RedvyprAddress = pydantic.Field(default=RedvyprAddress('lat'), description='Latitude [degrees, north is positive]')
     lon_addr: RedvyprAddress = pydantic.Field(default=RedvyprAddress('lon'), description='Longitude [degrees, east is positive], in the same packet as the latitude')
@@ -60,6 +62,7 @@ class ConfigMapTrack(pydantic.BaseModel):
 
 
 class ConfigMapRaster(pydantic.BaseModel):
+    kind: typing.Literal['raster'] = pydantic.Field(default='raster')
     name: str = pydantic.Field(default='Layer', description='Name of the layer')
     filename: str = pydantic.Field(default='', json_schema_extra={PROJECT_FILE: 'maps'},
                                    description='GeoTIFF, netCDF grid (GEBCO, EMODnet) or another format of GDAL')
@@ -120,8 +123,39 @@ class ConfigMapPlot(pydantic.BaseModel):
     station_library: str = pydantic.Field(default='', description='Active station library: new stations are saved there')
     event_library: str = pydantic.Field(default='', description='Library into which new events are saved, the choice of a device event counts first')
     station_libraries: typing.List[ConfigMapStationLibrary] = pydantic.Field(default_factory=list, description='Appearance of the stations of each library')
-    rasters: typing.List[ConfigMapRaster] = pydantic.Field(default_factory=list, description='Raster layers, the last one is on top')
-    tracks: typing.List[ConfigMapTrack] = pydantic.Field(default_factory=list)
+    show_layers: bool = pydantic.Field(default=False, description='Show the list of the layers beside the map')
+    layers: typing.List[typing.Union[ConfigMapTrack, ConfigMapRaster]] = pydantic.Field(
+        default_factory=list, description='Tracks and raster layers, the last one is on top')
+
+    @pydantic.model_validator(mode='before')
+    @classmethod
+    def _separate_lists(cls, data):
+        """Before 0.9.26 there were two lists, the tracks were above all rasters."""
+        if not isinstance(data, dict) or not ('rasters' in data or 'tracks' in data):
+            return data
+        data = dict(data)
+        old = [{'kind': kind, **entry} if isinstance(entry, dict) else entry
+               for key, kind in (('rasters', 'raster'), ('tracks', 'track')) for entry in data.pop(key, None) or []]
+        return {**data, 'layers': old + list(data.get('layers') or [])}
+
+    @property
+    def tracks(self) -> typing.Tuple[ConfigMapTrack, ...]:
+        """The tracks among the layers."""
+        return tuple(layer for layer in self.layers if layer.kind == 'track')
+
+    @property
+    def rasters(self) -> typing.Tuple[ConfigMapRaster, ...]:
+        """The raster layers among the layers."""
+        return tuple(layer for layer in self.layers if layer.kind == 'raster')
+
+    def add_layer(self, layer):
+        """A raster goes above the lowest rasters and below everything else, other layers on top."""
+        i = len(self.layers) if layer.kind != 'raster' else self.background_count()
+        self.layers.insert(i, layer)
+
+    def background_count(self) -> int:
+        """The number of rasters at the bottom. Shoreline and graticule are drawn above them, below all other layers."""
+        return next((i for i, layer in enumerate(self.layers) if layer.kind != 'raster'), len(self.layers))
 
 
 class DeviceBaseConfig(pydantic.BaseModel):
@@ -132,7 +166,7 @@ class DeviceBaseConfig(pydantic.BaseModel):
 
 
 class DeviceCustomConfig(ConfigMapPlot):
-    pass
+    show_layers: bool = pydantic.Field(default=True, description='Show the list of the layers beside the map')
 
 
 # Use the standard start function as the start function
@@ -232,10 +266,14 @@ class Track:
         self.points = pyqtgraph.ScatterPlotItem()
         self.marker = pyqtgraph.ScatterPlotItem()
         self.label = pyqtgraph.TextItem(anchor=(0, 1))
-        for item, z in ((self.line, Z_TRACK), (self.colored, Z_TRACK + 1), (self.points, Z_TRACK + 2),
-                        (self.marker, Z_POSITION), (self.label, Z_POSITION + 1)):
-            item.setZValue(z)
+        self.set_order(Z_TRACK, 0)
         self.apply_config()
+
+    def set_order(self, z, number):
+        """The latest position is always above all layers."""
+        for item, value in ((self.line, z), (self.colored, z + 0.002), (self.points, z + 0.004),
+                            (self.marker, Z_POSITION + number * 0.01), (self.label, Z_POSITION + 1 + number * 0.01)):
+            item.setZValue(value)
 
     @property
     def items(self):
@@ -434,6 +472,11 @@ class Track:
     def redraw(self, projection):
         self.changed = False
         config = self.config
+        if not config.visible:          # it goes on collecting positions
+            self.levels = None
+            for item in self.items:
+                item.setVisible(False)
+            return
         x, y, connect = np.empty(0), np.empty(0), np.empty(0, dtype=bool)
         if self.positions:
             x, y, connect = projection.line(*np.asarray(self.positions).T)
@@ -639,9 +682,11 @@ class RasterLayer:
         """The latest request has been shown."""
         return self.requested is self.shown
 
-    def set_order(self, number):
-        self.image.setZValue(Z_RASTER + number * 0.01)
-        self.lines.setZValue(Z_CONTOUR + number * 0.01)
+    def set_order(self, z):
+        self.image.setZValue(z)
+        self.lines.setZValue(z + 0.002)
+        for label in self.labels:
+            label.setZValue(z + 0.004)
 
     def needs(self, projection, view: raster.View) -> typing.Optional[raster.Request]:
         """The request for a view of the map, None if what has been requested is sufficient."""
@@ -690,7 +735,7 @@ class RasterLayer:
             font = label.textItem.font()
             font.setPointSizeF(max(6.0, font.pointSizeF() * 0.85))
             label.setFont(font)
-            label.setZValue(Z_CONTOUR + 1)
+            label.setZValue(self.image.zValue() + 0.004)
             self.labels.append(label)
             self.plotwidget.addItem(label, ignoreBounds=True)
         for label, (x, y, level) in zip(self.labels, labels):
@@ -896,11 +941,11 @@ class MapPlotWidget(QtWidgets.QWidget):
         self._subscriptions = PlotSubscriptions(redvypr_device)
         self.projection = None
         self.tracks = []            # Track, in the order of config.tracks
-        self.layers = []            # RasterLayer, in the order of config.rasters
+        self.rasters = []           # RasterLayer, in the order of config.rasters
         self.loader = raster.RasterLoader(self._raster_rendered)
         self.raster_done.connect(self.show_raster)
         self.warned = set()
-        self._units_updated = 0.0
+        self._units_updated = self._panel_updated = 0.0
         self._projection_key = None
         self._bounds = None         # the part of the map to be shown, until the user moves or zooms
         self._shoreline_key = None
@@ -949,7 +994,12 @@ class MapPlotWidget(QtWidgets.QWidget):
         row.addWidget(self.colorbar)
         self.track_colorbars = []       # one for each track with colors
         self.colorbar_layout = row
-        layout.addLayout(row, 1)
+        self.splitter = QtWidgets.QSplitter()
+        left = QtWidgets.QWidget()
+        row.setContentsMargins(0, 0, 0, 0)
+        left.setLayout(row)
+        self.splitter.addWidget(left)
+        layout.addWidget(self.splitter, 1)
         self.cursor_tool = tools.Cursor(self)
         self.measure = tools.MeasureTool(self)
         self.scale_bar = tools.ScaleBar(self)
@@ -964,7 +1014,16 @@ class MapPlotWidget(QtWidgets.QWidget):
         row.addWidget(self.status, 1)
         row.addWidget(self.stations.status)
         row.addWidget(self.events.buttons)
+        self.layers_button = QtWidgets.QToolButton(text='Layers', checkable=True)
+        self.layers_button.setToolTip('Show the list of the layers')
+        self.layers_button.clicked.connect(self.set_layers_shown)
+        row.addWidget(self.layers_button)
         layout.addLayout(row)
+        self.panel = map_layers.LayerPanel(self)
+        self.splitter.addWidget(self.panel)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setCollapsible(0, False)
+        self.splitter.setSizes([10000, 240])
         self.plotwidget.scene().sigMouseMoved.connect(self.mouse_moved)
         self.plotwidget.scene().sigMouseClicked.connect(self.mouse_clicked)
         self.shortcuts = []
@@ -987,40 +1046,15 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.events.fill_menu(menu)
         self.libraries.fill_menu(menu)
         menu.addSeparator()
-        menu.addAction('Add track ...').triggered.connect(self.add_track_dialog)
-        self.tracks_menu = menu.addMenu('Tracks')
-        self.tracks_menu.setEnabled(bool(self.config.tracks))
+        self.panel.fill_add_menu(menu.addMenu('Add layer'))
+        show = menu.addAction('Layers')
+        show.setCheckable(True)
+        show.setChecked(self.config.show_layers)
+        show.triggered.connect(self.set_layers_shown)
         self.follow_menu = menu.addMenu('Follow')
         self.follow_menu.setEnabled(bool(self.config.tracks))
         self._choices(self.follow_menu, [('', 'Off')] + [(t.name, t.name) for t in self.config.tracks],
                       self.config.follow, self.set_follow)
-        for track in self.config.tracks:
-            submenu = self.tracks_menu.addMenu(track.name)
-            submenu.addAction('Settings ...').triggered.connect(lambda _c=False, t=track: self.track_dialog(t))
-            submenu.addAction('Clear').triggered.connect(lambda _c=False, t=track: self.clear_tracks(t))
-            submenu.addAction('Remove').triggered.connect(lambda _c=False, t=track: self.remove_track(t))
-        if self.config.tracks:
-            self.tracks_menu.addSeparator()
-            self.tracks_menu.addAction('Clear all').triggered.connect(lambda _c=False: self.clear_tracks())
-        menu.addSeparator()
-        menu.addAction('Add raster layer (GeoTIFF, netCDF) ...').triggered.connect(self.add_raster_dialog)
-        self.layers_menu = menu.addMenu('Raster layers')
-        self.layers_menu.setEnabled(bool(self.config.rasters))
-        for i, config in reversed(list(enumerate(self.config.rasters))):        # the uppermost one first
-            submenu = self.layers_menu.addMenu(config.name)
-            show = submenu.addAction('Show')
-            show.setCheckable(True)
-            show.setChecked(config.visible)
-            show.triggered.connect(lambda on, c=config: self.set_raster_visible(c, on))
-            submenu.addAction('Settings ...').triggered.connect(lambda _c=False, c=config: self.raster_dialog(c))
-            submenu.addAction('Show its region').triggered.connect(lambda _c=False, c=config: self.show_raster_region(c))
-            up = submenu.addAction('Up')
-            up.setEnabled(i < len(self.config.rasters) - 1)
-            up.triggered.connect(lambda _c=False, c=config: self.move_raster(c, 1))
-            down = submenu.addAction('Down')
-            down.setEnabled(i > 0)
-            down.triggered.connect(lambda _c=False, c=config: self.move_raster(c, -1))
-            submenu.addAction('Remove').triggered.connect(lambda _c=False, c=config: self.remove_raster(c))
         menu.addSeparator()
         region = menu.addMenu('Region')
         region.addAction('Show region').triggered.connect(lambda _c=False: self.show_region())
@@ -1125,7 +1159,8 @@ class MapPlotWidget(QtWidgets.QWidget):
         for track in old.values():
             for item in track.items:
                 self.plotwidget.removeItem(item)
-        self._update_layers()
+        self._update_rasters()
+        self._update_order()
         addresses = []
         for track in config.tracks:
             addresses += [a for a in (track.lat_addr, track.lon_addr, track.heading_addr, track.value_addr) if a.datakey]
@@ -1157,6 +1192,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.redraw_timer.start(max(50, int(config.dt_update * 1000)))
         self.update_background()
         self.redraw_if_changed()
+        self.update_panel()
 
     def unsubscribe(self):
         """Removes the subscriptions of this plot (it is closed)."""
@@ -1218,7 +1254,7 @@ class MapPlotWidget(QtWidgets.QWidget):
             name = f'Track {n}'
         settings.setdefault('color', self.next_color())
         track = ConfigMapTrack(name=name, lat_addr=RedvyprAddress(lat_addr), lon_addr=RedvyprAddress(lon_addr), **settings)
-        self.config.tracks.append(track)
+        self.config.add_layer(track)
         self.applyConfig()
         return track
 
@@ -1227,11 +1263,58 @@ class MapPlotWidget(QtWidgets.QWidget):
         free = [c for c in TRACK_COLORS if qcolor(pydColor(c)).name() not in used]
         return pydColor(free[0] if free else TRACK_COLORS[len(used) % len(TRACK_COLORS)])
 
-    def remove_track(self, track: ConfigMapTrack):
-        self.config.tracks = [t for t in self.config.tracks if t is not track]
-        if self.config.follow == track.name:
+    # --- layers ---
+    def _update_order(self):
+        """The order of the layers in the configuration."""
+        items = {id(layer.config): layer for layer in self.tracks + self.rasters}
+        background = self.config.background_count()
+        for i, config in enumerate(self.config.layers):
+            z = (Z_RASTER if i < background else Z_TRACK) + i * 0.01
+            layer = items[id(config)]
+            if config.kind == 'track':
+                layer.set_order(z, i)
+            else:
+                layer.set_order(z)
+
+    def set_layers(self, layers: list):
+        """The layers in another order, or without some of them."""
+        self.config.layers = list(layers)
+        if self.config.follow not in [''] + [t.name for t in self.config.tracks]:
             self.config.follow = ''
         self.applyConfig()
+
+    def remove_layer(self, config):
+        self.set_layers([c for c in self.config.layers if c is not config])
+
+    def move_layer(self, config, by: int):
+        """1: one up, -1: one down."""
+        layers = list(self.config.layers)
+        i = next(i for i, c in enumerate(layers) if c is config)
+        layers.insert(max(0, i + by), layers.pop(i))
+        self.set_layers(layers)
+
+    def set_layer_visible(self, config, visible: bool):
+        config.visible = bool(visible)
+        self.applyConfig()
+
+    def show_layer(self, config):
+        """Moves the view to a layer."""
+        if config.kind == 'raster':
+            self.show_raster_region(config)
+        else:
+            self.show_tracks([track for track in self.tracks if track.config is config])
+
+    def layer_dialog(self, config):
+        {'track': self.track_dialog, 'raster': self.raster_dialog}[config.kind](config)
+
+    def set_layers_shown(self, shown: bool):
+        self.config.show_layers = bool(shown)
+        self.update_panel()
+
+    def update_panel(self):
+        self.panel.setVisible(self.config.show_layers)
+        self.layers_button.setChecked(self.config.show_layers)
+        self.panel.refresh()
 
     def clear_tracks(self, trackconfig=None):
         for track in self.tracks:
@@ -1240,10 +1323,10 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.redraw_if_changed()
 
     # --- raster layers ---
-    def _update_layers(self):
-        """The layers of the configuration, the ones that stay keep their picture."""
-        old = {id(layer.config): layer for layer in self.layers}
-        self.layers = []
+    def _update_rasters(self):
+        """The raster layers of the configuration, the ones that stay keep their picture."""
+        old = {id(layer.config): layer for layer in self.rasters}
+        self.rasters = []
         for config in self.config.rasters:
             layer = old.pop(id(config), None)
             if layer is None:       # the configuration was replaced by a changed copy
@@ -1257,9 +1340,8 @@ class MapPlotWidget(QtWidgets.QWidget):
             if layer.requested is not None and (layer.requested.source != layer.source or layer.error):
                 layer.requested, layer.error = None, ''      # try again
                 layer.clear()
-            layer.set_order(len(self.layers))
             layer.update_appearance()
-            self.layers.append(layer)
+            self.rasters.append(layer)
         for layer in old.values():
             self.loader.cancel(layer)
             layer.remove()
@@ -1268,31 +1350,16 @@ class MapPlotWidget(QtWidgets.QWidget):
     def add_raster(self, filename, name='', **settings) -> ConfigMapRaster:
         config = ConfigMapRaster(filename=str(filename), name=name or os.path.splitext(os.path.basename(filename))[0],
                                  **settings)
-        self.config.rasters.append(config)
+        self.config.add_layer(config)
         self.applyConfig()
         return config
-
-    def remove_raster(self, config: ConfigMapRaster):
-        self.config.rasters = [c for c in self.config.rasters if c is not config]
-        self.applyConfig()
-
-    def move_raster(self, config: ConfigMapRaster, by: int):
-        """1: one up, -1: one down."""
-        rasters = self.config.rasters
-        i = next(i for i, c in enumerate(rasters) if c is config)
-        rasters.insert(max(0, i + by), rasters.pop(i))
-        self.applyConfig()
-
-    def set_raster_visible(self, config: ConfigMapRaster, visible: bool):
-        config.visible = bool(visible)
-        self.applyConfig()
 
     def show_raster_region(self, config: ConfigMapRaster):
         """
         Shows the whole file. It becomes the region of the map if it is outside of the projection, or
         so far away from the centre that an automatic projection would distort it.
         """
-        for layer in self.layers:
+        for layer in self.rasters:
             if layer.config is config:
                 try:
                     region = layer.rendered.region if layer.rendered is not None else None
@@ -1320,7 +1387,7 @@ class MapPlotWidget(QtWidgets.QWidget):
             return
         factor = min(1.0, 2000 / max(width, height))
         view = raster.View(x0, x1, y0, y1, max(10, int(width * factor)), max(10, int(height * factor)))
-        for layer in self.layers:
+        for layer in self.rasters:
             if not layer.config.visible or layer.error:
                 continue
             request = layer.needs(self.projection, view)
@@ -1336,7 +1403,7 @@ class MapPlotWidget(QtWidgets.QWidget):
             pass
 
     def show_raster(self, layer, request, result):
-        if layer not in self.layers or request.projection is not self.projection or request.source != layer.source:
+        if layer not in self.rasters or request.projection is not self.projection or request.source != layer.source:
             return
         if isinstance(result, Exception):
             layer.error = str(result)
@@ -1347,6 +1414,7 @@ class MapPlotWidget(QtWidgets.QWidget):
             layer.show(result)
             layer.shown = request
         self.update_colorbar()
+        self.panel.refresh()
         self.cursor_tool.redraw()       # it shows the values of the layers
 
     def update_track_colorbars(self):
@@ -1373,7 +1441,7 @@ class MapPlotWidget(QtWidgets.QWidget):
                 logger.debug('no unit', exc_info=True)
 
     def update_colorbar(self):
-        for layer in reversed(self.layers):
+        for layer in reversed(self.rasters):
             rendered, config = layer.rendered, layer.config
             if config.visible and config.show_image and rendered is not None and rendered.levels is not None:
                 if self.config.show_colorbar:
@@ -1392,7 +1460,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         if filename:
             config = ConfigMapRaster(filename=filename, name=os.path.splitext(os.path.basename(filename))[0])
             if RasterDialog(config, self, 'Add raster layer').exec():
-                self.config.rasters.append(config)
+                self.config.add_layer(config)
                 self.applyConfig()
 
     def raster_dialog(self, config: ConfigMapRaster):
@@ -1404,7 +1472,7 @@ class MapPlotWidget(QtWidgets.QWidget):
                                 lat_addr=RedvyprAddress(''), lon_addr=RedvyprAddress(''))
         dialog = TrackDialog(config, self.redvypr, self.device, self, 'Add track')
         if dialog.exec():
-            self.config.tracks.append(config)
+            self.config.add_layer(config)
             self.applyConfig()
 
     def track_dialog(self, track: ConfigMapTrack):
@@ -1454,7 +1522,7 @@ class MapPlotWidget(QtWidgets.QWidget):
 
     def layer_values(self, x, y) -> list:
         """The values of the raster layers at a point of the map as text, the uppermost one first."""
-        values = [(layer.config.name, layer.value_at(x, y)) for layer in reversed(self.layers)]
+        values = [(layer.config.name, layer.value_at(x, y)) for layer in reversed(self.rasters)]
         return [f'{name}: {value:.4g}' for name, value in values if value is not None]
 
     def mouse_moved(self, position):
@@ -1512,7 +1580,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         def of_track(track):
             position = track.last_position
             return None if position is None else (position[1], position[0])
-        targets = [(track.config.name, lambda t=track: of_track(t)) for track in self.tracks]
+        targets = [(track.config.name, lambda t=track: of_track(t)) for track in self.tracks if track.config.visible]
         return targets + [('Cursor', lambda: self.cursor_tool.position)]
 
     def tool_point(self, x, y):
@@ -1578,8 +1646,10 @@ class MapPlotWidget(QtWidgets.QWidget):
     def show_region(self):
         self.show_bounds(*self.projection.region_bounds(self.projection.region))
 
-    def show_tracks(self):
-        found = [projected for track in self.tracks if track.positions
+    def show_tracks(self, tracks=None):
+        """Moves the view to these tracks, default all which are shown."""
+        tracks = [t for t in self.tracks if t.config.visible] if tracks is None else tracks
+        found = [projected for track in tracks if track.positions
                  for projected in [np.asarray(self.projection.forward(*np.asarray(track.positions).T))]]
         if found:
             x, y = np.concatenate(found, axis=1)
@@ -1719,6 +1789,9 @@ class MapPlotWidget(QtWidgets.QWidget):
         if self.stations.update() or changed:
             self.measure.refresh()
         self.events.update()
+        if time.monotonic() - self._panel_updated > 2:      # e.g. other libraries
+            self._panel_updated = time.monotonic()
+            self.panel.refresh()
         self.events.mark_tracks(bool(changed))
         self.update_track_colorbars()
         if changed and self.config.follow:

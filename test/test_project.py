@@ -121,7 +121,7 @@ def test_project_from_the_present_state(r, tmp_path, start_folder):
     (start_folder / 'grid.tif').write_bytes(b'')
     r.add_device(devicemodulename=MAP, custom_config=None)
     config = r.devices[-1]['device'].custom_config
-    config.rasters.append(map_plot.ConfigMapRaster(filename='grid.tif'))
+    config.add_layer(map_plot.ConfigMapRaster(filename='grid.tif'))
     for _ in range(2):
         r.add_device(devicemodulename=SQLITE)
     other = str(tmp_path / 'elsewhere' / 'x.sqlite')

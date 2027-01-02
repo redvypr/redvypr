@@ -182,7 +182,7 @@ def wait(app, plot, seconds=15):
     end = time.time() + seconds
     while time.time() < end:
         app.processEvents()
-        layers = [layer for layer in plot.layers if layer.config.visible]
+        layers = [layer for layer in plot.rasters if layer.config.visible]
         if not plot.view_timer.isActive() and all(
                 layer.error or (layer.rendered is not None and layer.rendered.view == layer.requested.view
                                 and layer.settled) for layer in layers):
@@ -204,7 +204,7 @@ def plot(app):
 def test_layer(app, plot, files):
     config = plot.add_raster(files['degrees'], contours='auto')
     wait(app, plot)
-    layer = plot.layers[0]
+    layer = plot.rasters[0]
     assert config.name == 'degrees' and layer.image.isVisible() and layer.labels and not plot.colorbar.isHidden()
     assert plot.colorbar.ticks()
     x, y = (float(v[0]) for v in plot.projection.forward(15, 56))
@@ -226,10 +226,10 @@ def test_layer(app, plot, files):
     wait(app, plot)
     x, y = (float(v[0]) for v in plot.projection.forward(14, 55))
     assert layer.value_at(x, y) == pytest.approx(-113, abs=1)
-    plot.set_raster_visible(config, False)
+    plot.set_layer_visible(config, False)
     assert not layer.image.isVisible() and plot.colorbar.isHidden() and not layer.labels
-    plot.remove_raster(config)
-    assert plot.layers == [] and layer.image.scene() is None
+    plot.remove_layer(config)
+    assert plot.rasters == [] and layer.image.scene() is None
 
 
 def test_several_layers(app, plot, files, caplog):
@@ -237,30 +237,31 @@ def test_several_layers(app, plot, files, caplog):
     upper = plot.add_raster(files['rgb'], 'Picture', opacity=.5)
     bad = plot.add_raster(files['no_crs'], 'Bad')
     wait(app, plot)
-    assert [layer.config.name for layer in plot.layers] == ['World', 'Picture', 'Bad']
-    assert 'coordinate system' in plot.layers[2].error and not plot.layers[2].image.isVisible()
+    assert [layer.config.name for layer in plot.rasters] == ['World', 'Picture', 'Bad']
+    assert 'coordinate system' in plot.rasters[2].error and not plot.rasters[2].image.isVisible()
     assert len([r for r in caplog.records if 'Bad' in r.getMessage()]) == 1
-    assert plot.layers[1].image.zValue() > plot.layers[0].image.zValue()
+    assert plot.rasters[1].image.zValue() > plot.rasters[0].image.zValue()
     assert plot.colorbar.title == 'World'       # a picture has no values
-    plot.move_raster(lower, 1)
-    assert plot.config.rasters == [upper, lower, bad]
-    assert plot.layers[1].config is lower and plot.layers[1].image.zValue() > plot.layers[0].image.zValue()
+    plot.move_layer(lower, 1)
+    assert plot.config.layers == [upper, lower, bad]
+    assert plot.rasters[1].config is lower and plot.rasters[1].image.zValue() > plot.rasters[0].image.zValue()
     # corrected in the settings
     bad.crs = '32633'
     plot.applyConfig()
     wait(app, plot)
-    assert not plot.layers[2].error and plot.layers[2].image.isVisible()
+    assert not plot.rasters[2].error and plot.rasters[2].image.isVisible()
     # a changed copy of the configuration keeps the pictures
-    layers = plot.layers
+    layers = plot.rasters
     plot.config = plot.config.model_copy(deep=True)
     plot.applyConfig()
-    assert plot.layers == layers and layers[0].config is plot.config.rasters[0]
+    assert plot.rasters == layers and layers[0].config is plot.config.rasters[0]
     plot.set_region(100, 110, 0, 10)
     plot.show_raster_region(plot.config.rasters[0])
     region = plot.view_region()
     assert region.lon_min < 12 and region.lon_max > 18 and region.width < 40
     plot.fill_menu()
-    assert [a.text() for a in plot.layers_menu.actions()] == ['Bad', 'World', 'Picture']
+    plot.set_layers_shown(True)
+    assert [plot.panel.list.item(i).text() for i in range(3)] == ['Bad', 'World', 'Picture']
 
 
 def test_loader_latest_request_and_stop(files):
@@ -333,7 +334,7 @@ def test_dashboard_save_and_load(app, files, tmp_path):
                                config=redvypr.redvypr.merge_configuration([path]))
     again = [d['device'] for d in loaded.redvypr_widget.redvypr.devices][-1].redvyprdevicewidget.plot_widgets['Map 1']
     assert again.config.rasters[0].model_dump() == plot.config.rasters[0].model_dump()
-    assert again.config.rasters[0].valid_max == 0 and len(again.layers) == 1
+    assert again.config.rasters[0].valid_max == 0 and len(again.rasters) == 1
     plot.resize(400, 300)
     plot.update_rasters()
     thread = plot.loader._thread
@@ -350,4 +351,4 @@ def test_without_rasterio(app, plot, files, monkeypatch):
     assert not raster.available()
     plot.add_raster(files['degrees'])
     wait(app, plot)
-    assert 'pip install redvypr[map]' in plot.layers[0].error and 'pip install' in plot.status.text()
+    assert 'pip install redvypr[map]' in plot.rasters[0].error and 'pip install' in plot.status.text()

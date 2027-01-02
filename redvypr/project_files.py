@@ -143,10 +143,10 @@ def _of_device(device) -> list:
             path_now = os.path.abspath(path)
             entry = FileEntry(KIND_OF_FOLDER.get(folder, OTHER), getattr(model, 'name', '') or os.path.basename(path_now),
                               path_now, f'{device.name} reads', _state(path_now), set_path=set_path, folder=folder)
-            rasters = next((c.rasters for c in _map_configs(device) if any(r is model for r in c.rasters)), None)
-            if rasters is not None:
-                def remove(model=model, rasters=rasters):
-                    rasters[:] = [r for r in rasters if r is not model]
+            layers = next((c.layers for c in _map_configs(device) if any(x is model for x in c.layers)), None)
+            if layers is not None:
+                def remove(model=model, layers=layers):
+                    layers[:] = [x for x in layers if x is not model]
                     config_changed(device)
                 entry.remove = remove
             out.append(entry)
@@ -170,7 +170,7 @@ def _map_configs(device) -> list:
     """The configurations of the maps of a device (a map or a dashboard)."""
     def find(value):
         if isinstance(value, pydantic.BaseModel):
-            if 'rasters' in type(value).model_fields:
+            if {'layers', 'projection'} <= set(type(value).model_fields):
                 yield value
             else:
                 for name in type(value).model_fields:
@@ -395,6 +395,6 @@ def add_map(path: str, device, config, redvypr_instance=None, copy: bool = False
                     copy_path(a, b, progress)
         path = target
     layer = ConfigMapRaster(filename=path, name=os.path.splitext(os.path.basename(path))[0])
-    config.rasters.append(layer)
+    config.add_layer(layer)
     config_changed(device)
     return layer

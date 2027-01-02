@@ -77,7 +77,7 @@ def test_everything_and_the_folder_alone_is_enough(r, outside, tmp_path, monkeyp
     r.add_device(devicemodulename=MAP)
     config = r.devices[-1]['device'].custom_config
     from redvypr.devices.plot.map_plot import ConfigMapRaster, ConfigMapStationLibrary
-    config.rasters += [ConfigMapRaster(filename=str(outside / 'depth.tif'), name=n) for n in ('deep', 'shallow')]
+    config.layers += [ConfigMapRaster(filename=str(outside / 'depth.tif'), name=n) for n in ('deep', 'shallow')]
     config.station_library = library
     config.station_libraries.append(ConfigMapStationLibrary(path=library, visible=False))
     r.add_device(devicemodulename=READER)

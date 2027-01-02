@@ -11,10 +11,26 @@ hold maps as well (*Add ...*, *Map*).
 All functions are in the menu of the map (right click). The mouse wheel zooms, dragging moves the map.
 The position of the mouse is shown below the map.
 
+Layers
+------
+
+The list beside the map shows everything that is drawn, like the layers of a GIS. It is shown and hidden with *Layers* below
+the map or in the menu.
+
+- *Add layer* adds a track, a GeoTIFF or netCDF grid, or loads a library of stations. Files stay where they are, the
+  configuration contains their path.
+- The check box shows and hides a layer. A hidden track goes on collecting positions.
+- The upper layers cover the lower ones. Drag them or use the arrows to change the order. New rasters are put below the tracks.
+- A double click opens the settings. A right click has *Zoom to layer* and *Remove*, for a track also *Follow* and *Clear*.
+- A warning sign shows that a file could not be read, the reason is shown when the mouse is over it.
+
+The second list has what keeps its place: stations of each library and events above the layers, graticule and shoreline
+above the rasters at the bottom of the list. The latest position of a track is always above everything.
+
 Tracks
 ------
 
-*Add track ...* adds the positions of a device. *Positions received* lists all devices which have sent a
+*Add layer*, *Track ...* adds the positions of a device. *Positions received* lists all devices which have sent a
 latitude and a longitude, e.g. the ``nmea_parser``. Any other datastreams can be entered as an
 address (see :doc:`addresses`):
 
@@ -182,8 +198,7 @@ Raster layers need the package rasterio, which is not installed with redvypr by 
 
    pip install redvypr[map]
 
-*Add raster layer (GeoTIFF, netCDF) ...* adds a file, several layers can be put on top of each other
-(*Raster layers*, *Up* and *Down*). The files can have any coordinate system:
+*Add layer*, *GeoTIFF or netCDF grid ...* adds a file. The files can have any coordinate system:
 
 - **GeoTIFF** with values (heights, depths) or as a colored picture, e.g. a nautical chart
 - **netCDF grids** like `GEBCO <https://www.gebco.net>`_ or `EMODnet bathymetry

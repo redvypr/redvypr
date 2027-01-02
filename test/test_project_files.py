@@ -210,7 +210,7 @@ def test_maps(r, outside):
     found = entries(r, project_files.MAP)
     assert [e.used_by for e in found] == ['map_plot reads'] * 2 and inside(r, found[0].path) == 'maps/depth.tif'
     found[0].remove()
-    assert config.rasters == [linked]
+    assert config.layers == [linked]
     entry(r, 'depth').set_path(str(outside / 'new.tif'))
     assert linked.filename == str(outside / 'new.tif') and entry(r, 'depth').missing
 
@@ -307,6 +307,6 @@ def test_menu_window_of_a_dashboard_map(app, outside, tmp_path, monkeypatch):
     monkeypatch.setattr(QtWidgets.QFileDialog, 'getOpenFileNames', lambda *a, **k: ([str(outside / 'depth.tif')], ''))
     files.add_map()
     mapplot = next(iter(board.plot_widgets.values()))
-    assert [layer.config.name for layer in mapplot.layers] == ['depth']
+    assert [layer.config.name for layer in mapplot.rasters] == ['depth']
     assert main.redvypr_widget.open_files() is files
     assert main.redvypr_widget.devicetabs.currentWidget() is main.redvypr_widget.project_widget

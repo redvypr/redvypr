@@ -288,7 +288,7 @@ def sail(plot, track, times, lats, device=None):
 
 
 def add_ship(plot, name):
-    plot.config.tracks.append(map_plot.ConfigMapTrack(name=name, lat_addr=f"lat @ d:'{name}'", lon_addr=f"lon @ d:'{name}'"))
+    plot.config.add_layer(map_plot.ConfigMapTrack(name=name, lat_addr=f"lat @ d:'{name}'", lon_addr=f"lon @ d:'{name}'"))
     plot.applyConfig()
     return plot.tracks[-1]
 
@@ -393,7 +393,7 @@ def test_measurement_is_marked_on_the_track(r, plot):
     plot.redraw_if_changed()
     x, y = done.getData()
     assert (x[0], y[0]) == pytest.approx(at(plot, 54.2, 12))
-    plot.remove_track(plot.config.tracks[0])            # the other ship did not measure
+    plot.remove_layer(plot.config.tracks[0])            # the other ship did not measure
     assert found() == [other]
     plot.redraw_if_changed()
     assert not done.isVisible()

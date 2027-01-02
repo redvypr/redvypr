@@ -28,6 +28,9 @@ redvypr changelog
   with SQLite), and *Database ...* in the list of events, which moves the existing ones. Events are saved there at once,
   also while nothing is recorded. Stations, sensors and calibrations stay in the libraries (`redvypr.events.use_database`).
 - Map: scale bar in kilometres or nautical miles.
+- Map: list of the layers beside the map. Tracks and rasters are in one list with a free order, a check box and *Add layer*,
+  stations, events, graticule and shoreline can be switched on and off there. The menus *Tracks* and *Raster layers* are
+  gone. In the configuration `layers` replaces `tracks` and `rasters`, old ones are converted when they are loaded.
 - Replay of a part of a SQLite database: the packets are found with the index instead of reading the whole table.
 ### Fixed
 - SQLite writer: a new file, made every hour by default, had no metadata until they changed again.

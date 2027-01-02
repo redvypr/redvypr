@@ -22,6 +22,19 @@ CONTENTS = {'Stations and events': ([STATION, EVENT], 'stations_events.yaml'),
             'Only events': ([EVENT], 'events.yaml')}
 
 
+def action(target, text, function, enabled=True):
+    a = target.addAction(text)
+    a.setEnabled(enabled)
+    a.triggered.connect(lambda _c=False: function())
+
+
+def check(target, text, value, function):
+    a = target.addAction(text)
+    a.setCheckable(True)
+    a.setChecked(value)
+    a.triggered.connect(lambda on: function(on))
+
+
 class LibraryTool:
     """The libraries of one map."""
 
@@ -119,17 +132,6 @@ class LibraryTool:
     def fill_menu(self, menu):
         if self.redvypr is None:
             return
-
-        def action(target, text, function, enabled=True):
-            a = target.addAction(text)
-            a.setEnabled(enabled)
-            a.triggered.connect(lambda _c=False: function())
-
-        def check(target, text, value, function):
-            a = target.addAction(text)
-            a.setCheckable(True)
-            a.setChecked(value)
-            a.triggered.connect(lambda on: function(on))
         sub = self.menu = menu.addMenu('Libraries')
         unsaved = self.unsaved()
         action(sub, 'New library ...', self.create_dialog)
@@ -150,14 +152,15 @@ class LibraryTool:
                 action(library, f'Only for: {", ".join(metadata_sources.library_itemtypes(path) or [])}', lambda: None, False)
             library.addSeparator()
             if path in self.map.stations.libraries() or self.map.stations.names_in(path):
-                self._station_actions(library, path, action, check)
+                self.fill_station_menu(library, path)
                 library.addSeparator()
             action(library, 'Save', lambda p=path: self.map.stations.save_library(p), bool(n))
             action(library, 'Unload', lambda p=path: self.unload_dialog(p))
         if self.map.stations.names_in(None):
-            self._station_actions(sub.addMenu(NO_LIBRARY), None, action, check)
+            self.fill_station_menu(sub.addMenu(NO_LIBRARY), None)
 
-    def _station_actions(self, menu, path, action, check):
+    def fill_station_menu(self, menu, path):
+        """The stations of a library on the map."""
         tool = self.map.stations
         check(menu, 'Show stations', tool.style(path).visible, lambda on: tool.set_library_visible(path, on))
         action(menu, 'Color of the stations ...', lambda: tool.color_dialog(path))

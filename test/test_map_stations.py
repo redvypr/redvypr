@@ -199,13 +199,13 @@ def test_menu(app, plot, tmp_path):
 
 def test_depth_from_a_raster(app, plot):
     layer = types.SimpleNamespace(value_at=lambda x, y: -45.04, config=types.SimpleNamespace(variable='', name='GEBCO'))
-    plot.layers = [layer]
+    plot.rasters = [layer]
     assert plot.stations.depth_at(55, 11) == 45
     layer.value_at = lambda x, y: 12.0
     assert plot.stations.depth_at(55, 11) is None       # land
     layer.config.variable = 'depth'
     assert plot.stations.depth_at(55, 11) == 12
-    plot.layers = []
+    plot.rasters = []
 
 
 def test_list(app, plot, r, tmp_path):

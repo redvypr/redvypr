@@ -274,7 +274,7 @@ class EventTool(QtCore.QObject):
         The tracks whose position is a datastream of the measurement, else the one of its ship. The only track, if
         the measurement says nothing about its position.
         """
-        tracks, used = self.map.tracks, [str(a) for a in (measurement.datastreams or {}).values()]
+        tracks, used = [t for t in self.map.tracks if t.config.visible], [str(a) for a in (measurement.datastreams or {}).values()]
         found = [t for t in tracks if any(live_values.same_stream(t.config.lat_addr, a) for a in used)]
         if found or live_values.find_positions(used):
             return found
