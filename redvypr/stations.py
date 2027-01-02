@@ -149,12 +149,17 @@ class CsvStation(typing.NamedTuple):
     error: str = ''
 
 
-def read_text(path) -> str:
-    """Text of a file in UTF-8 (also with BOM), UTF-16 or, if this fails, Windows-1252."""
+def read_text(path, size: typing.Optional[int] = None) -> str:
+    """
+    Text of a file in UTF-8 (also with BOM), UTF-16 or, if this fails, Windows-1252. size: only the whole lines of the
+    first bytes.
+    """
     with open(path, 'rb') as f:
-        data = f.read()
+        data = f.read(size)
+        if size is not None and f.read(1) and b'\n' in data:
+            data = data[:data.rindex(b'\n')]
     if data[:2] in (b'\xff\xfe', b'\xfe\xff'):
-        return data.decode('utf-16')
+        return data.decode('utf-16', errors='strict' if size is None else 'ignore')
     try:
         return data.decode('utf-8-sig')
     except UnicodeDecodeError:

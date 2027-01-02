@@ -1,7 +1,7 @@
 """
 Map with shorelines, graticule, raster layers and the tracks of positions, live from datastreams.
 
-The projections and shorelines are in map_geography, the raster layers in map_raster.
+The projections and shorelines are in map_geography, the raster layers in map_raster, the list of the layers in map_layers.
 """
 import collections
 import logging
@@ -21,6 +21,8 @@ from redvypr.devices.plot import map_geography as geography
 from redvypr.devices.plot import map_raster as raster
 from redvypr.devices.plot import map_events, map_layers, map_libraries, map_stations
 from redvypr.devices.plot import map_tools as tools
+from redvypr.devices.plot.map_csv import ConfigMapCsv, CsvDialog, CsvLayer
+from redvypr.devices.plot.map_path import PathItems, qcolor
 from redvypr.devices.plot.subscriptions import PlotSubscriptions
 from redvypr.live_values import find_positions, position_entry
 from redvypr.project import PROJECT_FILE
@@ -124,8 +126,8 @@ class ConfigMapPlot(pydantic.BaseModel):
     event_library: str = pydantic.Field(default='', description='Library into which new events are saved, the choice of a device event counts first')
     station_libraries: typing.List[ConfigMapStationLibrary] = pydantic.Field(default_factory=list, description='Appearance of the stations of each library')
     show_layers: bool = pydantic.Field(default=False, description='Show the list of the layers beside the map')
-    layers: typing.List[typing.Union[ConfigMapTrack, ConfigMapRaster]] = pydantic.Field(
-        default_factory=list, description='Tracks and raster layers, the last one is on top')
+    layers: typing.List[typing.Union[ConfigMapTrack, ConfigMapRaster, ConfigMapCsv]] = pydantic.Field(
+        default_factory=list, description='Tracks, raster layers and CSV files, the last one is on top')
 
     @pydantic.model_validator(mode='before')
     @classmethod
@@ -173,10 +175,6 @@ class DeviceCustomConfig(ConfigMapPlot):
 start = device_start_standard
 
 
-def qcolor(color) -> QtGui.QColor:
-    return QtGui.QColor(*color.as_rgb_tuple(alpha=False))
-
-
 class MapAxis(pyqtgraph.AxisItem):
     """Border of the map with the longitudes or latitudes of the graticule."""
 
@@ -206,46 +204,12 @@ def packet_times(data, n) -> list:
     return [received] * n
 
 
-class ColoredLine(pyqtgraph.GraphicsObject):
-    """A line whose parts have different colors: one path for each color."""
-
-    def __init__(self):
-        super().__init__()
-        self.parts = []
-        self.width = 1.0
-        self.bounds = QtCore.QRectF()
-
-    def set_data(self, x, y, connect, colors, table, width):
-        """The part from the point i to i + 1 has the color table[colors[i + 1]], negative: no color."""
-        self.prepareGeometryChange()
-        self.parts, self.bounds, self.width = [], QtCore.QRectF(), width
-        ends = np.nonzero(connect[:-1])[0] + 1
-        ends = ends[colors[ends] >= 0]
-        for color in np.unique(colors[ends]):
-            i = np.repeat(ends[colors[ends] == color], 2)
-            i[::2] -= 1
-            path = pyqtgraph.arrayToQPath(x[i], y[i], 'pairs', finiteCheck=False)
-            self.parts.append((pyqtgraph.mkPen(table[color], width=width), path))
-            self.bounds |= path.controlPointRect()
-        self.update()
-
-    def boundingRect(self):
-        size = self.pixelVectors()
-        margin = (self.width + 2) * max([abs(v.x()) + abs(v.y()) for v in size if v is not None] or [0])
-        return self.bounds.adjusted(-margin, -margin, margin, margin)
-
-    def paint(self, painter, *_args):
-        for pen, path in self.parts:
-            painter.setPen(pen)
-            painter.drawPath(path)
-
-
-class Track:
+class Track(PathItems):
     """The positions of one track, their measured values and the items which show them."""
-    COLORS = 64
     TIME, VALUE, DISTANCE = 0, 1, 2     # entries of a sample
 
     def __init__(self, config: ConfigMapTrack):
+        super().__init__()
         self.config = config
         self.positions = collections.deque(maxlen=config.buffersize)    # (lon, lat)
         # For each position: time, value and the time between both [s]
@@ -253,17 +217,12 @@ class Track:
         self._open = collections.deque(maxlen=config.buffersize)        # samples a value can still arrive for
         self._values = collections.deque(maxlen=100000)                 # (time, value) not yet used
         self.last_value = None
-        self.levels = None
         self.unit = ''
         self.heading = None
         self.rejected = 0
         self.changed = True
-        self.projected = np.empty(0), np.empty(0), np.empty(0, dtype=bool)      # x, y, connect of the positions
         self.key = None
         self.value_key = None
-        self.line = pyqtgraph.PlotCurveItem()
-        self.colored = ColoredLine()
-        self.points = pyqtgraph.ScatterPlotItem()
         self.marker = pyqtgraph.ScatterPlotItem()
         self.label = pyqtgraph.TextItem(anchor=(0, 1))
         self.set_order(Z_TRACK, 0)
@@ -271,13 +230,17 @@ class Track:
 
     def set_order(self, z, number):
         """The latest position is always above all layers."""
-        for item, value in ((self.line, z), (self.colored, z + 0.002), (self.points, z + 0.004),
-                            (self.marker, Z_POSITION + number * 0.01), (self.label, Z_POSITION + 1 + number * 0.01)):
-            item.setZValue(value)
+        self.set_path_order(z)
+        self.marker.setZValue(Z_POSITION + number * 0.01)
+        self.label.setZValue(Z_POSITION + 1 + number * 0.01)
 
     @property
     def items(self):
         return self.line, self.colored, self.points, self.marker, self.label
+
+    @property
+    def value_name(self) -> str:
+        return f'{self.config.value_addr.datakey}' + (f' [{self.unit}]' if self.unit else '')
 
     @staticmethod
     def key_of(config) -> tuple:
@@ -297,10 +260,7 @@ class Track:
             self.positions = collections.deque(self.positions, maxlen=config.buffersize)
             self.samples = collections.deque(self.samples, maxlen=config.buffersize)
             self._open = collections.deque(self._open, maxlen=config.buffersize)
-        color = qcolor(config.color)
-        self.line.setPen(pyqtgraph.mkPen(color, width=config.linewidth))
-        self.points.setBrush(pyqtgraph.mkBrush(color))
-        self.points.setPen(None)
+        self.set_path_color()
         self.changed = True
 
     def clear(self):
@@ -453,21 +413,7 @@ class Track:
         return None
 
     def _colors(self) -> np.ndarray:
-        """Number of the color of each position, -1: no value. Sets the levels."""
-        config = self.config
-        values = self.values
-        ok = np.isfinite(values)
-        self.levels = None
-        colors = np.full(len(values), -1)
-        if ok.any():
-            low, high = (float(values[ok].min()), float(values[ok].max())) if config.level_auto else \
-                sorted((config.level_min, config.level_max))
-            if high <= low:
-                low, high = low - 0.5, high + 0.5
-            self.levels = low, high
-            position = np.clip(raster.color_position(config.colormap, values[ok], low, high), 0, 1)
-            colors[ok] = np.rint(position * (self.COLORS - 1)).astype(int)
-        return colors
+        return self.value_colors(self.values)
 
     def redraw(self, projection):
         self.changed = False
@@ -477,38 +423,12 @@ class Track:
             for item in self.items:
                 item.setVisible(False)
             return
-        x, y, connect = np.empty(0), np.empty(0), np.empty(0, dtype=bool)
-        if self.positions:
-            x, y, connect = projection.line(*np.asarray(self.positions).T)
-        self.projected = x, y, connect
-        ok = np.isfinite(x)
-        colors, table, self.levels = None, None, None
+        values = None
         if config.value_addr.datakey:
             self.match_values()
-            colors = self._colors()
-            table = raster.lookup_table(config.colormap)
-            table = table[np.linspace(0, len(table) - 1, self.COLORS).astype(int)]
-        if config.linewidth > 0 and connect.any():
-            # The points outside are not connected with anything, their coordinates do not matter
-            x_line, y_line = np.where(ok, x, x[ok][0]), np.where(ok, y, y[ok][0])
-            plain = connect
-            if colors is not None:
-                self.colored.set_data(x_line, y_line, connect, colors, table, config.linewidth)
-                plain = connect.copy()      # without a value: color of the track
-                plain[:-1] &= colors[1:] < 0
-            self.colored.setVisible(colors is not None)
-            self.line.setData(x_line, y_line, connect=plain)
-            self.line.setVisible(bool(plain.any()))
-        else:
-            self.line.setVisible(False)
-            self.colored.setVisible(False)
-        if config.pointsize > 0:
-            if colors is None:
-                self.points.setData(x[ok], y[ok], size=config.pointsize)
-            else:
-                brushes = np.array([pyqtgraph.mkBrush(c) for c in table] + [pyqtgraph.mkBrush(qcolor(config.color))])
-                self.points.setData(x[ok], y[ok], size=config.pointsize, brush=brushes[colors[ok]])
-        self.points.setVisible(config.pointsize > 0)
+            values = self.values
+        lon, lat = np.asarray(self.positions, dtype=float).reshape(-1, 2).T
+        self.draw_path(projection, lon, lat, values)
         position = self.last_position
         px, py = projection.forward(*position) if position is not None else (np.array([np.nan]),) * 2
         there = bool(np.isfinite(px[0]))
@@ -932,6 +852,7 @@ class RegionDialog(QtWidgets.QDialog):
 
 class MapPlotWidget(QtWidgets.QWidget):
     raster_done = QtCore.pyqtSignal(object, object, object)     # RasterLayer, request, result (from the thread)
+    csv_read = QtCore.pyqtSignal(object, object, object)        # CsvLayer, its source, result (from the thread)
 
     def __init__(self, config=None, redvypr_device=None):
         super().__init__()
@@ -944,6 +865,9 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.rasters = []           # RasterLayer, in the order of config.rasters
         self.loader = raster.RasterLoader(self._raster_rendered)
         self.raster_done.connect(self.show_raster)
+        self.csvs = []              # CsvLayer
+        self._name_boxes = None     # where names of stations and events are
+        self.csv_read.connect(self._csv_was_read)
         self.warned = set()
         self._units_updated = self._panel_updated = 0.0
         self._projection_key = None
@@ -1160,6 +1084,7 @@ class MapPlotWidget(QtWidgets.QWidget):
             for item in track.items:
                 self.plotwidget.removeItem(item)
         self._update_rasters()
+        self._update_csvs()
         self._update_order()
         addresses = []
         for track in config.tracks:
@@ -1179,7 +1104,7 @@ class MapPlotWidget(QtWidgets.QWidget):
             self._projection_key = key
             x, y = self.projection.outline()
             self.ocean.setPath(pyqtgraph.arrayToQPath(x, y, finiteCheck=True))
-            for track in self.tracks:
+            for track in self.tracks + self.csvs:
                 track.changed = True
             self.viewbox.menu_position = None
             self.measure.redraw()
@@ -1259,14 +1184,14 @@ class MapPlotWidget(QtWidgets.QWidget):
         return track
 
     def next_color(self):
-        used = [qcolor(track.color).name() for track in self.config.tracks]
+        used = [qcolor(layer.color).name() for layer in self.config.layers if layer.kind != 'raster']
         free = [c for c in TRACK_COLORS if qcolor(pydColor(c)).name() not in used]
         return pydColor(free[0] if free else TRACK_COLORS[len(used) % len(TRACK_COLORS)])
 
     # --- layers ---
     def _update_order(self):
         """The order of the layers in the configuration."""
-        items = {id(layer.config): layer for layer in self.tracks + self.rasters}
+        items = {id(layer.config): layer for layer in self.tracks + self.rasters + self.csvs}
         background = self.config.background_count()
         for i, config in enumerate(self.config.layers):
             z = (Z_RASTER if i < background else Z_TRACK) + i * 0.01
@@ -1299,13 +1224,18 @@ class MapPlotWidget(QtWidgets.QWidget):
 
     def show_layer(self, config):
         """Moves the view to a layer."""
+        if config.kind == 'csv':
+            data = next(layer.data for layer in self.csvs if layer.config is config)
+            ok = np.isfinite(data.lat) if data is not None else np.zeros(0, bool)
+            self.show_positions(list(zip(data.lat[ok], data.lon[ok])) if ok.any() else [], f'The positions of {config.name} are')
+            return
         if config.kind == 'raster':
             self.show_raster_region(config)
         else:
             self.show_tracks([track for track in self.tracks if track.config is config])
 
     def layer_dialog(self, config):
-        {'track': self.track_dialog, 'raster': self.raster_dialog}[config.kind](config)
+        {'track': self.track_dialog, 'raster': self.raster_dialog, 'csv': self.csv_dialog}[config.kind](config)
 
     def set_layers_shown(self, shown: bool):
         self.config.show_layers = bool(shown)
@@ -1321,6 +1251,71 @@ class MapPlotWidget(QtWidgets.QWidget):
             if trackconfig is None or track.config is trackconfig:
                 track.clear()
         self.redraw_if_changed()
+
+    # --- CSV files ---
+    def _update_csvs(self):
+        old = {id(layer.config): layer for layer in self.csvs}
+        self.csvs = []
+        for config in self.config.layers:
+            if config.kind != 'csv':
+                continue
+            layer = old.pop(id(config), None)
+            if layer is None:       # the configuration was replaced by a changed copy
+                same = [i for i, l in old.items() if l.source == config.source
+                        and not any(l.config is c for c in self.config.layers)]
+                if same:
+                    layer = old.pop(same[0])
+                    layer.config = config
+                else:
+                    layer = CsvLayer(config, self)
+            layer.apply_config()
+            self.csvs.append(layer)
+        for layer in old.values():
+            layer.remove()
+
+    def _csv_was_read(self, layer, source, result):
+        if layer not in self.csvs or source != layer.source:
+            return
+        layer.set_result(result)
+        if layer.error:
+            self.show_message(f'{layer.config.name}: {layer.error}')
+            self.warn_once(f'{layer.config.name}: {layer.error}')
+        self.panel.refresh()
+        self.redraw_if_changed()
+
+    def draw_csv_names(self, boxes=None):
+        """The names of the CSV layers where they do not cover others. boxes: new places of the names of stations and events."""
+        if boxes is not None:
+            self._name_boxes = boxes
+        boxes = self._name_boxes
+        for layer in reversed(self.csvs):
+            boxes = layer.draw_names(boxes)
+
+    def add_csv(self, filename, name='', **settings) -> ConfigMapCsv:
+        settings.setdefault('color', self.next_color())
+        config = ConfigMapCsv(filename=str(filename), name=name or os.path.splitext(os.path.basename(filename))[0], **settings)
+        self.config.add_layer(config)
+        self.applyConfig()
+        return config
+
+    def add_csv_dialog(self):
+        last = [c.filename for c in self.config.layers if c.kind == 'csv']
+        filename, _filter = QtWidgets.QFileDialog.getOpenFileName(
+            self, 'Add CSV file', os.path.dirname(last[-1]) if last else '', 'Tables (*.csv *.txt *.tsv *.dat);;All files (*)')
+        if filename:
+            config = ConfigMapCsv(filename=filename, name=os.path.splitext(os.path.basename(filename))[0], color=self.next_color())
+            if CsvDialog(config, self, 'Add CSV file').exec():
+                self.config.add_layer(config)
+                self.applyConfig()
+
+    def csv_dialog(self, config):
+        if CsvDialog(config, self, f'Layer {config.name}').exec():
+            self.applyConfig()
+
+    def read_csv_again(self, config):
+        for layer in self.csvs:
+            if layer.config is config:
+                layer.read()
 
     # --- raster layers ---
     def _update_rasters(self):
@@ -1418,15 +1413,14 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.cursor_tool.redraw()       # it shows the values of the layers
 
     def update_track_colorbars(self):
-        shown = [track for track in self.tracks if track.levels is not None and self.config.show_colorbar]
+        shown = [layer for layer in self.tracks + self.csvs if layer.levels is not None and self.config.show_colorbar]
         while len(self.track_colorbars) < len(shown):
             self.track_colorbars.append(ColorBar())
             self.colorbar_layout.addWidget(self.track_colorbars[-1])
-        for bar, track in zip(self.track_colorbars, shown):
-            unit = f' [{track.unit}]' if track.unit else ''
-            title = f'{track.config.name}: {track.config.value_addr.datakey}{unit}'
-            if (bar.colormap, bar.levels, bar.title) != (track.config.colormap, track.levels, title) or bar.isHidden():
-                bar.set_colors(track.config.colormap, track.levels, title)
+        for bar, layer in zip(self.track_colorbars, shown):
+            title = f'{layer.config.name}: {layer.value_name}'
+            if (bar.colormap, bar.levels, bar.title) != (layer.config.colormap, layer.levels, title) or bar.isHidden():
+                bar.set_colors(layer.config.colormap, layer.levels, title)
         for bar in self.track_colorbars[len(shown):]:
             bar.setVisible(False)
 
@@ -1537,7 +1531,8 @@ class MapPlotWidget(QtWidgets.QWidget):
             return
         lat, lon = here
         text = f'{geography.format_lat(lat)}  {geography.format_lon(lon)}    ({lat:.5f}, {lon:.5f})'
-        found = [t for t in (self.stations.text_at(point.x(), point.y()), self.events.text_at(point.x(), point.y())) if t]
+        found = [t for t in (self.stations.text_at(point.x(), point.y()), self.events.text_at(point.x(), point.y()),
+                             *(layer.text_at(point.x(), point.y()) for layer in reversed(self.csvs))) if t]
         self.status.setText('    '.join(found + [text]
                                         + self.layer_values(point.x(), point.y())))
 
@@ -1691,7 +1686,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         """Raster layers, shoreline and graticule for the current view."""
         self.update_rasters()
         self.stations.draw_names()
-        self.events.draw_names()
+        self.events.draw_names()        # and the names of the CSV layers
         region = self.view_region()
         if region is None:
             return
@@ -1786,6 +1781,11 @@ class MapPlotWidget(QtWidgets.QWidget):
             self.update_units()
         for track in changed:
             track.redraw(self.projection)
+        new_csvs = [layer for layer in self.csvs if layer.changed]
+        for layer in new_csvs:
+            layer.redraw()
+        if new_csvs:
+            self.draw_csv_names()
         if self.stations.update() or changed:
             self.measure.refresh()
         self.events.update()

@@ -8,7 +8,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from redvypr.devices.plot.map_stations import NO_LIBRARY
 
 CONFIG = QtCore.Qt.ItemDataRole.UserRole
-ICONS = {'track': 'fa5s.route', 'raster': 'fa5s.image'}
+ICONS = {'track': 'fa5s.route', 'raster': 'fa5s.image', 'csv': 'fa5s.table'}
 CHECKED, UNCHECKED = QtCore.Qt.CheckState.Checked, QtCore.Qt.CheckState.Unchecked
 
 
@@ -83,8 +83,15 @@ class LayerPanel(QtWidgets.QWidget):
 
     # --- content ---
     def _problem(self, config) -> str:
-        layer = next((x for x in self.map.rasters if x.config is config), None)
+        layer = next((x for x in self.map.rasters + self.map.csvs if x.config is config), None)
         return layer.error if layer is not None else ''
+
+    def _tip(self, config) -> str:
+        if config.kind == 'track':
+            return f'{config.lat_addr}, {config.lon_addr}'
+        data = next((x.data for x in self.map.csvs if x.config is config), None)
+        left_out = f'\n{data.left_out} lines without a position are not shown' if data is not None and data.left_out else ''
+        return config.filename + left_out
 
     def _fixed_entries(self) -> list:
         """[(name, shown, color or icon, function(shown), function(menu) or None)]"""
@@ -124,7 +131,7 @@ class LayerPanel(QtWidgets.QWidget):
         if self.isHidden():
             return
         layers, fixed = list(reversed(self.map.config.layers)), self._fixed_entries()
-        state = [(id(c), c.kind, c.name, c.visible, str(getattr(c, 'color', '')), self._problem(c)) for c in layers], \
+        state = [(id(c), c.kind, c.name, c.visible, str(getattr(c, 'color', '')), self._tip(c), self._problem(c)) for c in layers], \
             [entry[:3] for entry in fixed]
         if state == self._state:
             return
@@ -137,8 +144,7 @@ class LayerPanel(QtWidgets.QWidget):
                 problem = entry[-1]
                 icon = qtawesome.icon('fa5s.exclamation-triangle', color='darkorange') if problem else \
                     self._icon(ICONS[config.kind], getattr(config, 'color', None))
-                item = self.list.add(config.name, config.visible, icon, problem or getattr(config, 'filename', '')
-                                     or f'{config.lat_addr}, {config.lon_addr}')
+                item = self.list.add(config.name, config.visible, icon, problem or entry[-2])
                 item.setData(CONFIG, id(config))
                 if config is current:
                     self.list.setCurrentItem(item)
@@ -223,7 +229,8 @@ class LayerPanel(QtWidgets.QWidget):
 
     def _kinds(self) -> list:
         kinds = [('Track (live position) ...', self.map.add_track_dialog),
-                 ('GeoTIFF or netCDF grid ...', self.map.add_raster_dialog)]
+                 ('GeoTIFF or netCDF grid ...', self.map.add_raster_dialog),
+                 ('CSV file ...', self.map.add_csv_dialog)]
         if self.map.redvypr is not None:
             kinds.append(('Library of stations ...', self.map.libraries.load_dialog))
         return kinds
@@ -240,6 +247,8 @@ class LayerPanel(QtWidgets.QWidget):
             follow.triggered.connect(lambda on: mapplot.set_follow(config.name if on else ''))
             menu.addAction('Clear').triggered.connect(lambda: mapplot.clear_tracks(config))
             menu.addAction('Clear all tracks').triggered.connect(lambda: mapplot.clear_tracks())
+        if config.kind == 'csv':
+            menu.addAction('Read the file again').triggered.connect(lambda: mapplot.read_csv_again(config))
         menu.addSeparator()
         menu.addAction('Remove ...').triggered.connect(lambda: self.remove(config))
         return menu

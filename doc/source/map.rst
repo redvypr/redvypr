@@ -17,7 +17,7 @@ Layers
 The list beside the map shows everything that is drawn, like the layers of a GIS. It is shown and hidden with *Layers* below
 the map or in the menu.
 
-- *Add layer* adds a track, a GeoTIFF or netCDF grid, or loads a library of stations. Files stay where they are, the
+- *Add layer* adds a track, a GeoTIFF or netCDF grid, a CSV file, or loads a library of stations. Files stay where they are, the
   configuration contains their path.
 - The check box shows and hides a layer. A hidden track goes on collecting positions.
 - The upper layers cover the lower ones. Drag them or use the arrows to change the order. New rasters are put below the tracks.
@@ -219,6 +219,21 @@ configuration contains their path only.
 Only the part of a file which is seen is read, in the background. Very large files are slow when the
 whole file is seen, unless they contain overviews. They are added to a GeoTIFF with
 ``rio overview --build 2,4,8,16,32 file.tif`` (this changes the file).
+
+CSV files
+---------
+
+*Add layer*, *CSV file ...* shows the positions of a table, e.g. samples, planned positions or a track of an earlier measurement:
+
+- The delimiter, the header and the columns of latitude and longitude are found automatically, otherwise choose the columns.
+  Positions can be decimal degrees (also with a decimal comma) or like ``54 30.5 N``.
+- *Names* are shown at the points as far as there is space. *Color by value* colors points and line by a column.
+- With a *Width of the line* the positions are connected in the order of the file. Lines without a position are gaps, their
+  number is shown in the list of the layers when the mouse is over the name.
+- The name and the value of a point are shown when the mouse is near it.
+
+The file is only shown and stays as it is. When it has changed, right click on the layer, *Read the file again*. To work with the
+positions, e.g. to start events there, import them as stations instead (*Stations*, *Import CSV ...*).
 
 Shoreline
 ---------

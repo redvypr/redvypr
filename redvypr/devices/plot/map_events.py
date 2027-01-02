@@ -326,8 +326,9 @@ class EventTool(QtCore.QObject):
 
     def draw_names(self):
         shown = np.full(len(self.shown), self.map.config.show_event_names)
-        draw_labels(self.map, self.names, self._x, self._y, shown, [e.name or str(e.num) for e in self.shown],
-                    Z_EVENTS, self.map.stations.label_boxes)
+        boxes = draw_labels(self.map, self.names, self._x, self._y, shown, [e.name or str(e.num) for e in self.shown],
+                            Z_EVENTS, self.map.stations.label_boxes)
+        self.map.draw_csv_names(boxes)
 
     def nearest(self, x, y):
         """The event with a symbol nearby or None, of several at the same place the last one."""
