@@ -4,7 +4,7 @@ Map
 The device *Map* (``redvypr.devices.plot.map_plot``) shows positions live on a map. A dashboard can
 hold maps as well (*Add ...*, *Map*).
 
-.. image:: figures/map_plot.png
+.. image:: /figures/map_plot.png
    :width: 100%
    :alt: Map of the Baltic Sea with the tracks of a ship and a glider
 
@@ -32,7 +32,7 @@ Tracks
 
 *Add layer*, *Track ...* adds the positions of a device. *Positions received* lists all devices which have sent a
 latitude and a longitude, e.g. the ``nmea_parser``. Any other datastreams can be entered as an
-address (see :doc:`addresses`):
+address (see :doc:`/addresses`):
 
 - Latitude and longitude have to be in the same packet, in decimal degrees. North and east are positive.
 - With a heading (degrees from north) the marker at the latest position is an arrow.
@@ -93,7 +93,7 @@ dragged after *Move*, and only *Save position* changes them. *List* shows all st
 of travel from a ship or the cursor (with the speed of the distance measurement). A double click shows
 the station on the map.
 
-**Saving.** Stations are items of the :doc:`metadata <metadata>`, all maps show the same ones. They
+**Saving.** Stations are items of the :doc:`metadata </metadata>`, all maps show the same ones. They
 are saved in library files, see `Libraries of stations and events`_. The configuration of redvypr contains the
 path of a library, not its stations. Without a library the stations are saved in the configuration. They go into the first station library as soon as there is one.
 
@@ -134,11 +134,11 @@ with a start, an end, datastreams and contacts. *Start measurement* in the devic
 datastreams and contacts of the last measurement, the first one the live values shown. All of it can be changed in the
 form, also afterwards. The list shows for each event the measurements during which it started, according to the times.
 A measurement only marks the period: the data are recorded by a writer (e.g. ``sqlite_writer``) which has to run.
-*Data ...* in the list checks whether its data are complete and exports them, see :doc:`project`.
+*Data ...* in the list checks whether its data are complete and exports them, see :doc:`/project`.
 
 New events go into the library chosen
 there or on the map, e.g. ``EMB300_events.yaml``. It has to be saved, like a library of stations. With
-*Database ...* they go into the SQLite database with the data instead and are saved at once, see :doc:`project`. In the
+*Database ...* they go into the SQLite database with the data instead and are saved at once, see :doc:`/project`. In the
 device only new events follow the live position and time, an existing one is changed only by hand or with *Auto update*.
 
 **CSV.** *Import CSV* reads tables with the separators comma, semicolon, tab or space, with or without a line with

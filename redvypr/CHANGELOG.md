@@ -27,6 +27,7 @@ redvypr changelog
 - One SQLite database for the data, the events and the measurements: option of a new project (`--events database`, suggested
   with SQLite), and *Database ...* in the list of events, which moves the existing ones. Events are saved there at once,
   also while nothing is recorded. Stations, sensors and calibrations stay in the libraries (`redvypr.events.use_database`).
+- Documentation: the list of the devices links to the page of a device, the map is the first one.
 - Map: scale bar in kilometres or nautical miles.
 - Map: list of the layers beside the map. Tracks and rasters are in one list with a free order, a check box and *Add layer*,
   stations, events, graticule and shoreline can be switched on and off there. The menus *Tracks* and *Raster layers* are

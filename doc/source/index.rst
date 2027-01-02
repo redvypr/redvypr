@@ -36,7 +36,6 @@ processes, redistributes and saves their data.
 
    devices
    project
-   map
    data_packets
    addresses
    metadata
