@@ -25,6 +25,7 @@ from redvypr.widgets.redvypr_metadata_widget import MetadataWidget
 from redvypr.widgets.redvypr_metadata_table import RedvyprMetadataTable
 from redvypr.widgets.redvypr_address_widget import RedvyprAddressTable
 from redvypr.widgets.redvypr_subscribe_widget import SubscribeWidget
+from redvypr.widgets.redvypr_project_tab import ProjectWidget
 #from redvypr.gui import datastreamWidget # Do we need this?
 import redvypr.gui as gui
 from redvypr import project
@@ -341,7 +342,6 @@ class redvyprWidget(QtWidgets.QWidget):
         # folder of the configuration (main window), else the one redvypr was started in
         self.config_folder = os.getcwd()
         self.start_after_close = None       # configuration redvypr starts with after it was closed
-        self.files_widget = None
 
         self.__init_params__ = {
             'width': width, 'height': height,
@@ -456,6 +456,13 @@ class redvyprWidget(QtWidgets.QWidget):
         except:
             device_icon = None
 
+        self.project_widget = ProjectWidget(self)
+        self.devicetabs.addTab(self.project_widget, qtawesome.icon('fa5s.folder'), 'Project')
+        self.project_widget.unsaved_changed.connect(self._mark_project_tab)
+        for index in range(self.devicetabs.count()):        # only devices can be closed
+            for side in (QtWidgets.QTabBar.ButtonPosition.LeftSide, QtWidgets.QTabBar.ButtonPosition.RightSide):
+                self.devicetabs.tabBar().setTabButton(index, side, None)
+
         # A timer to gather all the data from the devices
         self.devicereadtimer = QtCore.QTimer()
         self.devicereadtimer.timeout.connect(self.readguiqueue)
@@ -467,6 +474,8 @@ class redvyprWidget(QtWidgets.QWidget):
         self.__populate_devicepathlistWidget()
         # Cross link myself
         self.redvypr.redvypr_widget = self
+        # the widgets of the devices can complete their configuration
+        self.redvypr.remember_settings()
 
     def createHomeWidget(self):
         """
@@ -644,22 +653,41 @@ class redvyprWidget(QtWidgets.QWidget):
             self.start_after_close = None       # still here: closing was cancelled
 
     def open_files(self):
-        """The window with all files redvypr uses."""
-        from redvypr.widgets.redvypr_files_widget import FilesWidget
-        if self.files_widget is None:
-            self.files_widget = FilesWidget(self.redvypr)
-            self.files_widget.resize(1000, 560)
-        else:
-            self.files_widget.refresh()
-        self.files_widget.show()
-        self.files_widget.raise_()
-        return self.files_widget
+        """Shows the tab "Project" with all files redvypr uses, returns the widget of the files."""
+        self.devicetabs.setCurrentWidget(self.project_widget)
+        self.project_widget.refresh()
+        return self.project_widget.files
+
+    def _mark_project_tab(self, unsaved: bool):
+        self.devicetabs.setTabText(self.devicetabs.indexOf(self.project_widget), 'Project \u25cf' if unsaved else 'Project')
+
+    def save_all(self) -> bool:
+        """Saves the changed libraries and the configuration, False if something is not saved."""
+        return self.save_libraries() and self.save_project()
+
+    def save_libraries(self, path: str | None = None) -> bool:
+        """Saves one library or all with changes."""
+        from redvypr.widgets.load_progress import LoadProgress
+        if not self.redvypr.library_unsaved():
+            return True
+        try:
+            if path is not None:
+                self.redvypr.save_metadata_library(path)
+            else:
+                with LoadProgress(self, 'Saving libraries', cancel=False) as progress:
+                    self.redvypr.save_metadata_libraries(progress=progress)
+        except Exception as e:
+            logger.warning('Could not save the libraries', exc_info=True)
+            QtWidgets.QMessageBox.warning(self, 'Save libraries', f'Not saved: {e}')
+            return False
+        return True
 
     def project_opened(self):
         current = self.redvypr.project
         if current is not None:
             self.config_folder = current.folder
             self.window().setWindowTitle(f"{current.name} - {self.redvypr.hostinfo['host']}")
+        self.project_widget.refresh()
 
     def save_project(self) -> bool:
         """Saves the configuration of the project into its file."""
@@ -1466,8 +1494,9 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
         for text, tip, function in (
                 ('&New ...', 'A folder with the configuration, libraries and data of e.g. a cruise', self.redvypr_widget.new_project),
                 ('&Open ...', 'Open another project', self.redvypr_widget.open_project_dialog),
-                ('&Files ...', 'All files redvypr uses, add libraries, data and maps', self.redvypr_widget.open_files),
+                ('&Files ...', 'The tab "Project": what is not saved yet, all files redvypr uses', self.redvypr_widget.open_files),
                 ('&Save', 'Save the configuration of the project', self.redvypr_widget.save_project),
+                ('Save &all', 'Save the configuration and the libraries', self.redvypr_widget.save_all),
                 ('Open f&older', 'Show the folder of the project', self.open_project_folder)):
             action = projectMenu.addAction(text)
             action.setStatusTip(tip)
@@ -1657,14 +1686,19 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
         return True
 
     def confirm_unsaved_metadata(self) -> bool:
-        """Asks what to do with metadata which are in no configuration and no library; False: do not close."""
-        unsaved = self.redvypr_widget.redvypr.metadata_unsaved()
-        if not unsaved:
+        """
+        Asks what to do with settings and metadata which are in no configuration and no library; False: do not close.
+        """
+        instance = self.redvypr_widget.redvypr
+        settings, unsaved = instance.settings_unsaved(), instance.metadata_unsaved()
+        if not settings and not unsaved:
             return True
         box = QtWidgets.QMessageBox
-        answer = box.question(self, 'Unsaved metadata',
-                              f'The metadata of {len(unsaved)} address(es) changed since the configuration was loaded '
-                              f'or saved:\n{list_addresses(unsaved)}\n\nSave the configuration now?',
+        changes = [f'Settings:\n{list_addresses(settings)}'] if settings else []
+        if unsaved:
+            changes.append(f'Metadata of {len(unsaved)} address(es):\n{list_addresses(unsaved)}')
+        answer = box.question(self, 'Unsaved configuration', 'Changed since the configuration was loaded or saved:\n\n'
+                              + '\n\n'.join(changes) + '\n\nSave the configuration now?',
                               box.StandardButton.Save | box.StandardButton.Discard | box.StandardButton.Cancel,
                               box.StandardButton.Save)
         if answer == box.StandardButton.Save:

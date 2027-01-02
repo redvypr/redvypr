@@ -205,7 +205,7 @@ def test_menu(app, tmp_path, monkeypatch):
     widget, r = w.redvypr_widget, w.redvypr_widget.redvypr
     actions = {a.text().replace('&', ''): a for a in w.project_menu.actions()}
     w.update_project_actions()
-    assert [a.isEnabled() for a in actions.values()] == [True, True, True, False, False]
+    assert [a.isEnabled() for a in actions.values()] == [True, True, True, False, False, False]
     one, two = (r.create_project(str(tmp_path / n), use_current=False) for n in ('one', 'two'))
     widget.open_project(one)                # nothing is loaded: here
     assert r.project.name == 'one' and w.windowTitle() == 'one - ship' and same(widget.config_folder, tmp_path / 'one')

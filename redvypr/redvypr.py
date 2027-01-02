@@ -384,6 +384,7 @@ def distribute_data(devices, hostinfo, deviceinfo_all, infoqueue, redvyprqueue, 
                                 else:
                                     device.unsubscribe_address(address=addr)
                         elif (command == 'unsubscribe_all'):  # unsubscribe all command
+                            device.chooses_subscriptions = True     # see Redvypr.settings_unsaved()
                             device.unsubscribe_all()
                         elif (command == 'device'):  # A command for the device
                             command = 'device.' + comdata
@@ -484,6 +485,7 @@ class Redvypr(QtCore.QObject):
     devices_connected = QtCore.pyqtSignal(str, str)  # Signal notifying if two devices were connected
     devices_disconnected = QtCore.pyqtSignal(str, str)  # Signal notifying if two devices were connected
     status_update_signal = QtCore.pyqtSignal()  # Signal notifying if the status of redvypr has been changed
+    saved_signal = QtCore.pyqtSignal()  # a configuration or a library was saved
     metadata_changed_signal = QtCore.pyqtSignal()  # Signal notifying if the status of redvypr has been changed
     device_status_changed_signal = QtCore.pyqtSignal()  # Signal notifying if datastreams have been added
     hostconfig_changed_signal = QtCore.pyqtSignal()  # Signal notifying if the configuration of the host changed (hostname, hostinfo_opt)
@@ -619,6 +621,8 @@ class Redvypr(QtCore.QObject):
         logger.debug(funcname + ':Done searching for devices')
         # And now add the devices
         self.add_devices_from_config(config=self.config)
+        self.config_saved = None        # (file, time) of the configuration saved last
+        self.remember_settings()
         # A timer to check the status of all threads
         self.devicethreadtimer = QtCore.QTimer()
         self.devicethreadtimer.timeout.connect(self.update_status)  # Add to the timer another update
@@ -643,6 +647,7 @@ class Redvypr(QtCore.QObject):
         """
         funcname = __name__ + '.apply_config():'
         redvypr_config = merge_configuration(config)
+        was_empty = self.is_empty()
         if redvypr_config.project is not None:
             self._open_project(redvypr_config)
         if redvypr_config.gui:      # a configuration without gui keeps the current one
@@ -668,6 +673,8 @@ class Redvypr(QtCore.QObject):
             for addr, fingerprint in self._metadata_fingerprints(self._config_metadata()).items():
                 if addr not in changed_before:
                     self._metadata_in_config[addr] = fingerprint
+        if was_empty:       # else it is a mixture which is in no file
+            self.remember_settings()
 
     # --- project (redvypr.project) ---
     def _open_project(self, config: RedvyprConfig):
@@ -846,6 +853,9 @@ class Redvypr(QtCore.QObject):
                 yaml.dump(data_save, fyaml)
             if add_metadata:
                 self._metadata_in_config = self._metadata_fingerprints(data_save['metadata'])
+            self.remember_settings()
+            self.config_saved = (os.path.abspath(fname), time.time())
+            self.saved_signal.emit()
 
     def _config_to_save(self, config: RedvyprConfig, add_metadata=True) -> dict:
         data = config.model_dump()
@@ -856,6 +866,39 @@ class Redvypr(QtCore.QObject):
             # location (metadata_libraries) and they are loaded from there when it is applied
             data['metadata'] = self._config_metadata()
         return data
+
+    # --- settings which are saved nowhere yet ---
+    SETTINGS = {'hostname': 'host name', 'gui': 'theme', 'devicepaths': 'device paths', 'datasources': 'databases',
+                'metadata_libraries': 'list of the libraries', 'item_type_paths': 'paths of item types',
+                'item_attachments_path': 'folder of the attachments'}
+
+    def _settings_now(self) -> dict:
+        """{name of a device or of a setting: text that changes with it}, without the metadata."""
+        config = self.get_config()
+        out = {('', text): repr(getattr(config, name)) for name, text in self.SETTINGS.items()}
+        for device in config.devices:
+            settings = device.model_dump()
+            subscriptions = settings.pop('subscriptions')
+            out['device', device.base_config.name] = repr(settings), subscriptions
+        return out
+
+    def remember_settings(self):
+        """The present settings are the ones of the configuration file, see settings_unsaved()."""
+        self._settings_saved = self._settings_now()
+
+    def settings_unsaved(self) -> list:
+        """
+        What changed since the configuration was loaded or saved: names of devices, '... (new)', '... (removed)' and
+        other settings. The metadata are in metadata_unsaved() and library_unsaved().
+        """
+        now, saved = self._settings_now(), self._settings_saved
+        # some devices, e.g. the SQLite writer, make their subscriptions out of their configuration when they are started
+        for device in (d['device'] for d in self.devices):
+            key = 'device', device.name
+            if getattr(device, 'chooses_subscriptions', False) and key in now and key in saved:
+                now[key] = now[key][0], saved[key][1]
+        changed = [k[1] + ('' if k in saved else ' (new)') for k in now if now[k] != saved.get(k)]
+        return changed + [f'{k[1]} (removed)' for k in saved if k not in now]
 
     # --- metadata which are saved nowhere yet ---
     def _config_metadata(self) -> dict:
@@ -2131,6 +2174,7 @@ class Redvypr(QtCore.QObject):
         self._remember_library(path, content, addresses=addresses)
         if path not in self.metadata_libraries:
             self.metadata_libraries.append(path)
+        self.saved_signal.emit()
         return n
 
     def item_type_search_paths(self) -> list:
@@ -2375,11 +2419,24 @@ class Redvypr(QtCore.QObject):
 
     def library_unsaved_of(self, path: str) -> list:
         """The addresses of a library which are changed, new or removed since it was saved."""
-        unsaved = set(self.library_unsaved())
+        return self.libraries_unsaved().get(path, [])
+
+    def libraries_unsaved(self) -> dict:
+        """
+        {path: changed, new or removed addresses} of the libraries with changes. Entries no loaded library takes are at
+        the file save_metadata_libraries() makes for them, or at '' if no file takes them (they are in the configuration).
+        """
+        unsaved = self.library_unsaved()
+        if not unsaved:
+            return {}
         storage = self._copy_metadata()
-        assigned = set(self._assign_entries(storage, self.metadata_libraries).get(path, []))
-        return sorted(a for a in unsaved
-                      if a in assigned or (a not in storage and self._library_saved.get(a, (None,))[0] == path))
+        assigned = self._assign_entries(storage, self.metadata_libraries, self.library_default_files())
+        library = {a: path for path, addresses in assigned.items() for a in addresses}
+        out = {}
+        for address in unsaved:
+            path = library.get(address) if address in storage else self._library_saved.get(address, (None,))[0]
+            out.setdefault(path or '', []).append(address)
+        return out
 
     def unload_metadata_library(self, path: str, discard: bool = False) -> int:
         """
@@ -2613,6 +2670,7 @@ class Redvypr(QtCore.QObject):
                                                                      progress=progress, stats=self.last_save[path])
             self._forget_library(path)
             self._remember_library(path, content, addresses=addresses)
+        self.saved_signal.emit()
         return saved
 
     def _reader_metadata_sources(self):

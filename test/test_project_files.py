@@ -309,4 +309,4 @@ def test_menu_window_of_a_dashboard_map(app, outside, tmp_path, monkeypatch):
     mapplot = next(iter(board.plot_widgets.values()))
     assert [layer.config.name for layer in mapplot.layers] == ['depth']
     assert main.redvypr_widget.open_files() is files
-    files.close()
+    assert main.redvypr_widget.devicetabs.currentWidget() is main.redvypr_widget.project_widget

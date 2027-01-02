@@ -67,7 +67,8 @@ class NewLibraryDialog(QtWidgets.QDialog):
 
 
 class FilesWidget(QtWidgets.QWidget):
-    def __init__(self, redvypr_instance, parent=None):
+    def __init__(self, redvypr_instance, parent=None, load=True):
+        """load=False: the list is empty until refresh() is called."""
         super().__init__(parent)
         self.redvypr = redvypr_instance
         self.git_widget = None
@@ -126,7 +127,8 @@ class FilesWidget(QtWidgets.QWidget):
         layout.addWidget(self.tree, 1)
         layout.addLayout(edit)
         layout.addWidget(self.message)
-        self.refresh()
+        if load:
+            self.refresh()
 
     # --- list ---
     def refresh(self):
@@ -134,6 +136,7 @@ class FilesWidget(QtWidgets.QWidget):
         current = self.redvypr.project
         self.title.setText(f'Project {current.name}: {current.folder}' if current else
                            'No project is open. New files are linked, they stay where they are.')
+        scrolled = self.tree.verticalScrollBar().value()
         self.tree.clear()
         entries = project_files.list_files(self.redvypr)
         bold = self.tree.font()
@@ -159,6 +162,7 @@ class FilesWidget(QtWidgets.QWidget):
             top.setExpanded(True)
         for column in range(len(COLUMNS)):
             self.tree.resizeColumnToContents(column)
+        self.tree.verticalScrollBar().setValue(scrolled)
         self.collect_button.setEnabled(current is not None)
         self.map_button.setEnabled(bool(project_files.maps_of(self.redvypr)))
         self.map_button.setToolTip('A raster file as a layer of a map' if self.map_button.isEnabled() else

@@ -41,7 +41,7 @@ Record data as
 
 Nothing is left of a project that could not be created, e.g. because a server was not reachable.
 
-*Project*, *Open ...* opens a project, *Save* saves its configuration. On the command line the folder is enough::
+*Project*, *Open ...* opens a project, *Save* saves its configuration, *Save all* the libraries as well. On the command line the folder is enough::
 
     redvypr -c 2027-02_Baltic
 
@@ -72,10 +72,24 @@ Paths
 Configurations without a project work as before. To make a project of one, load it and use *Project*, *New ...*. The
 existing data and libraries stay where they are.
 
+The tab "Project"
+-----------------
+
+Shows beside *Home* whether everything is saved. A dot in its name means that something is not. It works without a project
+as well.
+
+- **Configuration**: the devices, settings and metadata which changed since it was loaded or saved. *Save* writes it.
+- **Libraries**: the number of changes that are not saved, each with *Save*. For a library in a git repository also the files
+  that are not committed, *Git ...* has commit, pull and push.
+- **Recording**: whether the writers are running, and the size of the files of the SQLite writers.
+
+*Save all* saves the libraries and the configuration. It does not commit. When redvypr is closed it asks about everything
+that is not saved, also about changed settings of devices.
+
 Files
 -----
 
-*Project*, *Files ...* shows everything redvypr uses: the configuration, libraries, databases, maps and the files of the
+The lower part of the tab, also *Project*, *Files ...*, shows everything redvypr uses: the configuration, libraries, databases, maps and the files of the
 devices, who uses them, where they are and whether something is missing. It works without a project as well.
 
 *Locate ...* sets another path for a file, e.g. one that was moved. *Remove* takes it out of redvypr, the file stays.
