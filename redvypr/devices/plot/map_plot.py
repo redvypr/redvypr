@@ -20,7 +20,7 @@ from redvypr.device import device_start_standard
 from redvypr.devices.plot import map_geography as geography
 from redvypr.devices.plot import map_raster as raster
 from redvypr.devices.plot import map_vector_files as vector_files
-from redvypr.devices.plot import map_events, map_layers, map_libraries, map_stations
+from redvypr.devices.plot import map_download_dialog, map_events, map_layers, map_libraries, map_stations
 from redvypr.devices.plot import map_tools as tools
 from redvypr.devices.plot.map_csv import ConfigMapCsv, CsvDialog, CsvLayer
 from redvypr.devices.plot.map_path import PathItems, qcolor
@@ -128,6 +128,7 @@ class ConfigMapPlot(pydantic.BaseModel):
     station_library: str = pydantic.Field(default='', description='Active station library: new stations are saved there')
     event_library: str = pydantic.Field(default='', description='Library into which new events are saved, the choice of a device event counts first')
     station_libraries: typing.List[ConfigMapStationLibrary] = pydantic.Field(default_factory=list, description='Appearance of the stations of each library')
+    download_folder: str = pydantic.Field(default='', description='Downloaded maps are saved there if there is no project')
     show_layers: bool = pydantic.Field(default=False, description='Show the list of the layers beside the map')
     layers: typing.List[typing.Union[ConfigMapTrack, ConfigMapRaster, ConfigMapCsv, ConfigMapVector]] = pydantic.Field(
         default_factory=list, description='Tracks, raster layers, CSV files and files with lines and points, the last one is on top')
@@ -871,6 +872,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.file_layers = []       # CsvLayer and VectorLayer, in the order of config.layers
         self._name_boxes = None     # where names of stations and events are
         self.file_read.connect(self._file_was_read)
+        self.download_dialog = None
         self.warned = set()
         self._units_updated = self._panel_updated = 0.0
         self._projection_key = None
@@ -1132,9 +1134,11 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.events.stop()
         self._subscriptions.clear()
         self.loader.stop()
+        self._stop_downloads()
 
     def closeEvent(self, event):
         self.loader.stop()
+        self._stop_downloads()
         super().closeEvent(event)
 
     def set_projection(self, name: str, custom: str = ''):
@@ -1257,6 +1261,38 @@ class MapPlotWidget(QtWidgets.QWidget):
             if trackconfig is None or track.config is trackconfig:
                 track.clear()
         self.redraw_if_changed()
+
+    # --- downloads ---
+    def show_downloads(self):
+        """The window with the maps which can be downloaded, it stays until the map is closed."""
+        if self.download_dialog is None:
+            self.download_dialog = map_download_dialog.DownloadDialog(self)
+        elif not self.download_dialog.isVisible() and not self.download_dialog.running:
+            self.download_dialog.use_view()
+        self.download_dialog.show()
+        self.download_dialog.raise_()
+
+    def _stop_downloads(self):
+        if self.download_dialog is not None:
+            self.download_dialog.cancel()
+
+    def add_download(self, dataset, result):
+        """Shows what has been downloaded. A layer of the same file is only made visible."""
+        if dataset.kind == 'shoreline':
+            self.config.shoreline_folder = result.path
+            self.config.shoreline = 'auto'
+            self.applyConfig()
+            return
+        path = os.path.normcase(os.path.abspath(result.path))
+        for config in self.config.layers:
+            if config.kind == dataset.kind and os.path.normcase(os.path.abspath(config.filename)) == path:
+                config.visible = True
+                self.applyConfig()
+                if config.kind == 'vector':
+                    self.read_file_again(config)
+                return
+        add = self.add_raster if dataset.kind == 'raster' else self.add_vector
+        add(result.path, dataset.name, **result.settings)
 
     # --- layers which are read from a file as a whole: CSV, lines and points ---
     FILE_LAYERS = {'csv': CsvLayer, 'vector': VectorLayer}

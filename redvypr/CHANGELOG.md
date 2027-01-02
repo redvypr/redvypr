@@ -34,6 +34,9 @@ redvypr changelog
 - Map: CSV files as layers, as points or a line, with names and colored by a column.
 - Map: lines and points from GeoJSON, Shapefiles and GeoPackages as layers, also in other coordinate systems. New dependency:
   `pyshp`.
+- Map: *Add layer*, *Download ...* gets free maps of a region and shows them: depths (EMODnet, ETOPO 2022), heights
+  (Copernicus), coast and sea marks of OpenStreetMap and the fine shorelines of GSHHG. They are saved in `maps/downloads` of
+  the project with their source and license, and work without internet afterwards.
 - Replay of a part of a SQLite database: the packets are found with the index instead of reading the whole table.
 ### Fixed
 - SQLite writer: a new file, made every hour by default, had no metadata until they changed again.

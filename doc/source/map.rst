@@ -235,6 +235,39 @@ CSV files
 The file is only shown and stays as it is. When it has changed, right click on the layer, *Read the file again*. To work with the
 positions, e.g. to start events there, import them as stations instead (*Stations*, *Import CSV ...*).
 
+Download maps
+-------------
+
+*Add layer*, *Download ...* gets free maps from the internet and shows them as layers:
+
+============================  ============  ==========================================  =====================
+Data                          Resolution    What                                        License
+============================  ============  ==========================================  =====================
+EMODnet Bathymetry            115 m         depths of the European seas                 CC BY 4.0
+ETOPO 2022                    450 m         depths and heights, whole earth             free
+Copernicus DEM GLO-30         30 m          heights of the land                         free with attribution
+Coastline of OpenStreetMap    very fine     lines of the coast, harbours, piers         ODbL
+Sea marks of OpenStreetMap    points        buoys, beacons, wrecks, rocks               ODbL
+GSHHG shoreline               up to 100 m   fine shorelines and land, whole earth       LGPL
+============================  ============  ==========================================  =====================
+
+#. Zoom to the region, then open the window. The region is the one of the map, it can be changed.
+#. Select the data. The size of the download is estimated, a region which is too large is refused with the reason.
+#. *Download*. It goes on in the background when the window is closed.
+
+The files are saved in the folder ``maps/downloads`` of the project, without a project redvypr asks for a folder once. They are
+used without internet afterwards. What is already there is not loaded again unless this is chosen. Beside each file is a text
+``....source.txt`` with the source, the license and the date. The source is also shown at the lower right of the map, keep it
+there in pictures which are published: the licenses require it.
+
+**The maps are not made for navigation.** The sea marks of OpenStreetMap are neither complete nor checked.
+
+The depths and heights need the package rasterio (``pip install redvypr[map]``). Together they show land and sea: EMODnet
+shows the water only, Copernicus the land only. Land below the level of the sea stays transparent.
+
+The GSHHG shorelines (119 MB, a slow server) replace the coarse ones of the map. An interrupted download goes on where it has
+stopped.
+
 Lines and points: GeoJSON, Shapefile, GeoPackage
 ------------------------------------------------
 
@@ -259,6 +292,6 @@ The shorelines are from the `GSHHG <https://www.soest.hawaii.edu/pwessel/gshhg/>
 Smith, 1996, version 2.3.7, GNU Lesser General Public License). The resolutions *crude* and *low*
 (details of about 5 km) are part of redvypr and work without internet.
 
-For coasts and harbours download the *binary files* (119 MB) from the GSHHG page once, unpack them and
-choose the folder with *Shoreline*, *Folder with higher resolutions ...*. The map then changes to a
+For finer coasts choose *GSHHG shoreline* in *Add layer*, *Download ...*. Without internet on this computer get the *binary
+files* (119 MB) from the GSHHG page elsewhere, unpack them and choose the folder with *Shoreline*, *Folder with higher resolutions ...*. The map then changes to a
 finer resolution when zooming in.

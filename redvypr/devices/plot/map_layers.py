@@ -161,8 +161,11 @@ class LayerPanel(QtWidgets.QWidget):
 
     @staticmethod
     def _icon(name, color=None):
-        return qtawesome.icon(name) if color is None else \
-            qtawesome.icon(name, color=QtGui.QColor(*color.as_rgb_tuple(alpha=False)))
+        color = None if color is None else QtGui.QColor(*color.as_rgb_tuple(alpha=False))
+        background = QtWidgets.QApplication.palette().base().color()
+        if color is None or abs(QtGui.qGray(color.rgb()) - QtGui.qGray(background.rgb())) < 25 > color.hslSaturation():
+            return qtawesome.icon(name)         # a grey which would not be seen
+        return qtawesome.icon(name, color=color)
 
     @staticmethod
     def _color_icon(color):
@@ -231,7 +234,8 @@ class LayerPanel(QtWidgets.QWidget):
         kinds = [('Track (live position) ...', self.map.add_track_dialog),
                  ('GeoTIFF or netCDF grid ...', self.map.add_raster_dialog),
                  ('CSV file ...', self.map.add_csv_dialog),
-                 ('Lines and points (GeoJSON, Shapefile, GeoPackage) ...', self.map.add_vector_dialog)]
+                 ('Lines and points (GeoJSON, Shapefile, GeoPackage) ...', self.map.add_vector_dialog),
+                 ('Download ...', self.map.show_downloads)]
         if self.map.redvypr is not None:
             kinds.append(('Library of stations ...', self.map.libraries.load_dialog))
         return kinds
