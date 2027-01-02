@@ -55,7 +55,7 @@ def test_nothing_to_save_after_the_start(main, app):
         time.sleep(.01)
     rows = look(main)
     assert main.redvypr_widget.redvypr.settings_unsaved() == []
-    assert rows['configuration'][0].startswith('saved ') and rows['library cruise.yaml'][0] == 'saved'
+    assert rows['configuration'][0].startswith('saved ') and rows['library project.yaml'][0] == 'saved'
     assert rows['writer sqlite_writer'][0].startswith('not running')
     assert tab_name(main) == 'Project' and not main.redvypr_widget.project_widget.save_all_button.isEnabled()
 
@@ -112,10 +112,10 @@ def test_libraries_one_by_one_and_all(main, outside):
     r.add_item(items.Item(itemtype='gadget', id='G1', name='changed'), valid_from=T0)
     r.add_item(items.Item(itemtype='gadget', id='G2'), valid_from=T0)
     rows = look(main)
-    assert rows['library cruise.yaml'][0] == '1 change not saved' and rows['library sensors.yaml'][0] == '2 changes not saved'
+    assert rows['library project.yaml'][0] == '1 change not saved' and rows['library sensors.yaml'][0] == '2 changes not saved'
     rows['library sensors.yaml'][1].click()
     rows = look(main)
-    assert rows['library cruise.yaml'][0] == '1 change not saved' and rows['library sensors.yaml'][0] == 'saved'
+    assert rows['library project.yaml'][0] == '1 change not saved' and rows['library sensors.yaml'][0] == 'saved'
     assert 'changed' in (outside / 'sensors.yaml').read_text() and not rows['library sensors.yaml'][1].isEnabled()
     r.add_metadata("@d:'ctd'", {'location': 'Winch'})
     assert 'metadata of 1 address' in look(main)['configuration'][0]
@@ -135,7 +135,7 @@ def test_an_entry_removed_from_a_library(main):
     address, = [i.address for i in r.list_items('station')]
     r.rem_metadata(address) if hasattr(r, 'rem_metadata') else r.remove_item(address)
     assert r.library_unsaved_of(r.metadata_libraries[0]) == r.library_unsaved() != []
-    assert look(main)['library cruise.yaml'][0] == '1 change not saved'
+    assert look(main)['library project.yaml'][0] == '1 change not saved'
 
 
 def test_saving_fails(main, monkeypatch):

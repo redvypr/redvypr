@@ -132,13 +132,13 @@ def test_metadata_in_every_file(tmp_path, storage):
 
 
 def test_move_events(app, r, tmp_path):
-    library = r.create_metadata_library(str(tmp_path / 'cruise.yaml'), itemtypes=['station', 'event'])
+    library = r.create_metadata_library(str(tmp_path / 'project.yaml'), itemtypes=['station', 'event'])
     r.add_items([stations.new_station('S1', 54.0, 12.0)], library=library)
     event = events.create_now(r)
     r.save_metadata_library(library)
     r.add_device(devicemodulename=WRITER)
     writer = r.devices[0]['device']
-    path = str(tmp_path / 'data' / 'cruise.sqlite')
+    path = str(tmp_path / 'data' / 'project.sqlite')
     assert not events.use_database(r, path, writer=writer)
     assert list(rows(path)) == [event.address] and not r.library_unsaved()
     left = ms.read_library_storage(library)
@@ -155,7 +155,7 @@ def test_dialog(app, r, tmp_path):
     assert dialog.writer.currentText() == 'by a new SQLite writer' and '(1)' in dialog.move.text()
     dialog.path.setText(str(tmp_path / 'events.txt'))
     assert not dialog.buttons.button(dialog.buttons.StandardButton.Ok).isEnabled()
-    path = str(tmp_path / 'cruise.sqlite')
+    path = str(tmp_path / 'project.sqlite')
     dialog.path.setText(path)
     dialog.accept()
     writer, = events.sqlite_writers(r)
@@ -169,7 +169,7 @@ def test_window_of_the_writer(app, r, tmp_path):
     r.add_device(devicemodulename=WRITER)
     device = r.devices[0]['device']
     widget = RedvyprDeviceWidget(device=device)
-    path = str(tmp_path / 'cruise.sqlite')
+    path = str(tmp_path / 'project.sqlite')
     events.use_database(r, path, writer=device)
     shown = widget.db_config_widget.get_config()
     for config in (shown, device.custom_config.database):
@@ -184,7 +184,7 @@ def open_project(file):
 def test_new_project(r, tmp_path):
     file = r.create_project(str(tmp_path / 'second'), use_current=False, options=DATABASE)
     opened = open_project(file)
-    path = os.path.join(opened.project.folder, 'data', 'cruise.sqlite')
+    path = os.path.join(opened.project.folder, 'data', 'project.sqlite')
     config = opened.devices[0]['device'].custom_config.database
     assert (os.path.normpath(config.filepath), config.storage, config.append_to_file) == (path, 'file', True)
     assert [ms.library_itemtypes(p) for p in opened.metadata_libraries] == [['station'], ['event']]
@@ -193,7 +193,7 @@ def test_new_project(r, tmp_path):
     assert list(rows(path)) == [event.address]
     with open(file) as f:
         text = f.read()
-    assert '{project}/data/cruise.sqlite' in text and DeviceCustomConfig().database.storage == 'memory'
+    assert '{project}/data/project.sqlite' in text and DeviceCustomConfig().database.storage == 'memory'
     assert opened.item_attachments_folder(event) == os.path.join(opened.project.folder, 'libraries', 'attachments')
     assert path not in opened.item_git_paths()
     # the next cruise has a database of its own
@@ -201,7 +201,7 @@ def test_new_project(r, tmp_path):
     following = open_project(after)
     assert events.of_redvypr(following) == [] and len(following.metadata_libraries) == 2
     assert len(following.devices) == 1 and project.inside(
-        following.devices[0]['device'].custom_config.database.filepath, str(tmp_path / 'next')) == 'data/cruise.sqlite'
+        following.devices[0]['device'].custom_config.database.filepath, str(tmp_path / 'next')) == 'data/project.sqlite'
 
 
 def test_options():
@@ -211,14 +211,14 @@ def test_options():
 
 def test_collect(r, outside):
     """The database is library, file of the writer and data at once: there is one copy."""
-    path = os.path.join(str(outside), 'cruise.sqlite')
+    path = os.path.join(str(outside), 'project.sqlite')
     r.add_device(devicemodulename=WRITER)
     event = events.create_now(r)
     events.use_database(r, path, writer=r.devices[0]['device'])
     plan = [e for e in project_collect.make_plan(r) if os.path.normcase(e.path) == os.path.normcase(path)]
     assert len(plan) == 1 and plan[0].possible and plan[0].folder == 'data' and plan[0].used_by
     project_collect.collect(r, plan)
-    new = os.path.join(r.project.folder, 'data', 'cruise.sqlite')
+    new = os.path.join(r.project.folder, 'data', 'project.sqlite')
     assert r.library_of(event.address) == new and r.devices[0]['device'].custom_config.database.filepath == new
     second = events.create_now(r)
     assert set(rows(new)) == {event.address, second.address} and set(rows(path)) == {event.address}
@@ -226,7 +226,7 @@ def test_collect(r, outside):
 
 def test_recording(app, r, tmp_path):
     """The running writer, events meanwhile and after it has stopped."""
-    path = str(tmp_path / 'cruise.sqlite')
+    path = str(tmp_path / 'project.sqlite')
     r.add_device(devicemodulename=WRITER)
     device = r.devices[0]['device']
     events.use_database(r, path, writer=device)

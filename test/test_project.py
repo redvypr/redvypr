@@ -73,10 +73,10 @@ def test_create_and_open(r, tmp_path, start_folder):
     assert r.project is None and same(os.getcwd(), start_folder)        # it is not opened
     assert project.is_project(file) and project.is_project(tmp_path / 'cruise')
     saved = yaml.safe_load(open(file))
-    assert saved['project'] == {'name': 'Cruise 1'} and saved['metadata_libraries'] == ['{project}/libraries/cruise.yaml']
+    assert saved['project'] == {'name': 'Cruise 1'} and saved['metadata_libraries'] == ['{project}/libraries/project.yaml']
     p = open_(tmp_path / 'cruise')                                      # the folder is enough
     assert p.project.name == 'Cruise 1' and same(os.getcwd(), tmp_path / 'cruise')
-    assert same(p.metadata_libraries[0], tmp_path / 'cruise' / 'libraries' / 'cruise.yaml')
+    assert same(p.metadata_libraries[0], tmp_path / 'cruise' / 'libraries' / 'project.yaml')
     assert not p.metadata_unsaved() and not p.is_empty()
     # events go into its library
     events.create_now(p)
@@ -105,7 +105,7 @@ def test_writers_write_into_data(r, tmp_path):
     assert same(device(moved, 'sqlite_writer').custom_config.database.filepath, tmp_path / 'moved' / 'data' / 'data.sqlite')
     assert same(device(moved, 'netcdf_writer').custom_config.datafolder, tmp_path / 'moved' / 'data')
     assert same(device(moved, 'csv_writer').custom_config.datafolder, tmp_path)
-    assert same(moved.metadata_libraries[0], tmp_path / 'moved' / 'libraries' / 'cruise.yaml')
+    assert same(moved.metadata_libraries[0], tmp_path / 'moved' / 'libraries' / 'project.yaml')
 
 
 def test_without_a_project_nothing_changes(r, tmp_path, start_folder):
@@ -136,14 +136,14 @@ def test_project_from_the_present_state(r, tmp_path, start_folder):
     assert same(one.devices[0]['device'].custom_config.rasters[0].filename, start_folder / 'grid.tif')
     assert same(one.devices[1]['device'].custom_config.database.filepath, tmp_path / 'one' / 'data' / 'data.sqlite')
     assert one.devices[2]['device'].custom_config.database.filepath == other
-    assert [os.path.basename(p) for p in one.metadata_libraries] == ['cruise.yaml', 'sensors.yaml']
+    assert [os.path.basename(p) for p in one.metadata_libraries] == ['project.yaml', 'sensors.yaml']
     assert same(one.metadata_libraries[1], library) and len(events.of_redvypr(one)) == 1
     # the next cruise: the same devices, they write into the new project
     one.save_metadata_libraries()
     two = open_(one.create_project(str(tmp_path / 'two')))
     assert same(two.devices[1]['device'].custom_config.database.filepath, tmp_path / 'two' / 'data' / 'data.sqlite')
     assert two.devices[2]['device'].custom_config.database.filepath == other
-    assert len(two.metadata_libraries) == 2 and same(two.metadata_libraries[0], tmp_path / 'two' / 'libraries' / 'cruise.yaml')
+    assert len(two.metadata_libraries) == 2 and same(two.metadata_libraries[0], tmp_path / 'two' / 'libraries' / 'project.yaml')
     assert not events.of_redvypr(two)
 
 
@@ -153,7 +153,7 @@ def test_saved_outside_it_is_no_project(r, tmp_path):
     p.save_config(str(tmp_path / 'copy.yaml'))
     assert not project.is_project(tmp_path / 'copy.yaml')
     config = load_config_file(str(tmp_path / 'copy.yaml'))
-    assert config.project is None and same(config.metadata_libraries[0], tmp_path / 'cruise' / 'libraries' / 'cruise.yaml')
+    assert config.project is None and same(config.metadata_libraries[0], tmp_path / 'cruise' / 'libraries' / 'project.yaml')
 
 
 def test_open_in_a_running_instance(r, tmp_path):
@@ -224,6 +224,6 @@ def test_menu(app, tmp_path, monkeypatch):
     os.chdir(tmp_path)
     w = redvyprMainWidget(width=800, height=600, hostname='ship', config=merge_configuration(two))
     assert w.windowTitle() == 'two - ship' and same(os.getcwd(), tmp_path / 'two')
-    assert same(w.redvypr_widget.redvypr.metadata_libraries[0], tmp_path / 'two' / 'libraries' / 'cruise.yaml')
+    assert same(w.redvypr_widget.redvypr.metadata_libraries[0], tmp_path / 'two' / 'libraries' / 'project.yaml')
     command, environment = project.start_command(two, 'ship')
     assert command[-4:] == ['-c', two, '-hn', 'ship'] and environment['PYTHONPATH']

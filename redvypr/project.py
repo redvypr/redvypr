@@ -3,7 +3,7 @@ Projects: a folder with a configuration and everything that belongs to it.
 
     2027-02_Baltic/
       redvypr.yaml      the configuration, its entry "project" makes the folder a project
-      libraries/        metadata libraries, cruise.yaml is for the stations and events
+      libraries/        metadata libraries, project.yaml is for the stations and events
       data/             databases and files of the writers
       maps/             background maps
       exports/          measurements exported as files (redvypr.measurement_data), made when needed
@@ -31,11 +31,11 @@ CONFIG = 'redvypr.yaml'
 LIBRARIES, DATA, MAPS = 'libraries', 'data', 'maps'
 FOLDERS = (LIBRARIES, DATA, MAPS)
 EXPORTS = 'exports'
-CRUISE = f'{LIBRARIES}/cruise.yaml'             # library of a new project ...
-CRUISE_FOLDER = f'{LIBRARIES}/cruise'           # ... or this one, if it is a folder or a repository
+LIBRARY = f'{LIBRARIES}/project.yaml'            # library of a new project ...
+LIBRARY_FOLDER = f'{LIBRARIES}/project'         # ... or this one, if it is a folder or a repository
 ATTACHMENTS = f'{LIBRARIES}/attachments'
-CRUISE_TYPES = ('station', 'event')
-DATABASE = f'{DATA}/cruise.sqlite'             # data, events and measurements, with ProjectOptions.events 'database'
+LIBRARY_TYPES = ('station', 'event')
+DATABASE = f'{DATA}/project.sqlite'            # data, events and measurements, with ProjectOptions.events 'database'
 PLACEHOLDER = '{project}'
 PROJECT_FOLDER = 'project_folder'
 PROJECT_FILE = 'project_file'
@@ -279,7 +279,7 @@ def create_libraries(folder: str, name: str, options: ProjectOptions, clone) -> 
     from redvypr import item_git
     from redvypr import metadata_sources as ms
     libraries = []
-    types = CRUISE_TYPES if options.events == 'library' else tuple(t for t in CRUISE_TYPES if t != 'event')
+    types = LIBRARY_TYPES if options.events == 'library' else tuple(t for t in LIBRARY_TYPES if t != 'event')
     if options.library == 'server':
         target = os.path.join(folder, LIBRARIES, item_git.repository_name(options.library_url))
         clone(options.library_url, target)
@@ -287,10 +287,10 @@ def create_libraries(folder: str, name: str, options: ProjectOptions, clone) -> 
         if not libraries:
             raise ValueError(f'{options.library_url} has no library in its main folder. For an empty repository choose '
                              'a new one with this address.')
-    # a repository with the library of the cruise is enough, one with e.g. sensors gets one for the events beside it
+    # a repository with the library of the project is enough, one with e.g. sensors gets one for the events beside it
     own = not any(set(types) <= set(ms.library_itemtypes(p) or []) for p in libraries)
     if own:
-        library = os.path.join(folder, *(CRUISE_FOLDER if options.library in ('folder', 'git') else CRUISE).split('/'))
+        library = os.path.join(folder, *(LIBRARY_FOLDER if options.library in ('folder', 'git') else LIBRARY).split('/'))
         if not os.path.exists(library):
             ms.create_metadata_library(library, itemtypes=types, name=name, inventory=str(uuid.uuid4()))
         inventory = ms.inventory_id(library)
@@ -326,8 +326,8 @@ def is_library_of(path: str, folder: typing.Optional[str]) -> bool:
     """True for the library with the stations and events of the project in this folder."""
     from redvypr import metadata_sources as ms
     relative = inside(os.path.abspath(path), folder) if folder else None
-    return relative is not None and (relative in (CRUISE, CRUISE_FOLDER, DATABASE) or ms.library_itemtypes(path) == ['event']
-                                     or set(ms.library_itemtypes(path) or []) == set(CRUISE_TYPES))
+    return relative is not None and (relative in (LIBRARY, LIBRARY_FOLDER, DATABASE) or ms.library_itemtypes(path) == ['event']
+                                     or set(ms.library_itemtypes(path) or []) == set(LIBRARY_TYPES))
 
 
 def enter(project: ProjectConfig):

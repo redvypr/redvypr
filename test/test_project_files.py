@@ -106,7 +106,7 @@ def test_libraries(r, outside):
     with pytest.raises(Exception):
         project_files.add_library(r, str(outside / 'text.yaml'), copy=True)
     assert sorted(os.listdir(os.path.join(r.project.folder, 'libraries'))) == [
-        'attachments', 'cruise.yaml', 'sensors.yaml']
+        'attachments', 'project.yaml', 'sensors.yaml']
 
 
 @pytest.mark.parametrize('name', ['sensors.yaml', 'sensors'])
@@ -242,7 +242,7 @@ def test_window(r, outside, monkeypatch, app):
         w.tree.setCurrentItem(next(i for i in w.tree.findItems(name, QtCore.Qt.MatchFlag.MatchRecursive, 0)))
     assert list(rows()) == ['Configuration', 'Libraries', 'Data', 'Maps']
     assert rows()['Configuration'][0][2] == 'redvypr.yaml' and rows()['Libraries'][0][:3] == [
-        'cruise', 'station, event', 'libraries/cruise.yaml']
+        'cruise', 'station, event', 'libraries/project.yaml']
     assert not w.map_button.isEnabled() and not w.remove_button.isEnabled()
     library = make_library(outside / 'sensors.yaml')
     answers = [None, True, False]
@@ -284,7 +284,7 @@ def test_dialogs(r, app):
     folder = os.path.join(r.project.folder, 'libraries')
     dialog = NewLibraryDialog(folder)
     assert not dialog.ok.isEnabled()
-    dialog.name.setText('cruise')               # exists
+    dialog.name.setText('project')              # exists
     assert not dialog.ok.isEnabled()
     dialog.name.setText('moorings')
     assert dialog.ok.isEnabled() and dialog.itemtypes() is None

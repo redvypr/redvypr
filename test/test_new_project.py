@@ -65,12 +65,12 @@ def event_with_file(p, tmp_path):
 
 
 @pytest.mark.parametrize('options, library, attachments, repositories', [
-    ({}, 'cruise.yaml', 'libraries/attachments', []),
-    ({'library': 'folder'}, 'cruise', 'libraries/attachments', []),
-    ({'library': 'folder', 'attachments': 'library'}, 'cruise', 'libraries/cruise/attachments', []),
-    ({'library': 'git', 'attachments': 'library'}, 'cruise', 'libraries/cruise/attachments', ['cruise']),
-    ({'library': 'git', 'attachments': 'git'}, 'cruise', 'libraries/attachments', ['attachments', 'cruise']),
-    ({'attachments': 'git'}, 'cruise.yaml', 'libraries/attachments', ['attachments'])])
+    ({}, 'project.yaml', 'libraries/attachments', []),
+    ({'library': 'folder'}, 'project', 'libraries/attachments', []),
+    ({'library': 'folder', 'attachments': 'library'}, 'project', 'libraries/project/attachments', []),
+    ({'library': 'git', 'attachments': 'library'}, 'project', 'libraries/project/attachments', ['project']),
+    ({'library': 'git', 'attachments': 'git'}, 'project', 'libraries/attachments', ['attachments', 'project']),
+    ({'attachments': 'git'}, 'project.yaml', 'libraries/attachments', ['attachments'])])
 def test_libraries(r, tmp_path, options, library, attachments, repositories):
     if repositories and NO_GIT:
         pytest.skip('git not installed')
@@ -98,7 +98,7 @@ def test_repositories_of_two_computers(r, tmp_path):
         subprocess.run(['git', 'init', '-q', '--bare', urls[-1]], check=True)
     one = create(r, tmp_path / 'one', library='git', library_url=urls[0], attachments='git', attachments_url=urls[1])
     event_with_file(one, tmp_path)
-    for name in ('cruise', 'attachments'):
+    for name in ('project', 'attachments'):
         backend = item_git.backend_for(f'libraries/{name}')
         backend.commit([backend.root], 'an event')
         assert backend.push().action
@@ -129,7 +129,7 @@ def sensors_repository(tmp_path):
 @pytest.mark.skipif(NO_GIT, reason='git not installed')
 def test_library_of_sensors_from_a_server(r, tmp_path):
     p = create(r, tmp_path / 'cruise', library='server', library_url=sensors_repository(tmp_path))
-    assert [relative(p, x) for x in p.metadata_libraries] == ['libraries/cruise.yaml', 'libraries/sensors']
+    assert [relative(p, x) for x in p.metadata_libraries] == ['libraries/project.yaml', 'libraries/sensors']
     event_with_file(p, tmp_path)
     assert p.library_of(p.list_items('event')[0].address) == p.metadata_libraries[0] and len(p.list_items('gadget')) == 1
 
@@ -262,7 +262,7 @@ def test_command_line(start, tmp_path, start_folder):
     assert config.project.name == 'cruise' and modules(config) == ['sqlite_writer'] and folder == os.path.abspath('cruise')
     assert 'already' in start('--new_project', 'cruise')
     config, _folder = start('--new_project', 'b', '--library', 'folder', '--attachments', 'library', '--data', 'csv, raw')
-    assert modules(config) == ['csv_writer', 'rawdata_writer'] and os.path.isdir('b/libraries/cruise/attachments')
+    assert modules(config) == ['csv_writer', 'rawdata_writer'] and os.path.isdir('b/libraries/project/attachments')
     config, _folder = start('--new_project', 'c', '--data', 'none')
     assert modules(config) == []
 
@@ -277,7 +277,7 @@ def test_command_line_with_devices(start, tmp_path, monkeypatch):
     assert modules(config) == ['test_device', 'sqlite_writer', 'netcdf_writer'] and config.project.name == 'two'
     assert config.devices[0].base_config.autostart and not started        # not while the project is made
     text = open(tmp_path / 'start' / 'two' / 'redvypr.yaml').read()
-    assert '{project}/data/cruise.sqlite' in text and len(yaml.safe_load(text)['metadata_libraries']) == 2
+    assert '{project}/data/project.sqlite' in text and len(yaml.safe_load(text)['metadata_libraries']) == 2
     folder = str(tmp_path / 'start')
     start('--new_project', folder + '/three', '-c', folder + '/one', '--data', 'sqlite', '--events', 'library')
     text = open(tmp_path / 'start' / 'three' / 'redvypr.yaml').read()

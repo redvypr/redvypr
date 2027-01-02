@@ -1492,7 +1492,7 @@ class redvyprMainWidget(QtWidgets.QMainWindow):
 
         projectMenu = self.project_menu = mainMenu.addMenu('&Project')
         for text, tip, function in (
-                ('&New ...', 'A folder with the configuration, libraries and data of e.g. a cruise', self.redvypr_widget.new_project),
+                ('&New ...', 'A folder with the configuration, libraries and data of e.g. a measuring campaign', self.redvypr_widget.new_project),
                 ('&Open ...', 'Open another project', self.redvypr_widget.open_project_dialog),
                 ('&Files ...', 'The tab "Project": what is not saved yet, all files redvypr uses', self.redvypr_widget.open_files),
                 ('&Save', 'Save the configuration of the project', self.redvypr_widget.save_project),

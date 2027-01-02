@@ -125,7 +125,7 @@ def test_two_files_with_the_same_name(r, outside):
         r.load_metadata_library(make_library(outside / name / 'sensors.yaml', item))
     pc.collect(r, pc.make_plan(r))
     assert [inside(r, p) for p in r.metadata_libraries] == [
-        'libraries/cruise.yaml', 'libraries/sensors.yaml', 'libraries/sensors_2.yaml']
+        'libraries/project.yaml', 'libraries/sensors.yaml', 'libraries/sensors_2.yaml']
     assert r.library_unsaved() == []
     for item, name in (('G1', 'sensors.yaml'), ('G2', 'sensors_2.yaml')):
         address, = [i.address for i in r.list_items('gadget') if i.id == item]
@@ -253,7 +253,7 @@ def test_nothing_is_left_if_it_fails(r, outside, monkeypatch):
     with pytest.raises(OSError, match='free'):
         pc.collect(r, chosen)
     assert content(r.project.folder) == before and r.metadata_libraries == libraries
-    assert sorted(os.listdir(os.path.join(r.project.folder, 'libraries'))) == ['attachments', 'cruise.yaml']
+    assert sorted(os.listdir(os.path.join(r.project.folder, 'libraries'))) == ['attachments', 'project.yaml']
     assert r.get_datasource('old').filepath == str(outside / 'old.sqlite')
 
 

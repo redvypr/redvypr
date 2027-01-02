@@ -20,7 +20,7 @@ WARNING = QtGui.QColor('#e05545')
 
 
 class NewLibraryDialog(QtWidgets.QDialog):
-    TYPES = (('everything', None), ('stations and events', list(project.CRUISE_TYPES)))
+    TYPES = (('everything', None), ('stations and events', list(project.LIBRARY_TYPES)))
 
     def __init__(self, folder: str, parent=None):
         super().__init__(parent)
