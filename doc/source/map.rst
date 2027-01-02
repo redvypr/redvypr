@@ -40,6 +40,13 @@ as region* takes over what is seen after zooming, *Set region ...* asks for the 
 Lambert azimuthal equal area for everything else. *Custom* takes an EPSG code (``3035``) or a PROJ
 text (``+proj=ortho +lon_0=10 +lat_0=50``).
 
+Scale
+-----
+
+The bar at the lower left has a round length in kilometres or nautical miles (*Scale* in the menu, also both or off). No
+projection has the same scale everywhere: the length is right at the place of the bar. On the map of a measuring area it
+fits everywhere, on a map of the world it does not. Distances are measured exactly with *Measure distance*.
+
 Measure distances, read positions
 ---------------------------------
 

@@ -35,6 +35,7 @@ logger = logging.getLogger('redvypr.device.map_plot')
 logger.setLevel(logging.INFO)
 
 TRACK_COLORS = ('red', 'blue', 'darkorange', 'purple', 'green', 'black')
+SCALES = (('km', 'Kilometres'), ('nm', 'Nautical miles'), ('both', 'Both'), ('off', 'Off'))
 #: Order of the layers
 Z_OCEAN, Z_LAND, Z_RASTER, Z_CONTOUR, Z_SHORELINE, Z_GRATICULE, Z_TRACK, Z_POSITION = 0, 10, 20, 30, 40, 50, 60, 70
 
@@ -103,6 +104,7 @@ class ConfigMapPlot(pydantic.BaseModel):
     color_land: pydColor = pydantic.Field(default=pydColor('#d9d2b8'), description='Color of the land')
     color_shoreline: pydColor = pydantic.Field(default=pydColor('#555555'), description='Color of the shoreline')
     color_graticule: pydColor = pydantic.Field(default=pydColor('#8090a8'), description='Color of the graticule')
+    scale: typing.Literal['km', 'nm', 'both', 'off'] = pydantic.Field(default='km', description='Scale bar in kilometres, nautical miles or both')
     follow: str = pydantic.Field(default='', description='Name of the track whose latest position is kept in the view')
     show_colorbar: bool = pydantic.Field(default=True, description='Show the colors of the uppermost raster layer and of the tracks')
     position_format: typing.Literal['decimal', 'minutes', 'seconds'] = pydantic.Field(default='minutes', description='Positions of the cursor as decimal degrees, degrees and minutes or degrees, minutes and seconds')
@@ -911,6 +913,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.view_timer = QtCore.QTimer(self, singleShot=True, interval=150)
         self.view_timer.timeout.connect(self.update_background)
         self.plotwidget.sigRangeChanged.connect(lambda *_args: self.view_timer.start())
+        self.plotwidget.sigRangeChanged.connect(lambda *_args: self.scale_bar.update_scale())
         # The size is not known before the window is shown, and the ratio of the axes is fixed
         self.plotwidget.plotItem.vb.sigResized.connect(self._resized)
         self.plotwidget.plotItem.vb.sigRangeChangedManually.connect(self._moved_by_user)
@@ -949,6 +952,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         layout.addLayout(row, 1)
         self.cursor_tool = tools.Cursor(self)
         self.measure = tools.MeasureTool(self)
+        self.scale_bar = tools.ScaleBar(self)
         self.stations = map_stations.StationTool(self)
         self.events = map_events.EventTool(self)
         self.libraries = map_libraries.LibraryTool(self)
@@ -1039,6 +1043,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         shoreline.addAction('Folder with higher resolutions ...').triggered.connect(self.shoreline_folder_dialog)
         shoreline.addAction('Download page (GSHHG, "binary files")').triggered.connect(
             lambda _c=False: QtGui.QDesktopServices.openUrl(QtCore.QUrl(geography.GSHHG_URL)))
+        self._choices(menu.addMenu('Scale'), SCALES, self.config.scale, self.set_scale)
         graticule = menu.addAction('Graticule')
         graticule.setCheckable(True)
         graticule.setChecked(self.config.show_graticule)
@@ -1146,6 +1151,7 @@ class MapPlotWidget(QtWidgets.QWidget):
             self.show_region()
         if self.measure.speed.value() != config.measure_speed:
             self.measure.speed.setValue(config.measure_speed)
+        self.scale_bar.update_scale()
         self.cursor_tool.redraw()
         self.stations.redraw()
         self.redraw_timer.start(max(50, int(config.dt_update * 1000)))
@@ -1194,6 +1200,10 @@ class MapPlotWidget(QtWidgets.QWidget):
     def set_graticule(self, show: bool):
         self.config.show_graticule = bool(show)
         self.applyConfig()
+
+    def set_scale(self, units: str):
+        self.config.scale = units
+        self.scale_bar.update_scale()
 
     def set_follow(self, name: str):
         self.config.follow = name
@@ -1558,6 +1568,7 @@ class MapPlotWidget(QtWidgets.QWidget):
         self.show_bounds(x.min() - dx, x.max() + dx, y.min() - dy, y.max() + dy, padding=0 if single else 0.1)
 
     def _resized(self, *_args):
+        self.scale_bar.update_scale()
         if self._bounds is not None:
             self.show_bounds(*self._bounds)
 

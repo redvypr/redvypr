@@ -1,5 +1,5 @@
 """
-Tools of the map: measuring distances and a cursor which shows its position.
+Tools of the map: measuring distances, a cursor which shows its position and the scale bar.
 """
 import dataclasses
 import typing
@@ -276,3 +276,74 @@ class Cursor:
             self._setting = False
             self.label.setPos(x, y)
             self.label.setText(self.text())
+
+
+def round_length(longest: float) -> float:
+    """The largest of 1, 2, 5, 10, 20, 50 ... which is not larger."""
+    power = 10.0 ** np.floor(np.log10(longest))
+    return float(next(n * power for n in (5, 2, 1) if n * power <= longest * (1 + 1e-9)))
+
+
+class ScaleBar(QtWidgets.QWidget):
+    """
+    A bar with a round length at the lower left of the map. The scale is not the same everywhere in a projection: the
+    length is the one at the place of the bar, or in the middle of the map if there is no earth below the bar.
+    """
+    LONGEST = 150           # pixels
+    MARGIN = 12
+    UNITS = {'km': ('km',), 'nm': ('nm',), 'both': ('km', 'nm')}
+
+    def __init__(self, mapplot):
+        super().__init__(mapplot.plotwidget)
+        self.map = mapplot
+        self.bars = []              # [(pixels, text)]
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.hide()
+
+    def _distances(self, x, y):
+        """The distances [m] from the left end to the pixels x of the scene, None outside of the earth."""
+        points = [self.map.viewbox.mapSceneToView(QtCore.QPointF(px, y)) for px in x]
+        lon, lat = self.map.projection.inverse(np.array([p.x() for p in points]), np.array([p.y() for p in points]))
+        if not np.isfinite(lon).all():
+            return None
+        steps = [geodesy.distance_course(lat[i], lon[i], lat[i + 1], lon[i + 1])[0] for i in range(len(x) - 1)]
+        return np.concatenate([[0.0], np.cumsum(np.asarray(steps, dtype=float).ravel())])
+
+    def update_scale(self):
+        units = self.UNITS.get(self.map.config.scale, ())
+        area = self.map.viewbox.sceneBoundingRect()
+        self.bars = []
+        longest = min(self.LONGEST, area.width() / 2)
+        if units and longest > 30 and self.map.projection is not None:
+            pixels = np.linspace(0, longest, 9)
+            distances = self._distances(area.left() + self.MARGIN + pixels, area.bottom() - self.MARGIN)
+            if distances is None:
+                distances = self._distances(area.center().x() - longest / 2 + pixels, area.center().y())
+            if distances is not None and distances[-1] > 0:
+                for unit in units:
+                    metres = 1852.0 if unit == 'nm' else 1000.0
+                    if unit == 'km' and distances[-1] < 1000:
+                        unit, metres = 'm', 1.0
+                    length = round_length(distances[-1] / metres)
+                    self.bars.append((float(np.interp(length * metres, distances, pixels)), f'{length:g} {unit}'))
+        if not self.bars:
+            self.hide()
+            return
+        metrics = self.fontMetrics()
+        height = (metrics.height() + 7) * len(self.bars) + 4
+        width = max(max(n, metrics.horizontalAdvance(text)) for n, text in self.bars) + 12
+        self.setGeometry(int(area.left()) + self.MARGIN - 6, int(area.bottom() - self.MARGIN - height + 6),
+                         int(width) + 1, int(height))
+        self.show()
+        self.update()
+
+    def paintEvent(self, _event):
+        painter = QtGui.QPainter(self)
+        painter.fillRect(self.rect(), QtGui.QColor(255, 255, 255, 170))
+        painter.setPen(QtGui.QPen(QtGui.QColor('#202020'), 2))
+        metrics = self.fontMetrics()
+        for number, (length, text) in enumerate(self.bars):
+            top = number * (metrics.height() + 7) + 1
+            y = top + metrics.height() + 4
+            painter.drawText(6, top + metrics.ascent(), text)
+            painter.drawPolyline([QtCore.QPointF(*p) for p in ((6, y - 5), (6, y), (6 + length, y), (6 + length, y - 5))])
